@@ -1,0 +1,335 @@
+import { Router, Request, Response } from 'express';
+import { getDatabase, getSettingValue, withTxn } from '../db';
+import { requirePermission } from '../services/authorization';
+import { recordAudit } from '../services/audit-log';
+import { ChannelOrderError } from '../services/channel-orders';
+import { adapterFor } from '../services/partners/adapters';
+import {
+  connectPartner,
+  disconnectPartner,
+  getConnection,
+  listPartners,
+  requireCapability,
+  setPartnerCapabilities,
+} from '../services/partners/connections';
+import { PartnerError } from '../services/partners/credentials';
+import {
+  cancelDelivery,
+  deliveryJobsForOrder,
+  dispatchDelivery,
+  quoteDelivery,
+} from '../services/partners/dispatch';
+import {
+  ingestPartnerOrder,
+  listPendingMappings,
+  partnerOrderMetaFor,
+  resolvePendingOrder,
+} from '../services/partners/inbound';
+import { partnerOrderMoneyFor, setPartnerOrderMoney } from '../services/partners/money';
+import { startPartnerStatusPush } from '../services/partners/status-push';
+import { startPartnerStockSync } from '../services/partners/stock-sync';
+import {
+  clearGaveUpPartnerPushes,
+  getPartnerQueueStatus,
+  retryPartnerQueueNow,
+  startPartnerPushRetry,
+} from '../services/partners/push-queue';
+import { pushProductAvailability } from '../services/partners/availability';
+import { startPartnerMenuSync } from '../services/partners/menu-sync';
+import { pushMenuNow } from '../services/partners/menu-push';
+import { enqueuePartnerPush } from '../services/partners/push-queue';
+import { nextMockOrder } from '../services/partners/mock-adapter';
+
+/** Accept and reject decisions on partner orders are pushed back to the partner. */
+startPartnerStatusPush();
+startPartnerStockSync();
+startPartnerPushRetry();
+startPartnerMenuSync();
+
+const router = Router();
+const manage = requirePermission('settings.manage');
+
+function fail(res: Response, error: unknown) {
+  res.locals.postHogError = error;
+  if (error instanceof PartnerError || error instanceof ChannelOrderError) {
+    return res.status(error.statusCode).json({ error: error.message, code: error.code });
+  }
+  console.error('[API] Partner error:', error);
+  return res.status(500).json({ error: 'Internal server error' });
+}
+
+const handle =
+  (fn: (req: Request, res: Response) => Promise<unknown> | unknown) =>
+  async (req: Request, res: Response) => {
+    try {
+      await fn(req, res);
+    } catch (error) {
+      fail(res, error);
+    }
+  };
+
+const audit = (
+  action:
+    | 'partner.connected'
+    | 'partner.updated'
+    | 'partner.disconnected'
+    | 'partner.queue_retried'
+    | 'partner.queue_cleared',
+  id: string,
+) =>
+  withTxn(() =>
+    recordAudit({
+      action,
+      entityId: id,
+      entityName: id,
+      details: { provider: id },
+    }),
+  );
+
+router.get(
+  '/',
+  manage,
+  handle((_req, res) => {
+    res.json({
+      partners: listPartners(getDatabase(), getSettingValue('country') || ''),
+    });
+  }),
+);
+
+router.get(
+  '/queue',
+  manage,
+  handle((_req, res) => {
+    res.json({ queue: getPartnerQueueStatus(getDatabase()) });
+  }),
+);
+
+router.post(
+  '/queue/:provider/retry',
+  manage,
+  handle(async (req, res) => {
+    const delivered = await retryPartnerQueueNow(getDatabase(), String(req.params.provider));
+    audit('partner.queue_retried', String(req.params.provider));
+    res.json({ delivered, queue: getPartnerQueueStatus(getDatabase()) });
+  }),
+);
+
+router.delete(
+  '/queue/:provider',
+  manage,
+  handle((req, res) => {
+    const cleared = clearGaveUpPartnerPushes(getDatabase(), String(req.params.provider));
+    if (cleared > 0) audit('partner.queue_cleared', String(req.params.provider));
+    res.json({ cleared, queue: getPartnerQueueStatus(getDatabase()) });
+  }),
+);
+
+router.post(
+  '/:provider/connect',
+  manage,
+  handle(async (req, res) => {
+    const connection = await connectPartner(
+      getDatabase(),
+      String(req.params.provider),
+      req.body ?? {},
+    );
+    audit('partner.connected', String(req.params.provider));
+    res.json({ connection });
+  }),
+);
+
+router.put(
+  '/:provider/capabilities',
+  manage,
+  handle((req, res) => {
+    const connection = setPartnerCapabilities(
+      getDatabase(),
+      String(req.params.provider),
+      req.body ?? {},
+    );
+    audit('partner.updated', String(req.params.provider));
+    res.json({ connection });
+  }),
+);
+
+router.delete(
+  '/:provider',
+  manage,
+  handle((req, res) => {
+    disconnectPartner(getDatabase(), String(req.params.provider));
+    audit('partner.disconnected', String(req.params.provider));
+    res.json({ ok: true });
+  }),
+);
+
+router.post(
+  '/:provider/poll',
+  manage,
+  handle(async (req, res) => {
+    const db = getDatabase();
+    requireCapability(db, String(req.params.provider), 'inboundOrders');
+    const adapter = adapterFor(String(req.params.provider));
+    if (!adapter?.pollInboundOrders)
+      throw new PartnerError(409, 'This partner is not polled', 'unsupported');
+    const results = [];
+    for (const order of await adapter.pollInboundOrders({})) {
+      results.push(await ingestPartnerOrder(String(req.params.provider), order, db));
+    }
+    res.json({ results });
+  }),
+);
+
+router.post(
+  '/:provider/menu/sync',
+  manage,
+  handle(async (req, res) => {
+    const db = getDatabase();
+    const provider = String(req.params.provider);
+    requireCapability(db, provider, 'menuSync');
+    try {
+      res.json({ result: await pushMenuNow(db, provider) });
+    } catch (error) {
+      if (error instanceof PartnerError) throw error;
+      enqueuePartnerPush(db, { kind: 'menu', provider, key: `menu:${provider}` }, error);
+      throw new PartnerError(
+        502,
+        'The partner did not accept the menu; it will be retried',
+        'push_failed',
+      );
+    }
+  }),
+);
+
+router.post(
+  '/mock/simulate-order',
+  manage,
+  handle(async (req, res) => {
+    res.json({
+      result: await ingestPartnerOrder('mock', nextMockOrder(req.body?.unmapped === true)),
+    });
+  }),
+);
+
+router.get(
+  '/mappings/pending',
+  requirePermission('orders.read'),
+  handle((req, res) => {
+    res.json({
+      pending: listPendingMappings(getDatabase(), req.query.provider as string | undefined),
+    });
+  }),
+);
+
+router.post(
+  '/mappings/pending/:id/resolve',
+  requirePermission('orders.status.update'),
+  handle(async (req, res) => {
+    const mappings = Array.isArray(req.body?.mappings) ? req.body.mappings : [];
+    res.json({
+      result: await resolvePendingOrder(String(req.params.id), mappings),
+    });
+  }),
+);
+
+router.post(
+  '/availability',
+  requirePermission('orders.status.update'),
+  handle(async (req, res) => {
+    if (typeof req.body?.product_id !== 'string' || typeof req.body?.in_stock !== 'boolean') {
+      throw new PartnerError(400, 'product_id and in_stock are required', 'invalid_input');
+    }
+    res.json({
+      results: await pushProductAvailability(getDatabase(), req.body.product_id, req.body.in_stock),
+    });
+  }),
+);
+
+router.get(
+  '/orders/:id/meta',
+  requirePermission('orders.read'),
+  handle((req, res) => {
+    res.json({
+      meta: partnerOrderMetaFor(getDatabase(), Number(req.params.id)),
+    });
+  }),
+);
+
+router.get(
+  '/orders/:id/money',
+  requirePermission('reports.view'),
+  handle((req, res) => {
+    res.json({ money: partnerOrderMoneyFor(getDatabase(), Number(req.params.id)) });
+  }),
+);
+
+router.put(
+  '/orders/:id/money',
+  manage,
+  handle((req, res) => {
+    const orderId = Number(req.params.id);
+    const money = setPartnerOrderMoney(getDatabase(), orderId, req.body ?? {}, 'owner');
+    withTxn(() =>
+      recordAudit({
+        action: 'partner.updated',
+        entityId: String(orderId),
+        entityName: `order:${orderId}`,
+        details: { order_id: orderId, money: true },
+      }),
+    );
+    res.json({ money });
+  }),
+);
+
+router.get(
+  '/orders/:id/quotes',
+  requirePermission('orders.read'),
+  handle(async (req, res) => {
+    res.json({
+      quotes: await quoteDelivery(getDatabase(), Number(String(req.params.id))),
+    });
+  }),
+);
+
+router.get(
+  '/orders/:id/deliveries',
+  requirePermission('orders.read'),
+  handle((req, res) => {
+    res.json({
+      deliveries: deliveryJobsForOrder(getDatabase(), Number(String(req.params.id))),
+    });
+  }),
+);
+
+router.post(
+  '/orders/:id/dispatch',
+  requirePermission('orders.status.update'),
+  handle(async (req, res) => {
+    const provider = String(req.body?.provider ?? '');
+    if (!getConnection(getDatabase(), provider))
+      throw new PartnerError(404, 'Partner is not connected');
+    const job = await dispatchDelivery(getDatabase(), Number(String(req.params.id)), provider, {
+      customer_fee_minor: req.body?.customer_fee_minor,
+    });
+    withTxn(() =>
+      recordAudit({
+        action: 'delivery_job.created',
+        entityId: String(job.id),
+        entityName: `delivery:${provider}`,
+        details: { order_id: Number(String(req.params.id)), provider },
+      }),
+    );
+    res.status(201).json({ delivery: job });
+  }),
+);
+
+router.post(
+  '/deliveries/:id/cancel',
+  requirePermission('orders.status.update'),
+  handle(async (req, res) => {
+    res.json({
+      delivery: await cancelDelivery(getDatabase(), String(req.params.id)),
+    });
+  }),
+);
+
+export { router as partnerRoutes };

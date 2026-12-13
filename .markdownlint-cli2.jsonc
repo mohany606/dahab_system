@@ -1,0 +1,34 @@
+{
+  "config": {
+    "default": true,
+    "MD013": false,
+    "MD024": { "siblings_only": true },
+    "MD033": false,
+    "MD041": false,
+    "MD046": { "style": "fenced" },
+    "MD060": { "style": "fenced" }
+  },
+  "globs": ["docs/**/*.md", "*.md", "frontend/**/*.md", "**/AGENTS.md"],
+  "ignores": [
+    "CHANGELOG.md",
+    "node_modules/**",
+    "**/node_modules/**",
+    "frontend/.next/**",
+    "frontend/out/**",
+    "dist/**",
+    "specs/**",
+    "release/**",
+    "mas-build-output/**",
+    "backups/**",
+    "brain/**",
+    "code-review/**",
+    "whatsapp-auth/**",
+    "vuln/**",
+    "xcode/**",
+    "test-results/**",
+    "playwright-report/**",
+    "docs/superpowers/**",
+    ".claude/**",
+    ".agents/**"
+  ]
+}

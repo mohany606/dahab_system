@@ -1,0 +1,125 @@
+name: Publish Mac App Store
+
+on:
+  workflow_dispatch:
+    inputs:
+      submit_for_review:
+        description: Submit the uploaded build for App Review
+        required: true
+        type: boolean
+        default: true
+      automatic_release:
+        description: Release automatically after Apple approves the version
+        required: true
+        type: boolean
+        default: true
+      release_tag:
+        description: Exact signed release tag to publish
+        required: true
+        type: string
+      release_notes:
+        description: Optional App Store "What's New" text. Blank uses CHANGELOG.md for package.json version.
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-mas-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish-mas:
+    runs-on: [self-hosted, macOS]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      - name: Validate MAS release provenance
+        run: |
+          if [ "$RELEASE_REF_TYPE" != "tag" ] || [ "$RELEASE_REF_NAME" != "$RELEASE_TAG" ]; then
+            echo "::error::Mac App Store publishing must run from the selected release tag '$RELEASE_TAG'."
+            exit 1
+          fi
+          node scripts/release-gate/validate-release-ref.cjs \
+            --repo "${{ github.repository }}" \
+            --tag "$RELEASE_TAG" \
+            --commit "${{ github.sha }}" \
+            --main-ref main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_REF_NAME: ${{ github.ref_name }}
+          RELEASE_REF_TYPE: ${{ github.ref_type }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: ruby/setup-ruby@dded702b094698505298fa97dd589e6cd7f0db38 # v1.347.0
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+
+      - name: Verify Mac App Store credentials
+        env:
+          CSC_LINK: ${{ secrets.MAC_CERTS }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CERTS_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          missing=()
+          [ -z "$CSC_LINK" ] && missing+=("MAC_CERTS")
+          [ -z "$CSC_KEY_PASSWORD" ] && missing+=("MAC_CERTS_PASSWORD")
+          [ -z "$APPLE_API_KEY" ] && missing+=("APPLE_API_KEY")
+          [ -z "$APPLE_API_KEY_ID" ] && missing+=("APPLE_API_KEY_ID")
+          [ -z "$APPLE_API_ISSUER" ] && missing+=("APPLE_API_ISSUER")
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::Missing required secret(s) for Mac App Store publishing: ${missing[*]}"
+            exit 1
+          fi
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Verify Electron dev runtime
+        run: npm run verify:electron
+
+      - name: Prepare Mac App Store release notes
+        env:
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          if [ -n "$RELEASE_NOTES" ]; then
+            mkdir -p release
+            printf '%s\n' "$RELEASE_NOTES" > release/mas-release-notes.txt
+          else
+            scripts/mas-release-notes.sh
+          fi
+
+      - name: Publish to Mac App Store
+        env:
+          FLO_OFFICIAL_RELEASE: '1'
+          POSTHOG_PROJECT_TOKEN: ${{ secrets.POSTHOG_PROJECT_TOKEN || vars.POSTHOG_PROJECT_TOKEN }}
+          POSTHOG_HOST: ${{ vars.POSTHOG_HOST }}
+          CSC_LINK: ${{ secrets.MAC_CERTS }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CERTS_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID || 'BKDY677XJA' }}
+          MAS_APP_IDENTIFIER: ${{ vars.MAS_APP_IDENTIFIER || 'com.flo.desktop' }}
+          MAS_RELEASE_LOCALE: ${{ vars.MAS_RELEASE_LOCALE || 'en-US' }}
+          MAS_SUBMIT_FOR_REVIEW: ${{ inputs.submit_for_review }}
+          MAS_AUTOMATIC_RELEASE: ${{ inputs.automatic_release }}
+          MAS_RELEASE_NOTES_PATH: release/mas-release-notes.txt
+        run: bundle exec fastlane mac publish_mas

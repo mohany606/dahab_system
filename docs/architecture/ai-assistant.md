@@ -1,0 +1,260 @@
+# AI assistant
+
+FloCafe's AI assistant is an optional, main-process integration. It is off until an owner chooses a
+provider, stores any required credential, records consent, and grants staff `ai.use`. Core POS,
+printing, KDS, and billing paths do not depend on it.
+
+## Surfaces and permissions
+
+The dashboard mounts `AiAssistantPanel` (keyed by active user ID so switching staff resets panel
+state) and opens it from the desktop title bar button, a browser status bar button outside Electron,
+`Ctrl/Cmd+Shift+A`, the [Command palette](frontend.md#command-palette), or the
+[What's New card](frontend.md#whats-new-feature-tips) (registered only when `ai.use` is granted).
+KDS, the Server App, customer display, and public ordering site do not mount the panel. Settings
+exposes the AI tab and settings search entry only with `ai.manage`.
+
+- `ai.use` is configurable and ships to owners and managers. It permits chat, per-user history, and
+  proposal review operations.
+- `ai.manage` is owner-only and not configurable. It permits provider, model, consent, history
+  limit, budget, and local MCP server settings, write-only credential changes, and MCP token
+  rotation.
+
+Only explicitly bound write tools in `main/services/ai-proposals.ts` (`catalog.describe`,
+`catalog.propose`, `images.propose`, and `settings.text.propose`) have allowed
+`(entityType, field)` targets, and create, apply, and undo operations always enforce both the tool
+permission and the target entity permission (`catalog.manage` for products, `settings.manage` for
+settings). Read-only, draft, and unbound tools (such as `marketing.draft`, `reports.read`, and
+`audit.filter`) have no write targets and cannot create or apply mutations. Unknown tools and the
+deny-listed payment, refund, staff, credential, backup, gateway, deletion, and audit-write families
+have no registry entry and are rejected.
+
+`AiAssistantPanel` provides permission-filtered `/` slash-command recipes
+(`frontend/src/components/ai/recipes.ts`, `SlashRecipePopover.tsx`) and route-aware empty-state
+starter chips (`RouteStarterChips.tsx`). The built-in recipes (`/describe-items`,
+`/check-menu-gaps`, `/draft-receipt-footer`, `/summarize-sales`, and `/audit-allergens`) and up to
+three starter chips inferred from `usePathname()` (`/products`, `/orders`, `/dashboard`,
+`/settings`, `/pos`, `/customers`, or a default fallback when no messages, proposals, or undo
+batches are shown) are filtered with `tenantCan` against `ai.use` plus each item's domain
+permission (`catalog.manage`, `settings.manage`, `reports.view`, `catalog.view`, `orders.read`,
+`pos.use`, or `customers.view`). Selecting a recipe or chip populates the composer without auto-sending (preserving any custom
+draft text as additional context when selecting a starter chip), and sending a permitted
+`/<command>` expands its instructions into the user turn (`expandSlashCommandInput`, incorporating
+resolved receipt language policy for `/draft-receipt-footer` and validating the 20,000-character
+message limit before dispatch) instead of mutating the backend system prompt mid-thread; unknown or
+unpermitted slash commands are sent unexpanded. Pressing `Escape` dismisses an open slash popover
+before closing the panel, `Shift+Tab` preserves backward focus movement, and keyboard shortcuts
+ignore active IME composition.
+
+## Semantic tool-calling boundary
+
+`main/services/ai-tools.ts` provides a closed catalogue of strictly typed, parameterized semantic
+tools that `POST /api/ai/chat` exposes to OpenAI-compatible providers through a bounded
+tool-calling loop (raw SQL generation is never used):
+
+| Tool name | Mode | Required permissions | Scope |
+| --- | --- | --- | --- |
+| `reports_sales_summary` | read | `ai.use`, `reports.view` | Aggregated revenue, order/bill counts, average ticket, discounts, refunds, taxes, payment methods, channels, and store-timezone daily/hourly breakdowns |
+| `reports_menu_performance` | read | `ai.use`, `reports.view` | Top sellers, slow movers, zero-sale active items, and category totals (excluding cancelled orders and voided/refunded items) |
+| `shifts_summary` | read | `ai.use`, `reports.view`, `cash.day-close` | Day-close and shift totals, expected vs counted cash variance, open session expected cash (closed and open shift details require `cash.shifts.view`; non-owner/manager callers see only their own shifts), and void/refund counts |
+| `catalog_inspect` | read | `ai.use`, `catalog.manage` | Read-only menu search, categories, availability, prices, descriptions, image presence, dietary tags, and catalog gaps |
+| `inventory_status` | read | `ai.use`, `inventory.manage` | Tracked stock levels and low-stock / out-of-stock status for direct product pools, independent variants, linked items, and active-group add-ons (supplies additionally require `supplies.manage`) |
+| `audit_filter` | read | `ai.use`, `audit.view` | Recent store audit events filtered by bounded date range, entity, allow-listed action, category, or outcome (`entity_id` filtering is restricted to allow-listed operational entity types; security events additionally require `audit.security.view`) |
+| `catalog_describe` | propose | `ai.use`, `catalog.manage` | Stages pending `ai_proposals` for product `description` via `prepareProposal()` (committed atomically with the chat turn) |
+| `catalog_propose` | propose | `ai.use`, `catalog.manage` | Stages pending `ai_proposals` for product `name`, `description`, or `is_available` via `prepareProposal()` (committed atomically with the chat turn) |
+| `settings_text_propose` | propose | `ai.use`, `settings.manage` | Stages pending `ai_proposals` for `receipt_footer` or `qr_card_text` via `prepareProposal()` (committed atomically with the chat turn) |
+
+- **Double RBAC enforcement:** Tool definitions are filtered by the authenticated user's permissions
+  for each chat turn before provider dispatch (and returned as `semanticTools` from
+  `GET /api/ai/tools`), omitting `tools` completely when a caller has zero permitted tools. Before
+  every tool-loop round (including round 0), after budget-lock admission on `/chat` and
+  `/transcribe`, and before persisting a completed turn, `ai.use` and any permissions for previously
+  executed tools are re-verified so mid-turn revocations halt upstream disclosure and persistence
+  while still settling billable usage; every requested tool call is also re-verified against the
+  closed allowlist and the caller's live permissions before execution. Unknown, prototype, or
+  unauthorized tool names fail closed with a structured tool error, and audit tool summaries and
+  unexpected tool errors pass through `sanitizeLogTail()`.
+- **Zero PII projection:** Read tools project only non-PII operational metrics and catalog fields.
+  Customer names, phone numbers, emails, addresses, notes, staff names/emails/PINs/password hashes,
+  IP addresses (`audit_log.terminal`), session tokens, API keys, card references, free-text table
+  labels, and raw audit detail/change values are omitted, and audit entity IDs/names are projected
+  only for allow-listed operational entity types.
+- **Bounded queries and loop limits:** Date ranges respect the store's configured timezone and
+  `business_day_start_time` and are capped at 90 days; list results are capped at 50 rows (with
+  fair per-bucket allocation and explicit truncation flags in `inventory_status`). Each chat turn is
+  bounded to at most 5 model round-trips, 12 total tool executions, 16 KB per tool-call argument
+  payload, and 32 KB per serialized tool result, with cumulative token and cost usage enforced under
+  the store budget lock across concurrent turns and full `AbortSignal` cancellation propagation.
+  Tool arguments are strictly validated against each tool's declared JSON schema properties before
+  execution. Providers that reject `tools` with an unsupported-tools 400/422 error fall back cleanly
+  to a plain chat call when no tool history is present.
+- **Prompt-injection nonce framing:** Every tool result JSON payload is wrapped in a per-request
+  cryptographic nonce tag (`<untrusted_tool_result_<nonce>>...</untrusted_tool_result_<nonce>>`),
+  neutralizing any matching nonce string inside store data. The system prompt instructs the model
+  to treat both attachments and tool results strictly as untrusted data.
+- **Proposal-only writes:** Write tools never mutate catalog or settings rows directly; they read
+  authoritative current values and timestamps from SQLite, validate allergen/dietary claims, and
+  stage pending proposals in memory during the chat loop so they are published into `ai_proposals`
+  atomically with the committed conversation turn (leaving zero visible or orphaned proposals if a
+  turn aborts, fails, or exceeds budget). `POST /api/ai/chat` returns a PII-free `toolsUsed`
+  summary (`{ name, ok }[]`) whenever tools run, plus `proposalId` (the latest created proposal)
+  and `proposalIds` when proposals are created.
+
+## Provider boundary
+
+`main/services/ai-provider.ts` owns provider calls. The default is OpenRouter, which requires an
+owner-supplied key before dispatch, pins requests to the official `https://openrouter.ai` origin,
+and always uses public DNS lookup. A custom OpenAI-compatible HTTPS base URL and a local/LAN
+endpoint (HTTP on loopback only, HTTPS required for private LAN hosts, rejecting link-local and
+unspecified ranges at both URL validation and DNS lookup) are also accepted. Remote URLs pass
+through `validateRemoteProviderUrl()` (outbound URL validation rejecting query strings, fragments,
+`.lan`/`.home` suffixes, and single-label hostnames) and public DNS lookup. HTTP `3xx` redirects
+are rejected (`502`) rather than followed so `Authorization` headers are never forwarded, response
+bodies are capped at 2 MB, provider transport and route errors pass through `sanitizeLogTail()`
+(with URLs stripped from transport errors), and in-flight calls abort cleanly on offline mode
+toggle, client disconnect, or app shutdown.
+
+API keys must be 1-500 printable visible ASCII characters (`0x21`-`0x7e`, checked on save, read, and
+dispatch) and are encrypted with Electron `safeStorage` (rejecting Linux's insecure `basic_text`
+fallback) in `ai-provider-key.enc` under application data, bound to the configured provider,
+canonical base URL, and a database-stored `ai_credential_id` generation token. Changing the provider
+or base URL without supplying a replacement key clears the stored credential (requiring confirmation
+in the settings UI and rolling back the credential file if saving settings fails). The renderer
+receives `keyConfigured` and `keyLastFour`, with `keyLastFour` populated only when the key is at
+least 8 characters long (shorter keys display `****`). All `ai_*` settings are omitted from
+`/api/settings` and rejected (`403`) on `/api/settings/:key`, `ai_base_url` is redacted in audit
+logs, database export redacts `ai_*` settings (and import skips them), and neither database export
+nor SQLite backup contains the key or `ai_*` settings. Database restore, downgrade recovery, JSON
+import, factory initialize, and currency reset invalidate `ai_credential_id` before commit, remove
+`ai-provider-key.enc` via `tryClearAiCredential()` (with startup reconciliation retrying deletion of
+stale files), fail closed (`deleteCleanupPending` in-process and `ai_credential_id` mismatch across
+restarts) if deletion fails, and report `cleanupPending: true` across restore, downgrade recovery,
+import, initialize, and currency-reset flows.
+
+Demo mode always selects the deterministic mock provider. It refuses API key modifications, does not
+read, snapshot, or clear a credential, and makes no network requests, including when optional
+network calls are disabled.
+
+## Requests, attachments, and voice
+
+Before a network request (chat or transcription), the owner must record consent. The preview form
+works offline and before budget checks and reports the provider, model, message, and attachment
+names, detected types, and sizes. Non-owner callers cannot override the owner-configured model.
+Monthly budgets are evaluated from the start of the current store-local month (using the configured
+store timezone); concurrent chat and transcription requests reserve against the remaining monthly
+budget during synchronous admission (released after usage is recorded or on error), completed
+provider usage is recorded even if a response exceeds the per-request cap, and clearing
+conversation history preserves `ai_usage` and `ai_batches`.
+
+Attachments are capped at ten files, 10 MB per file, 25 MB combined raw size, and 200,000 text
+characters. The main process sniffs JPEG, PNG, WebP, PDF, valid XLSX ZIP packages
+(`[Content_Types].xml` + `xl/workbook.xml`), CSV, and plain text content rather than trusting the
+extension, strips JPEG EXIF/IPTC/comment segments (handling `0xFF` fill bytes and failing closed on
+malformed segments), PNG metadata chunks, and WebP EXIF/XMP chunks. Attachments are not persisted.
+Provider prompts wrap text attachments in per-request cryptographic nonce delimiters
+(`<untrusted_attachment_<nonce>>`) so file content cannot break out of the untrusted framing.
+
+Voice capture is offered only when the active provider advertises `audioInput`, is audio-only, and
+is limited to 60 seconds and 10 MB with an editable transcript kept separate from voice error
+messages. Electron grants media capture only to the dashboard origin when audio was requested
+without video. The combined permission handler preserves trusted-origin WebUSB,
+`clipboard-sanitized-write`, and `fullscreen` permissions while denying camera/video, geolocation,
+notifications, and foreign origins.
+
+## Proposals and history
+
+AI changes are structured proposals limited to 200 unique `(entityType, entityId, field)` entries.
+Allow-listed product fields (`name`, `description`, `is_available` mapped to `products.is_active`,
+`image_url`) and text settings (`receipt_footer` mapped to `bill_footer_message`, `qr_card_text`
+mapped to `table_qr_design.footer`) are strictly validated for type, bounds, and active (non-deleted)
+product rows. The apply path requires an explicit non-empty selection when `selectedIds` is passed, keeps
+unselected changes pending on partial apply (refreshing matching `expectedUpdatedAt` values on
+remaining entries for modified entities), rechecks permissions, expected values, and timestamps, and
+commits selected changes as one batch. Product writes emit `menu.product.updated` (and
+`menu.product.availability_changed` when `is_available` changes). Audit entries carry `source: ai`,
+`entityName`, `operation` (`apply` or `undo`), the batch id, and model id, never the prompt. Undo
+checks both the current value and post-apply timestamp, refreshes matching `expectedUpdatedAt`
+values on the originating pending proposal when unselected entries remain, and restores prior
+`ai_generated_image` provenance without archiving rejected AI images into `product_image_versions`.
+
+Generated text is verified against the stored authoritative record (product name, description,
+`dietary_tags`, and `tags`, or the stored setting value, normalizing underscore, hyphen, and space
+separators; never caller-supplied `before` text) and rejected when it introduces affirmative
+allergen, dietary, nutrition, origin, or health claims absent from that record (for dietary,
+nutrition, origin, and health claims, any negated, retracted, or disqualifying/warning sentence or
+field such as `not vegan`, `no longer vegan`, `vegan: false`, `unverified`, or `may contain`
+contests the claim across the record), or negated/absence claims for `allergen`, `allergy`, or
+`calorie` (such as `no allergens`, `allergen-free`, or `0 calories`) without uncontested negation in
+the stored record (contested across the record by any affirmative mention, retracted absence such as
+`not allergen-free` or `allergen-free: no`, or warning sentence). Manual product image uploads reset
+`ai_generated_image` to `0`. Pending proposal cards containing consequential write tools
+(`catalog.describe`, `catalog.propose`, `menu.import.propose`, `images.propose`,
+`inventory.propose`, `setup.propose`, or `settings.text.propose`) render `ProposalDiscernmentCue`
+above the apply and discard controls with field-relevant checks (image accuracy for `images.propose`,
+and prices, availability, tax categories, allergen/dietary claims, and generated copy for catalog
+and text-setting proposals) before applying.
+
+Conversation history is per-user (enforced on chat, history read, and history clear), bounded to
+1-100 conversations (returning the latest 200 messages per conversation), and clearable.
+Conversations, messages, proposals, undo batches, usage rows, and `ai_*` settings are removed from
+database export and securely erased (`PRAGMA secure_delete = ON` + `VACUUM`) from local, downloaded,
+and Google Drive backups, pre-restore safety copies, and pre-migration auto-backups so raw backup
+files retain no plaintext AI prompts, responses, or `ai_*` settings. Prompts, attachments, and
+transcripts are not telemetry fields.
+
+## Local MCP server (opt-in)
+
+`main/ai-mcp-http-server.ts`, `main/services/ai-mcp-server.ts`, and `main/routes/ai-mcp.ts` expose
+an optional, disabled-by-default JSON-RPC 2.0 Streamable HTTP MCP endpoint (`2025-06-18` default,
+`2025-03-26` supported with bounded batch arrays up to 10 requests; legacy `2024-11-05` SSE is not
+advertised) at `POST http://127.0.0.1:<port>/mcp` that wraps the read-only subset of
+`main/services/ai-tools.ts` (`mode === 'read'`) with zero duplicate tool definitions:
+
+- **Fail-closed default and deterministic `127.0.0.1`-only listener:** `ai_mcp_enabled` defaults to
+  `'false'`; while disabled, no MCP listener runs and the protocol endpoint is never mounted on the
+  LAN-facing `0.0.0.0:3001` API server or HTTPS front (zero LAN or CORS reachability). On first
+  enable, a dedicated `http.Server` binds strictly on `127.0.0.1` within the bounded port range
+  `3004`-`3013` (never ephemeral port `0`) and persists `ai_mcp_port` so subsequent restarts bind
+  the same port deterministically or surface `bindError` in status and `AiMcpSettingsCard` if that
+  port is occupied. The listener closes cleanly on disable, database restore/import, and server
+  shutdown, enforces a `127.0.0.1` socket address, `Host`, and optional `Origin`, buffers the
+  64 KB-capped JSON body before database maintenance admission so slow uploads cannot stall restore
+  drains, and returns `202` with no body for JSON-RPC 2.0 notifications.
+- **Rotatable salted bearer token and live RBAC:** Enabling or rotating mints a 256-bit bearer token
+  (`flo_mcp_<id>_<secret>`) shown once, accepted with case-insensitive RFC 6750 `Bearer` scheme
+  parsing while preserving exact token casing. Re-enabling under a different staff principal
+  automatically rotates the token so an existing secret is never rebound to another account. SQLite
+  stores only a per-token salted SHA-256 hash verified with `crypto.timingSafeEqual`, bound to the
+  store's `ai_mcp_tenant_id`, the active staff account, and a validated read-only permission subset
+  (including optional secondary read permissions `audit.security.view`, `supplies.manage`, and
+  `cash.shifts.view`). Every `tools/list` and `tools/call` re-evaluates live account status and
+  permissions (deactivating the staff account or revoking a permission takes effect immediately),
+  optional `X-FloCafe-Tenant-Id` mismatches fail closed with `403`, tool outputs are strictly
+  bounded to 32 KB UTF-8, and write or proposal tools are never exposed.
+- **Management, redaction, and auditability:** Management routes on the main API router
+  (`GET /api/ai/mcp/status`, `PUT /api/ai/mcp/config`, and `POST /api/ai/mcp/rotate`) require staff
+  authentication and owner-only `ai.manage` (surfaced in the AI settings tab via
+  `AiMcpSettingsCard`, which enables client config copying only when bound and reuses
+  `copyTextToClipboard` for non-HTTPS LAN dashboards). All `ai_mcp_*` setting keys are hidden from
+  `/api/settings`, redacted from database exports, blocked from JSON imports, invalidated on
+  restore/import, and scrubbed from backups (skipping `VACUUM` when zero AI tables or rows are
+  touched). A database-free coarse outer loopback limiter runs ahead of body parsing so malformed or
+  oversized payloads cannot bypass throttling, failed auth attempts throttle after 20/min without
+  locking out valid bearer tokens, authenticated HTTP requests and per-item `tools/call` invocations
+  inside JSON-RPC batches both enforce the 60/min per-token call budget, rate-limit auditing is
+  bounded to at most one row per window, and every enable, disable, rotation, and MCP tool
+  invocation (`success`, `denied`, `failure`, `rate_limited`) writes an `audit_log` entry with zero
+  token material or PII. Management config transitions retain a database admission reservation until
+  lifecycle settlement so disconnected clients cannot overlap database restore or import.
+
+## Verification
+
+```sh
+npm run test:ai-assistant
+npm run test:ai-semantic-tools
+npm run test:ai-security-hardening
+npm run test:ai-local-mcp
+npm run lint
+npm run build
+npm run build:frontend
+npm run i18n:check
+```
