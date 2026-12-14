@@ -542,9 +542,7 @@ test.describe('checkout controls stay visible while catalog and cart content scr
     }
   });
 
-  test('POS keeps the topbar, search and category chips in place while the catalog scrolls', async ({
-    page,
-  }) => {
+  test('POS keeps the category sidebar independent while the catalog scrolls', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await loginAsManager(page);
     await page.goto(`${BASE}/pos`);
@@ -557,19 +555,13 @@ test.describe('checkout controls stay visible while catalog and cart content scr
 
     const cashControl = page.getByRole('button', { name: 'More actions' });
     const searchInput = page.getByTestId('pos-product-grid').locator('input[type="text"]').first();
-    const categoryRow = page.getByTestId('pos-category-row');
+    const categorySidebar = page.getByTestId('pos-category-row');
     const pinned = {
       cash: await elementTop(cashControl, 'more actions control'),
       search: await elementTop(searchInput, 'product search'),
-      categories: await elementTop(categoryRow, 'category chips'),
+      categories: await elementTop(categorySidebar, 'category sidebar'),
     };
-
-    const categoryRowBox = await categoryRow.boundingBox();
-    expect(categoryRowBox, 'category chips have bounds').not.toBeNull();
-    expect(
-      categoryRowBox!.height,
-      'category chips stay a single row high instead of consuming the catalog',
-    ).toBeLessThanOrEqual(96);
+    const sidebarScrollBefore = await categorySidebar.evaluate((element) => element.scrollTop);
 
     const scrolled = await scrollToEnd(catalog);
     expect(
@@ -584,10 +576,14 @@ test.describe('checkout controls stay visible while catalog and cart content scr
     );
     expectPinned(await elementTop(searchInput, 'product search'), pinned.search, 'product search');
     expectPinned(
-      await elementTop(categoryRow, 'category chips'),
+      await elementTop(categorySidebar, 'category sidebar'),
       pinned.categories,
-      'category chips',
+      'category sidebar',
     );
+    expect(
+      await categorySidebar.evaluate((element) => element.scrollTop),
+      'catalog scrolling does not move the category sidebar',
+    ).toBe(sidebarScrollBefore);
 
     const catalogBox = await catalog.boundingBox();
     const lastCardBox = await page.getByTestId('pos-product-card').last().boundingBox();
@@ -3682,11 +3678,10 @@ test('staff modals close on Escape, ignore non-Escape keys, restore trigger focu
 });
 
 /**
- * Measured collapse rows and cart table placement (#1152).
+ * POS category navigation and cart table placement.
  *
- * Categories and favorites collapse to one measured row with a toggle instead
- * of horizontal scrolling, and the dine-in table control lives in the cart next
- * to the Pax stepper rather than in the topbar.
+ * The POS category sidebar supports long catalogs and narrow locales, and the
+ * dine-in table control lives in the cart next to the Pax stepper.
  */
 async function openPosAsManager(page: Page): Promise<void> {
   await setLanguage(page, 'en');
@@ -3694,13 +3689,9 @@ async function openPosAsManager(page: Page): Promise<void> {
   await expect(page.getByTestId('pos-product-grid')).toBeVisible();
 }
 
-test.describe('POS collapse rows and cart table control', () => {
-  test('an overflowing category row collapses to one measured row with a working toggle', async ({
-    page,
-    request,
-  }) => {
-    // Ten extra categories guarantee the row overflows at 1366px; they are the
-    // only entities this test creates and they are gone again afterwards.
+test.describe('POS category sidebar and cart table control', () => {
+  test('categories form a vertical, independently scrolling sidebar', async ({ page, request }) => {
+    // Ten extra categories guarantee vertical overflow; they are removed afterwards.
     const token = getE2eToken('e2e-manager', 'manager@flo.local', 'manager');
     const authHeaders = { Authorization: `Bearer ${token}` };
     const createdIds: string[] = [];
@@ -3708,7 +3699,7 @@ test.describe('POS collapse rows and cart table control', () => {
       for (let index = 0; index < 10; index += 1) {
         const response = await request.post(`${BASE}/api/categories`, {
           headers: authHeaders,
-          data: { name: `E2E Split Row ${index} with a deliberately long category label` },
+          data: { name: `E2E Sidebar Row ${index} with a deliberately long category label` },
         });
         expect(response.ok(), `fixture category ${index} created`).toBeTruthy();
         createdIds.push((await response.json()).category.id as string);
@@ -3721,40 +3712,35 @@ test.describe('POS collapse rows and cart table control', () => {
       const row = page.getByTestId('pos-category-row');
       await expect(row).toBeVisible();
 
-      const box = await row.boundingBox();
-      expect(box, 'category row bounds').not.toBeNull();
-
-      const toggle = page.getByRole('button', { name: 'View more' });
-      await expect(toggle, 'overflowing categories offer the toggle').toBeVisible();
-      expect(await toggle.getAttribute('aria-controls')).toBe(await row.getAttribute('id'));
-      await toggle.click();
-      await expect(page.getByRole('button', { name: 'View less' })).toBeVisible();
-      expect(
-        await page.getByRole('button', { name: 'View less' }).getAttribute('aria-controls'),
-      ).toBe(await row.getAttribute('id'));
-
-      // Expanded rows wrap and every category is reachable without the page or
-      // the grid scrolling sideways.
-      const expanded = await row.evaluate((element) => ({
+      const sidebar = await row.evaluate((element) => ({
         scrollWidth: element.scrollWidth,
         clientWidth: element.clientWidth,
         scrollHeight: element.scrollHeight,
         clientHeight: element.clientHeight,
       }));
       expect(
-        expanded.scrollWidth,
-        'expanded categories fit without horizontal scroll',
-      ).toBeLessThanOrEqual(expanded.clientWidth + 1);
-      expect(expanded.scrollHeight, 'expanded rows wrap onto several lines').toBeGreaterThan(
-        box!.height + 4,
+        sidebar.scrollWidth,
+        'category labels wrap without horizontal sidebar scrolling',
+      ).toBeLessThanOrEqual(sidebar.clientWidth + 1);
+      expect(sidebar.scrollHeight, 'long category lists scroll vertically').toBeGreaterThan(
+        sidebar.clientHeight,
       );
 
-      await page.getByRole('button', { name: 'View less' }).click();
-      await expect(page.getByRole('button', { name: 'View more' })).toBeVisible();
-      const collapsedBox = await row.boundingBox();
-      expect(collapsedBox!.height, 'collapsed row returns to a single line').toBeLessThanOrEqual(
-        box!.height + 4,
-      );
+      const firstCategory = row.getByRole('button', {
+        name: 'E2E Sidebar Row 0 with a deliberately long category label',
+      });
+      const lastCategory = row.getByRole('button', {
+        name: 'E2E Sidebar Row 9 with a deliberately long category label',
+      });
+      const firstBounds = await firstCategory.boundingBox();
+      const lastBounds = await lastCategory.boundingBox();
+      expect(firstBounds, 'first category has its own row').not.toBeNull();
+      expect(lastBounds, 'last category has its own row').not.toBeNull();
+      expect(lastBounds!.y).toBeGreaterThan(firstBounds!.y);
+
+      await lastCategory.click();
+      await expect(lastCategory).toHaveAttribute('aria-pressed', 'true');
+      await expect(firstCategory).toHaveAttribute('aria-pressed', 'false');
     } finally {
       for (const categoryId of createdIds) {
         await request.delete(`${BASE}/api/categories/${categoryId}`, { headers: authHeaders });
@@ -3762,7 +3748,7 @@ test.describe('POS collapse rows and cart table control', () => {
     }
   });
 
-  test('a long selected category and toggle fit narrow English, German, Turkish and RTL rows', async ({
+  test('long category labels fit narrow English, German, Turkish and RTL sidebars', async ({
     page,
     request,
   }) => {
@@ -3791,43 +3777,30 @@ test.describe('POS collapse rows and cart table control', () => {
         await setLanguage(page, language);
         await page.reload();
 
-        // Expand and pick the last category so it sits beyond any collapsed prefix.
         const row = page.getByTestId('pos-category-row');
-        await row.locator('button[aria-expanded="false"]').click();
         const selected = row.getByRole('button', {
           name: 'E2E Tail Row 9 with a deliberately long category label',
         });
         await selected.click();
-        await row.locator('button[aria-expanded="true"]').click();
-
+        await expect(selected).toHaveAttribute('aria-pressed', 'true');
         await expect(selected).toBeVisible();
-        const toggle = row.locator('button[aria-expanded="false"]');
         await expect
           .poll(async () => {
             const bounds = await row.boundingBox();
-            const toggleBounds = await toggle.boundingBox();
             const selectedBounds = await selected.boundingBox();
-            const allBounds = await row.getByRole('button').first().boundingBox();
+            const dimensions = await row.evaluate((element) => ({
+              scrollWidth: element.scrollWidth,
+              clientWidth: element.clientWidth,
+            }));
             return Boolean(
               bounds &&
-              toggleBounds &&
               selectedBounds &&
-              allBounds &&
-              allBounds.x >= bounds.x &&
-              allBounds.x + allBounds.width <= bounds.x + bounds.width + 1 &&
-              toggleBounds.x >= bounds.x &&
-              toggleBounds.x + toggleBounds.width <= bounds.x + bounds.width + 1 &&
+              dimensions.scrollWidth <= dimensions.clientWidth + 1 &&
               selectedBounds.x >= bounds.x &&
               selectedBounds.x + selectedBounds.width <= bounds.x + bounds.width + 1,
             );
-          }, 'the selected category and toggle are completely inside the row')
+          }, 'the selected long category wraps within the sidebar')
           .toBe(true);
-        await toggle.click();
-        await expect(
-          row.getByRole('button', {
-            name: 'E2E Tail Row 0 with a deliberately long category label',
-          }),
-        ).toBeVisible();
       }
     } finally {
       await setLanguage(page, 'en');

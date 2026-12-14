@@ -22,9 +22,8 @@ import {
   type PosCategorySort,
   type PosItemSort,
 } from '@/lib/pos-sort';
-import CollapsiblePosChoices from './CollapsiblePosChoices';
 
-/** The category chip shared by both category row modes. */
+/** The category chip used by the horizontal category and subcategory rows. */
 function CategoryChip({
   categoryName,
   categoryColor,
@@ -58,32 +57,23 @@ function CategoryChip({
   );
 }
 
-/**
- * The category row. The cashier POS opts into the measured collapse row; the
- * Server App keeps the horizontal-scroll layout unchanged.
- */
 function CategoryRow({
   className,
-  collapse,
   categories,
   selectedCategory,
   setSelectedCategory,
   allLabel,
-  resetKey,
 }: {
   className: string;
-  collapse: boolean;
   categories: Category[];
   selectedCategory: Category['id'] | null;
   setSelectedCategory: (id: Category['id'] | null) => void;
   allLabel: string;
-  resetKey: string | null;
 }) {
   const allChip = (
     <button
       onClick={() => setSelectedCategory(null)}
-      title={collapse ? allLabel : undefined}
-      className={`${collapse ? 'min-w-0 truncate ' : ''}px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-colors ${
+      className={`px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-colors ${
         !selectedCategory
           ? 'bg-brand text-white'
           : 'bg-card text-foreground border border-border hover:bg-muted'
@@ -103,42 +93,21 @@ function CategoryRow({
           categoryColor={cat.color}
           isSelected={selectedCategory != null && String(selectedCategory) === String(cat.id)}
           onSelect={() => setSelectedCategory(cat.id)}
-          wrap={!collapse}
         />
       ),
     }));
 
-  if (!collapse) {
-    return (
-      <div
-        data-testid="pos-category-row"
-        className={`flex flex-nowrap gap-2 ${className} overflow-x-auto`}
-      >
-        {allChip}
-        {categoryChips.map((chip) => (
-          <div key={chip.key} className="shrink-0">
-            {chip.render()}
-          </div>
-        ))}
-      </div>
-    );
-  }
-
   return (
-    <div className={className}>
-      <CollapsiblePosChoices
-        data-testid="pos-category-row"
-        ariaLabel={allLabel}
-        resetKey={resetKey}
-        choices={[
-          { key: 'all', node: allChip },
-          ...categoryChips.map((chip) => ({
-            key: chip.key,
-            node: chip.render(),
-          })),
-        ]}
-        mandatoryKeys={['all', ...(selectedCategory != null ? [String(selectedCategory)] : [])]}
-      />
+    <div
+      data-testid="pos-category-row"
+      className={`flex flex-nowrap gap-2 ${className} overflow-x-auto`}
+    >
+      {allChip}
+      {categoryChips.map((chip) => (
+        <div key={chip.key} className="shrink-0">
+          {chip.render()}
+        </div>
+      ))}
     </div>
   );
 }
@@ -301,6 +270,104 @@ function getCategoryColorClasses(color: string | null | undefined) {
   return CATEGORY_COLORS[color.toLowerCase()] || null;
 }
 
+function flattenCategoryTree(categories: Category[], sort: PosCategorySort) {
+  const active = categories.filter((category) => category.is_active !== false);
+  const activeIds = new Set(active.map((category) => String(category.id)));
+  const childrenByParent = new Map<string, Category[]>();
+  for (const category of active) {
+    if (!category.parent_id || !activeIds.has(String(category.parent_id))) continue;
+    const siblings = childrenByParent.get(String(category.parent_id)) ?? [];
+    siblings.push(category);
+    childrenByParent.set(String(category.parent_id), siblings);
+  }
+
+  const flattened: Array<{ category: Category; depth: number }> = [];
+  const visited = new Set<string>();
+  const visit = (category: Category, depth: number) => {
+    const key = String(category.id);
+    if (visited.has(key)) return;
+    visited.add(key);
+    flattened.push({ category, depth });
+    for (const child of sortCategories(childrenByParent.get(key) ?? [], sort)) {
+      visit(child, depth + 1);
+    }
+  };
+
+  const roots = active.filter(
+    (category) => !category.parent_id || !activeIds.has(String(category.parent_id)),
+  );
+  for (const category of sortCategories(roots, sort)) visit(category, 0);
+  for (const category of sortCategories(active, sort)) visit(category, 0);
+  return flattened;
+}
+
+function CategorySidebar({
+  categories,
+  selectedCategory,
+  activeSubcategoryId,
+  activeRootId,
+  setSelectedCategory,
+  allLabel,
+}: {
+  categories: Array<{ category: Category; depth: number }>;
+  selectedCategory: string | null;
+  activeSubcategoryId: string | null;
+  activeRootId: string | null;
+  setSelectedCategory: (id: string | null) => void;
+  allLabel: string;
+}) {
+  return (
+    <aside
+      data-testid="pos-category-row"
+      aria-label={allLabel}
+      className="row-span-2 min-h-0 w-full overflow-y-auto rounded-xl border border-border bg-card/60 p-2"
+    >
+      <div className="flex flex-col gap-1.5">
+        <button
+          type="button"
+          aria-pressed={selectedCategory === null}
+          onClick={() => setSelectedCategory(null)}
+          className={`min-h-11 w-full whitespace-normal break-words rounded-lg px-3 py-2 text-start text-sm font-semibold leading-snug transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-brand ${
+            selectedCategory === null ? 'bg-brand text-white' : 'text-foreground hover:bg-muted'
+          }`}
+        >
+          {allLabel}
+        </button>
+        {categories.map(({ category, depth }) => {
+          const colorClasses = getCategoryColorClasses(category.color);
+          const isSelected = selectedCategory !== null && String(category.id) === selectedCategory;
+          return (
+            <button
+              key={category.id}
+              type="button"
+              aria-pressed={isSelected}
+              title={category.name}
+              onClick={() =>
+                setSelectedCategory(
+                  activeSubcategoryId === String(category.id) ? activeRootId : String(category.id),
+                )
+              }
+              className={`min-h-11 w-full whitespace-normal break-words rounded-lg border px-3 py-2 text-start text-sm font-medium leading-snug transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-brand ${
+                depth > 0 ? 'ps-5' : ''
+              } ${
+                isSelected
+                  ? colorClasses
+                    ? `${colorClasses.activeBg} ${colorClasses.activeText} border-transparent`
+                    : 'bg-brand text-white border-transparent'
+                  : colorClasses
+                    ? `${colorClasses.bg} ${colorClasses.text} ${colorClasses.border} hover:opacity-80`
+                    : 'border-border bg-card text-foreground hover:bg-muted'
+              }`}
+            >
+              {category.name}
+            </button>
+          );
+        })}
+      </div>
+    </aside>
+  );
+}
+
 interface Props {
   categories: Category[];
   products: Product[];
@@ -321,8 +388,8 @@ interface Props {
   gridClassName?: string;
   searchPlaceholder?: string;
   disabled?: boolean;
-  /** Cashier-POS opt-in: measured collapsed category row with a toggle. */
-  collapseCategories?: boolean;
+  /** Cashier-POS category sidebar; other hosts retain the horizontal row. */
+  verticalCategories?: boolean;
   categorySort?: PosCategorySort;
   itemSort?: PosItemSort;
 }
@@ -344,7 +411,7 @@ export default function ProductGrid({
   gridClassName,
   searchPlaceholder,
   disabled = false,
-  collapseCategories = false,
+  verticalCategories = false,
   categorySort = 'saved',
   itemSort = 'saved',
 }: Props) {
@@ -392,6 +459,10 @@ export default function ProductGrid({
     () => sortCategories(rootCategories, categorySort),
     [rootCategories, categorySort],
   );
+  const sidebarCategories = useMemo(
+    () => flattenCategoryTree(categories, categorySort),
+    [categories, categorySort],
+  );
   const selectedCategoryObj = selectedCategory ? categoryById.get(String(selectedCategory)) : null;
   const activeRootId = selectedCategoryObj
     ? selectedCategoryObj.parent_id && categoryById.has(String(selectedCategoryObj.parent_id))
@@ -420,8 +491,22 @@ export default function ProductGrid({
   return (
     <div
       data-testid="pos-product-grid"
-      className="flex-1 flex flex-col min-w-0 h-full overflow-hidden"
+      className={`flex-1 min-w-0 min-h-0 h-full overflow-hidden ${
+        verticalCategories
+          ? 'grid grid-cols-[7rem_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] gap-x-2 sm:grid-cols-[9rem_minmax(0,1fr)] sm:gap-x-3 lg:grid-cols-[10rem_minmax(0,1fr)]'
+          : 'flex flex-col'
+      }`}
     >
+      {verticalCategories && (
+        <CategorySidebar
+          categories={sidebarCategories}
+          selectedCategory={selectedCategory}
+          activeSubcategoryId={activeSubcategoryId}
+          activeRootId={activeRootId == null ? null : String(activeRootId)}
+          setSelectedCategory={setSelectedCategory}
+          allLabel={t('allCategories')}
+        />
+      )}
       <div className="shrink-0 mb-3">
         <div className="relative mb-2">
           <Search
@@ -511,22 +596,16 @@ export default function ProductGrid({
             </kbd>
           )}
         </div>
-        <CategoryRow
-          className="pb-1"
-          collapse={collapseCategories}
-          categories={sortedCategories}
-          selectedCategory={activeRootId}
-          setSelectedCategory={setSelectedCategory}
-          allLabel={t('allCategories')}
-          resetKey={
-            collapseCategories
-              ? cart.customer?.id == null
-                ? null
-                : String(cart.customer.id)
-              : null
-          }
-        />
-        {activeSubcategories.length > 0 && (
+        {!verticalCategories && (
+          <CategoryRow
+            className="pb-1"
+            categories={sortedCategories}
+            selectedCategory={activeRootId}
+            setSelectedCategory={setSelectedCategory}
+            allLabel={t('allCategories')}
+          />
+        )}
+        {!verticalCategories && activeSubcategories.length > 0 && (
           <div
             data-testid="pos-subcategory-row"
             className="mt-1.5 flex flex-nowrap gap-2 overflow-x-auto pb-1"
