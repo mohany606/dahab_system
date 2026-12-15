@@ -218,7 +218,7 @@ test.describe('two-level category hierarchy UI', () => {
     }
   });
 
-  test('supports parent selector and indented tree in management and subcategory chip filtering in POS', async ({
+  test('supports parent selector and indented tree in management and subcategory sidebar filtering in POS', async ({
     page,
   }) => {
     const token = getE2eToken();
@@ -311,47 +311,44 @@ test.describe('two-level category hierarchy UI', () => {
       createdProductIds.push((await pRes.json()).product.id as string);
     }
 
-    // Navigate to POS and verify parent/subcategory chip behavior
+    // Navigate to POS and verify parent/subcategory sidebar behavior
     await page.goto(`${BASE}/pos`);
+    const categorySidebar = page.getByTestId('pos-category-row');
     await expect(page.getByText(parentProdName)).toBeVisible();
     await expect(page.getByText(childProdName)).toBeVisible();
     await expect(page.getByText(flatProdName)).toBeVisible();
     await expect(page.getByTestId('pos-subcategory-row')).toHaveCount(0);
+    await expect(
+      categorySidebar.getByRole('button', { name: childName, exact: true }),
+    ).toBeVisible();
 
-    // Selecting flat category shows its product and NO subcategory bar
+    // Selecting flat category shows only its product.
     await page.getByRole('button', { name: flatRootName, exact: true }).click();
     await expect(page.getByText(flatProdName)).toBeVisible();
     await expect(page.getByText(parentProdName)).toHaveCount(0);
+    await expect(page.getByText(childProdName)).toHaveCount(0);
     await expect(page.getByTestId('pos-subcategory-row')).toHaveCount(0);
 
-    // Selecting parent category shows its own direct products and subcategory chips
+    // Selecting a parent shows only its direct products; its child remains selectable.
     await page.getByRole('button', { name: parentName, exact: true }).click();
-    await expect(page.getByTestId('pos-subcategory-row')).toBeVisible();
-    await expect(page.getByTestId('pos-subcategory-row').getByRole('button')).toHaveText([
-      secondChildName,
-      childName,
-    ]);
     await expect(page.getByText(parentProdName)).toBeVisible();
     await expect(page.getByText(childProdName)).toHaveCount(0);
     await expect(page.getByText(flatProdName)).toHaveCount(0);
 
-    // Selecting subcategory chip filters to only that subcategory's products
-    await page
-      .getByTestId('pos-subcategory-row')
-      .getByRole('button', { name: childName, exact: true })
-      .click();
+    // Selecting a subcategory filters to its products; selecting it again restores its parent.
+    const childCategory = categorySidebar.getByRole('button', {
+      name: childName,
+      exact: true,
+    });
+    await childCategory.click();
     await expect(page.getByText(childProdName)).toBeVisible();
     await expect(page.getByText(parentProdName)).toHaveCount(0);
 
-    await page
-      .getByTestId('pos-subcategory-row')
-      .getByRole('button', { name: childName, exact: true })
-      .click();
-    await expect(page.getByTestId('pos-subcategory-row')).toBeVisible();
+    await childCategory.click();
     await expect(page.getByText(parentProdName)).toBeVisible();
     await expect(page.getByText(childProdName)).toHaveCount(0);
 
-    // Selecting "All" shows everything again and hides subcategory chips
+    // Selecting "All" shows everything again.
     await page.getByRole('button', { name: 'All', exact: true }).click();
     await expect(page.getByText(parentProdName)).toBeVisible();
     await expect(page.getByText(childProdName)).toBeVisible();

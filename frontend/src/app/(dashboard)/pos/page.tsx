@@ -4903,7 +4903,7 @@ export default function POSPage() {
                 sidebarOpen={leftSidebarOpen}
                 categorySort={categorySort}
                 itemSort={itemSort}
-                collapseCategories
+                verticalCategories
               />
             </div>
             <PosOnboardingSlot />
