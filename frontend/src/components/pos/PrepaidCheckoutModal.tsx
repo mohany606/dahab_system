@@ -69,6 +69,7 @@ export interface PrepaidDiscount {
   reason?: string;
   override_pin?: string;
   approver_id?: string;
+  free_comp?: boolean;
 }
 
 interface PrepaidSuccess {
@@ -218,6 +219,7 @@ export default function PrepaidCheckoutModal({
   const [discountType, setDiscountType] = useState<DiscountType>(
     hasInitialDiscount && initialDiscount ? initialDiscount.type : 'percentage',
   );
+  const [freeCompSelected, setFreeCompSelected] = useState(initialDiscount?.free_comp === true);
   const [discountValue, setDiscountValue] = useState(() => {
     if (!hasInitialDiscount || !initialDiscount) return '';
     return initialDiscount.type === 'amount'
@@ -233,6 +235,11 @@ export default function PrepaidCheckoutModal({
   const [discountRequiresApproval, setDiscountRequiresApproval] = useState(false);
   const [discountPin, setDiscountPin] = useState('');
   const [discountApproverId, setDiscountApproverId] = useState<string | null>(null);
+  const freeCompDiscountDraft = useRef<{
+    type: DiscountType;
+    value: string;
+    reason: string;
+  } | null>(null);
   const [amountTarget, setAmountTarget] = useState<AmountTarget>({ kind: 'payment', index: 0 });
   const [lastPaymentTarget, setLastPaymentTarget] = useState<
     Exclude<AmountTarget, { kind: 'discount' } | null>
@@ -268,14 +275,19 @@ export default function PrepaidCheckoutModal({
       value: discountType === 'percentage' ? normalizedValue : toStoredUnit(normalizedValue),
     };
   }, [discountType, discountValue, toStoredUnit, unitAdapter.maxDecimals]);
+  const effectivePreviewDiscount = freeCompSelected
+    ? { type: 'percentage' as const, value: 100 }
+    : previewDiscount;
   const committedInitialDiscountUnchanged = Boolean(
     discountCommitted &&
     initialDiscount &&
     initialDiscount.value > 0 &&
-    previewDiscount &&
-    previewDiscount.type === initialDiscount.type &&
-    previewDiscount.value === initialDiscount.value &&
-    (discountReason || undefined) === (initialDiscount.reason || undefined),
+    effectivePreviewDiscount &&
+    effectivePreviewDiscount.type === initialDiscount.type &&
+    effectivePreviewDiscount.value === initialDiscount.value &&
+    (freeCompSelected ? 'Free/Comp' : discountReason || undefined) ===
+      (initialDiscount.reason || undefined) &&
+    freeCompSelected === (initialDiscount.free_comp === true),
   );
   const discountNeedsApprovalPin = discountRequiresApproval && !committedInitialDiscountUnchanged;
   const chargeContext = useMemo(
@@ -301,7 +313,7 @@ export default function PrepaidCheckoutModal({
     cart.items,
     cart.customerId,
     undefined,
-    previewDiscount,
+    effectivePreviewDiscount,
     chargeContext,
   );
 
@@ -329,8 +341,10 @@ export default function PrepaidCheckoutModal({
   if (discountMode !== reconciledDiscountMode) {
     setReconciledDiscountMode(discountMode);
     if (discountMode === 'none') {
-      setActiveCol1Panel((panel) => (panel === 'discount' ? 'items' : panel));
-      if (!committedInitialDiscountUnchanged) {
+      if (!freeCompSelected) {
+        setActiveCol1Panel((panel) => (panel === 'discount' ? 'items' : panel));
+      }
+      if (!freeCompSelected && !committedInitialDiscountUnchanged) {
         setDiscountType(defaultDiscountTypeForMode(discountMode));
         setDiscountValue('');
         setDiscountReason('');
@@ -342,12 +356,18 @@ export default function PrepaidCheckoutModal({
       }
     }
   }
-  if (discountModeLoaded && discountMode === 'none' && activeCol1Panel === 'discount') {
+  if (
+    discountModeLoaded &&
+    discountMode === 'none' &&
+    !freeCompSelected &&
+    activeCol1Panel === 'discount'
+  ) {
     setActiveCol1Panel('items');
   }
 
   if (
     discountModeLoaded &&
+    !freeCompSelected &&
     !committedInitialDiscountUnchanged &&
     discountMode !== 'none' &&
     !isDiscountTypeAllowed(discountMode, discountType)
@@ -444,7 +464,7 @@ export default function PrepaidCheckoutModal({
     };
   }, [tax]);
 
-  const canShowDiscountPanel = discountModeLoaded && discountMode !== 'none';
+  const canShowDiscountPanel = discountModeLoaded && (discountMode !== 'none' || freeCompSelected);
   const canShowTaxPanel = Boolean(preview);
   const effectiveCol1Panel: 'items' | 'discount' | 'tax' =
     activeCol1Panel === 'discount' && canShowDiscountPanel
@@ -533,6 +553,42 @@ export default function PrepaidCheckoutModal({
         index === idx ? { ...payment, transaction_id: value } : payment,
       ),
     );
+  };
+
+  const toggleFreeComp = () => {
+    if (locked || discountCommitted) return;
+    if (freeCompSelected) {
+      const previous = freeCompDiscountDraft.current;
+      if (previous) {
+        setDiscountType(previous.type);
+        setDiscountValue(previous.value);
+        setDiscountReason(previous.reason);
+      }
+      freeCompDiscountDraft.current = null;
+      setFreeCompSelected(false);
+      setActiveCol1Panel('items');
+      setAmountTarget({ kind: 'payment', index: 0 });
+    } else {
+      freeCompDiscountDraft.current = {
+        type: discountType,
+        value: discountValue,
+        reason: discountReason,
+      };
+      setFreeCompSelected(true);
+      setDiscountType('percentage');
+      setDiscountValue('100');
+      setDiscountReason('Free/Comp');
+      setDiscountPin('');
+      setDiscountApproverId(null);
+      setActiveCol1Panel('discount');
+      setAmountTarget({ kind: 'discount' });
+    }
+    setPayments((current) =>
+      current.map((payment) => ({ ...payment, amount: '', transaction_id: '' })),
+    );
+    setWalletAmount('');
+    setPaymentsTouched(false);
+    setAutoFilledSingleIndex(null);
   };
 
   const needsTransactionId = (payment: Payment) =>
@@ -780,7 +836,7 @@ export default function PrepaidCheckoutModal({
       }
     }
     const effectiveDiscountApproverId = discountApproverId ?? managerApprovers.selectedApproverId;
-    if (preview.discountAmount > 0 && discountNeedsApprovalPin) {
+    if ((freeCompSelected || preview.discountAmount > 0) && discountNeedsApprovalPin) {
       if (
         !discountPin ||
         managerApprovers.loading ||
@@ -793,6 +849,7 @@ export default function PrepaidCheckoutModal({
       }
     }
     if (
+      !freeCompSelected &&
       preview.discountAmount > 0 &&
       !committedInitialDiscountUnchanged &&
       !isDiscountTypeAllowed(discountMode, discountType)
@@ -814,8 +871,19 @@ export default function PrepaidCheckoutModal({
       }))
       .filter((p) => p.amount > 0 && !isNaN(p.amount));
 
-    const finalDiscount: PrepaidDiscount | null =
-      preview.discountAmount > 0
+    const finalDiscount: PrepaidDiscount | null = freeCompSelected
+      ? {
+          type: 'percentage',
+          value: 100,
+          reason: 'Free/Comp',
+          free_comp: true,
+          override_pin: discountNeedsApprovalPin && discountPin ? discountPin : undefined,
+          approver_id:
+            discountNeedsApprovalPin && discountPin
+              ? effectiveDiscountApproverId || undefined
+              : undefined,
+        }
+      : preview.discountAmount > 0
         ? {
             type: discountType,
             value: previewDiscount?.value ?? 0,
@@ -1433,7 +1501,7 @@ export default function PrepaidCheckoutModal({
                     restorePaymentTarget();
                   }
                 }}
-                disabled={locked}
+                disabled={locked || discountCommitted}
                 aria-expanded={showDetails}
                 data-tour="pos-checkout-details"
                 className="touch-target rounded-lg border border-border bg-card px-3 text-sm font-medium transition-colors hover:bg-muted lg:hidden dark:border-white/10"
@@ -1591,37 +1659,38 @@ export default function PrepaidCheckoutModal({
                     placeholder={t('discountReasonPlaceholder')}
                     className="min-h-11 w-full rounded-xl border border-border bg-card px-3 py-2 text-sm text-foreground outline-none transition-colors focus:border-brand focus:ring-2 focus:ring-brand/20 disabled:cursor-not-allowed disabled:bg-muted dark:border-white/10"
                   />
-                  {discountNeedsApprovalPin && parseFloat(discountValue) > 0 && (
-                    <div className="space-y-2 rounded-xl border border-amber-500/35 bg-amber-500/8 p-2.5 dark:border-amber-400/30 dark:bg-amber-500/10">
-                      <ApproverSelect
-                        id="prepaidDiscountApprover"
-                        approvers={managerApprovers.approvers}
-                        selectedApproverId={
-                          discountApproverId ?? managerApprovers.selectedApproverId
-                        }
-                        onSelectApprover={(id) => {
-                          if (!locked && !discountCommitted) {
-                            setDiscountApproverId(id);
-                            setDiscountPin('');
+                  {discountNeedsApprovalPin &&
+                    (freeCompSelected || parseFloat(discountValue) > 0) && (
+                      <div className="space-y-2 rounded-xl border border-amber-500/35 bg-amber-500/8 p-2.5 dark:border-amber-400/30 dark:bg-amber-500/10">
+                        <ApproverSelect
+                          id="prepaidDiscountApprover"
+                          approvers={managerApprovers.approvers}
+                          selectedApproverId={
+                            discountApproverId ?? managerApprovers.selectedApproverId
                           }
-                        }}
-                        loading={managerApprovers.loading}
-                        loadFailed={managerApprovers.loadFailed}
-                        disabled={locked || discountCommitted}
-                      />
-                      <input
-                        type="password"
-                        value={discountPin}
-                        disabled={locked || discountCommitted}
-                        onChange={(e) => {
-                          if (!locked && !discountCommitted) setDiscountPin(e.target.value);
-                        }}
-                        placeholder={t('managerPin')}
-                        maxLength={6}
-                        className="min-h-11 w-full rounded-lg border border-amber-500/40 bg-card px-3 py-2 text-sm text-foreground outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 disabled:cursor-not-allowed disabled:bg-muted"
-                      />
-                    </div>
-                  )}
+                          onSelectApprover={(id) => {
+                            if (!locked && !discountCommitted) {
+                              setDiscountApproverId(id);
+                              setDiscountPin('');
+                            }
+                          }}
+                          loading={managerApprovers.loading}
+                          loadFailed={managerApprovers.loadFailed}
+                          disabled={locked || discountCommitted}
+                        />
+                        <input
+                          type="password"
+                          value={discountPin}
+                          disabled={locked || discountCommitted}
+                          onChange={(e) => {
+                            if (!locked && !discountCommitted) setDiscountPin(e.target.value);
+                          }}
+                          placeholder={t('managerPin')}
+                          maxLength={6}
+                          className="min-h-11 w-full rounded-lg border border-amber-500/40 bg-card px-3 py-2 text-sm text-foreground outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 disabled:cursor-not-allowed disabled:bg-muted"
+                        />
+                      </div>
+                    )}
                   <div className="flex gap-2">
                     <Button
                       type="button"
@@ -1957,6 +2026,18 @@ export default function PrepaidCheckoutModal({
                   </div>
                 );
               })}
+              <Button
+                type="button"
+                variant={freeCompSelected ? 'default' : 'outline'}
+                aria-pressed={freeCompSelected}
+                disabled={locked}
+                onClick={toggleFreeComp}
+                className="touch-target w-full justify-start gap-2"
+              >
+                <Tag size={15} />
+                <span>{t('methodFreeComp')}</span>
+                <span className="ms-auto text-xs tabular-nums">100%</span>
+              </Button>
 
               {/* Constant-height Terminal Reference Slot prevents shifts on Cash <-> Card switch */}
               <div className="flex h-11 shrink-0 items-center">

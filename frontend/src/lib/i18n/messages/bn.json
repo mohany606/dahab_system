@@ -1021,6 +1021,7 @@
     "menuLoadFailed": "মেনু ডেটা লোড করতে ব্যর্থ হয়েছে।",
     "methodCard": "কার্ড",
     "methodCash": "নগদ",
+    "methodFreeComp": "বিনামূল্যে/আপ্যায়ন",
     "methodWallet": "ওয়ালেট",
     "nameAutoFills": "স্বয়ংক্রিয়ভাবে পূরণের নাম",
     "nameRequired": "নাম আবশ্যক",

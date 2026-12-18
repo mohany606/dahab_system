@@ -1021,6 +1021,7 @@
     "menuLoadFailed": "메뉴 데이터 불러오기에 실패했습니다",
     "methodCard": "카드",
     "methodCash": "현금",
+    "methodFreeComp": "무료/서비스",
     "methodWallet": "지갑",
     "nameAutoFills": "이름 자동 완성",
     "nameRequired": "이름을 입력해야 합니다",

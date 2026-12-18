@@ -1021,6 +1021,7 @@
     "menuLoadFailed": "Failed to load menu data",
     "methodCard": "Card",
     "methodCash": "Cash",
+    "methodFreeComp": "Free/Comp",
     "methodWallet": "Wallet",
     "nameAutoFills": "Name auto-fills",
     "nameRequired": "Name is required",

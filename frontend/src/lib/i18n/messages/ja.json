@@ -1021,6 +1021,7 @@
     "menuLoadFailed": "メニューデータの読み込みに失敗しました",
     "methodCard": "カード",
     "methodCash": "現金",
+    "methodFreeComp": "無料/サービス",
     "methodWallet": "ウォレット",
     "nameAutoFills": "名前を自動入力",
     "nameRequired": "名前は必須です",
