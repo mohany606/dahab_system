@@ -1021,6 +1021,7 @@
     "menuLoadFailed": "Не удалось загрузить данные меню.",
     "methodCard": "Карта",
     "methodCash": "Наличные",
+    "methodFreeComp": "Бесплатно/за счёт заведения",
     "methodWallet": "Кошелёк",
     "nameAutoFills": "Имя заполняется автоматически",
     "nameRequired": "Укажите имя",

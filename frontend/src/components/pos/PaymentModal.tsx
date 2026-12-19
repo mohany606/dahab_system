@@ -35,6 +35,8 @@ import { useCartStore } from '@/store/cart';
 import { useConfirm } from '@/hooks/use-confirm';
 import { useTranslations, useLocale, type AppConfig } from 'use-intl';
 import { PAYMENT_METHODS, type CustomPaymentMethod } from '@/lib/payment-methods';
+import { applyFreeCompToOrder } from '@/lib/free-comp';
+import { FreeCompActionButton } from '@/components/pos/FreeCompActionButton';
 import { useFormatCurrency } from '@/hooks/useFormatCurrency';
 import { useFormatNumber } from '@/hooks/useFormatNumber';
 import { useCurrencyUnitAdapter } from '@/hooks/useCurrencyUnitAdapter';
@@ -381,6 +383,9 @@ export default function PaymentModal({
   const [discountPin, setDiscountPin] = useState('');
   const [discountApproverId, setDiscountApproverId] = useState<string | null>(null);
   const [applyingDiscount, setApplyingDiscount] = useState(false);
+  const [freeCompSelected, setFreeCompSelected] = useState(false);
+  const [freeCompPin, setFreeCompPin] = useState('');
+  const [freeCompApproverId, setFreeCompApproverId] = useState<string | null>(null);
   const [loyaltySettings, setLoyaltySettings] = useState<{ loyalty_enabled: boolean } | null>(null);
   const [amountTarget, setAmountTarget] = useState<AmountTarget>(
     targetFromAttempt(pendingAttempt, payments),
@@ -1659,6 +1664,25 @@ export default function PaymentModal({
     else onClose();
   };
 
+  const toggleFreeComp = () => {
+    if (
+      processing ||
+      attemptLocked ||
+      justPaid ||
+      billReadOnly ||
+      bill.payment_status !== 'unpaid' ||
+      Number(bill.paid_amount) > 0
+    )
+      return;
+    setFreeCompSelected((selected) => !selected);
+    setFreeCompPin('');
+    setFreeCompApproverId(null);
+    setPayments((rows) => rows.map((row) => ({ ...row, amount: '', transaction_id: '' })));
+    setWalletAmount('');
+    setPaymentsTouched(false);
+    setAutoFilledSingleIndex(null);
+  };
+
   /** Snapshots the draft fields the backend hashes into the request fingerprint. */
   const buildPendingAttempt = (): PendingPaymentAttempt => {
     const splitLines = payments
@@ -2080,6 +2104,47 @@ export default function PaymentModal({
       // An unresolved attempt is replayed exactly: same bill, lines, customer and
       // key. Resubmitting the live draft here is the hazard this guards.
       const unresolved = pendingAttemptRef.current;
+      if (freeCompSelected) {
+        const effectiveApproverId = freeCompApproverId ?? managerApprovers.selectedApproverId;
+        if (
+          discountRequiresApproval &&
+          (!freeCompPin ||
+            managerApprovers.loading ||
+            managerApprovers.loadFailed ||
+            managerApprovers.approvers.length === 0 ||
+            !effectiveApproverId)
+        ) {
+          toast.error(t('managerPinRequired'));
+          return;
+        }
+        setProcessing(true);
+        const operationId = createOperationReference();
+        const headers = operationHeaders(operationId);
+        try {
+          await applyFreeCompToOrder(bill.order_id, {
+            override_pin: discountRequiresApproval ? freeCompPin : undefined,
+            approver_id: discountRequiresApproval ? effectiveApproverId || undefined : undefined,
+            headers,
+          });
+          const { data } = await api.get(`/bills/order/${bill.order_id}`, { headers });
+          const updatedBill = data?.bill as Bill | undefined;
+          if (!updatedBill)
+            throw new Error('Updated bill was not returned after applying Free/Comp');
+          onBillUpdate?.(updatedBill);
+          setFreeCompSelected(false);
+          setFreeCompPin('');
+          setFreeCompApproverId(null);
+          toast.success(tOrders('discountApplied'));
+        } catch (error) {
+          const message = (error as { response?: { data?: { error?: string } } })?.response?.data
+            ?.error;
+          toast.error(message || tOrders('discountFailed'));
+          setFreeCompPin('');
+        } finally {
+          setProcessing(false);
+        }
+        return;
+      }
       if (unresolved && unresolved.billId === bill.id) {
         if (paymentOutcomeUnknown) {
           await checkPaymentStatus(true);
@@ -2516,6 +2581,21 @@ export default function PaymentModal({
   const visibleOrderItems = (detailOrder?.items || []).filter(
     (item) => !['cancelled', 'voided', 'void_adjustment'].includes(item.status),
   );
+  const freeCompSubtotal =
+    visibleOrderItems.length > 0
+      ? visibleOrderItems.reduce(
+          (sum, item) =>
+            sum +
+            Number(item.unit_price) * Number(item.quantity) +
+            (item.addons || []).reduce(
+              (addonSum, addon) =>
+                addonSum +
+                Number(addon.price || 0) * Number(addon.quantity || 1) * Number(item.quantity),
+              0,
+            ),
+          0,
+        )
+      : Number(bill.subtotal);
 
   const taxComponents = resolveTaxComponents(bill);
 
@@ -2530,7 +2610,7 @@ export default function PaymentModal({
     billTerminal ||
     (!attemptLocked && isBillPaid) ||
     (!pendingAttempt && nonCashExceedsBalance) ||
-    (!pendingAttempt && totalPaymentMinor === 0 && remainingMinor > 0) ||
+    (!freeCompSelected && !pendingAttempt && totalPaymentMinor === 0 && remainingMinor > 0) ||
     Boolean(
       kitchenOverridePin &&
       (managerApprovers.loading ||
@@ -3064,7 +3144,7 @@ export default function PaymentModal({
                           </span>
                         </div>
                         <span className="shrink-0 font-semibold tabular-nums text-foreground">
-                          {currencyFmt(Number(item.total))}
+                          {currencyFmt(freeCompSelected ? 0 : Number(item.total))}
                         </span>
                       </div>
                       {(Number(item.quantity) > 1 ||
@@ -3187,16 +3267,25 @@ export default function PaymentModal({
               <div className="flex justify-between text-muted-foreground">
                 <span>{t('subtotal')}</span>
                 <span className="font-medium text-foreground">
-                  {currencyFmt(Number(bill.subtotal))}
+                  {currencyFmt(freeCompSelected ? 0 : Number(bill.subtotal))}
                 </span>
               </div>
-              {Number(bill.discount_amount) > 0 && (
+              {(freeCompSelected || Number(bill.discount_amount) > 0) && (
                 <div className="flex justify-between font-semibold text-emerald-600 dark:text-emerald-400">
                   <span className="truncate">
                     {t('discount')}
-                    {bill.discount_reason ? ` - ${bill.discount_reason}` : ''}
+                    {freeCompSelected
+                      ? ` - ${t('methodFreeComp')}`
+                      : bill.discount_reason
+                        ? ` - ${bill.discount_reason}`
+                        : ''}
                   </span>
-                  <span className="shrink-0">− {currencyFmt(Number(bill.discount_amount))}</span>
+                  <span className="shrink-0">
+                    −{' '}
+                    {currencyFmt(
+                      freeCompSelected ? freeCompSubtotal : Number(bill.discount_amount),
+                    )}
+                  </span>
                 </div>
               )}
               <button
@@ -3215,7 +3304,7 @@ export default function PaymentModal({
                   )}
                 </span>
                 <span className="font-medium text-foreground">
-                  {currencyFmt(Number(bill.tax_amount))}
+                  {currencyFmt(freeCompSelected ? 0 : Number(bill.tax_amount))}
                 </span>
               </button>
               {Number(bill.delivery_charge) > 0 && (
@@ -3349,6 +3438,41 @@ export default function PaymentModal({
                   </div>
                 );
               })}
+              <FreeCompActionButton
+                selected={freeCompSelected}
+                disabled={
+                  controlsDisabled ||
+                  bill.payment_status !== 'unpaid' ||
+                  Number(bill.paid_amount) > 0 ||
+                  Boolean(bill.split_group_id)
+                }
+                onClick={toggleFreeComp}
+              />
+              {freeCompSelected && discountRequiresApproval && (
+                <div className="space-y-2 rounded-xl border border-amber-500/35 bg-amber-500/8 p-2.5 dark:border-amber-400/30 dark:bg-amber-500/10">
+                  <ApproverSelect
+                    id="freeCompApprover"
+                    approvers={managerApprovers.approvers}
+                    selectedApproverId={freeCompApproverId ?? managerApprovers.selectedApproverId}
+                    onSelectApprover={(id) => {
+                      setFreeCompApproverId(id);
+                      setFreeCompPin('');
+                    }}
+                    loading={managerApprovers.loading}
+                    loadFailed={managerApprovers.loadFailed}
+                    disabled={controlsDisabled}
+                  />
+                  <input
+                    type="password"
+                    value={freeCompPin}
+                    disabled={controlsDisabled}
+                    onChange={(event) => setFreeCompPin(event.target.value)}
+                    placeholder={t('managerPin')}
+                    maxLength={6}
+                    className="min-h-11 w-full rounded-lg border border-amber-500/40 bg-card px-3 py-2 text-sm text-foreground outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 disabled:cursor-not-allowed disabled:bg-muted"
+                  />
+                </div>
+              )}
 
               {/* Constant-height Terminal Reference Slot prevents vertical shift across Cash <-> Card */}
               <div className="flex h-11 shrink-0 items-center">

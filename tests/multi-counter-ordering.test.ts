@@ -369,6 +369,36 @@ async function main() {
       201,
       'ordinary order remains available when multi-counter is disabled',
     );
+    const freeCompItem = db
+      .prepare('SELECT id FROM order_items WHERE order_id = ?')
+      .get(ordinaryDisabled.body.order.id) as { id: string | number };
+    setStoreSetting(db, 'free_comp_enabled', 'false');
+    const rejectedFreeComp = await req({
+      path: `/api/orders/${ordinaryDisabled.body.order.id}/items/${freeCompItem.id}/discount`,
+      method: 'PATCH',
+      headers: owner.authHeader,
+      body: {
+        discount_type: 'percentage',
+        discount_value: 100,
+        free_comp: true,
+      },
+    });
+    assertEqualOrThrow(rejectedFreeComp.status, 403, 'disabled Free/Comp is rejected by the API');
+    assertEqualOrThrow(
+      rejectedFreeComp.body.code,
+      'FREE_COMP_DISABLED',
+      'disabled Free/Comp returns its stable error code',
+    );
+    assertEqualOrThrow(
+      (
+        db
+          .prepare('SELECT discount_amount FROM order_items WHERE id = ?')
+          .get(freeCompItem.id) as any
+      ).discount_amount,
+      0,
+      'rejected Free/Comp does not modify the order item',
+    );
+    setStoreSetting(db, 'free_comp_enabled', 'true');
     const cancelOrdinary = await req({
       path: `/api/orders/${ordinaryDisabled.body.order.id}/status`,
       method: 'PATCH',
@@ -406,6 +436,76 @@ async function main() {
     });
     assertEqualOrThrow(checkSetting.status, 200, 'read multi_counter_enabled setting');
     assertEqualOrThrow(checkSetting.body?.setting?.value, 'true', 'setting is true');
+
+    const freeCompDefault = await req({
+      path: '/api/settings/free-comp',
+      headers: cashier.authHeader,
+    });
+    assertEqualOrThrow(freeCompDefault.status, 200, 'staff can read Free/Comp availability');
+    assertEqualOrThrow(
+      freeCompDefault.body?.setting?.value,
+      'true',
+      'Free/Comp availability defaults to enabled',
+    );
+    const paymentViewer = seedStaffUser(db, 'payment-viewer-mc', 'server');
+    db.prepare(`
+      INSERT OR REPLACE INTO user_permission_overrides
+        (user_id, permission_id, effect, updated_by, created_at, updated_at)
+      VALUES (?, 'settings.view', 'deny', ?, ?, ?)
+    `).run(paymentViewer.userId, owner.userId, now(), now());
+    const paymentViewerFreeComp = await req({
+      path: '/api/settings/free-comp',
+      headers: paymentViewer.authHeader,
+    });
+    assertEqualOrThrow(
+      paymentViewerFreeComp.status,
+      200,
+      'payment-method viewers can read Free/Comp availability without settings.view',
+    );
+    const managerFreeCompToggle = await req({
+      path: '/api/settings/free-comp',
+      method: 'PUT',
+      headers: manager.authHeader,
+      body: { value: false },
+    });
+    assertEqualOrThrow(
+      managerFreeCompToggle.status,
+      403,
+      'manager cannot change Free/Comp availability',
+    );
+    const ownerFreeCompDisable = await req({
+      path: '/api/settings/free-comp',
+      method: 'PUT',
+      headers: owner.authHeader,
+      body: { value: false },
+    });
+    assertEqualOrThrow(ownerFreeCompDisable.status, 200, 'owner can disable Free/Comp');
+    assertEqualOrThrow(
+      ownerFreeCompDisable.body?.setting?.value,
+      'false',
+      'owner disable response reports Free/Comp disabled',
+    );
+    const disabledFreeCompSetting = await req({
+      path: '/api/settings/free-comp',
+      headers: cashier.authHeader,
+    });
+    assertEqualOrThrow(
+      disabledFreeCompSetting.body?.setting?.value,
+      'false',
+      'Free/Comp disabled state is persisted',
+    );
+    const ownerFreeCompEnable = await req({
+      path: '/api/settings/free-comp',
+      method: 'PUT',
+      headers: owner.authHeader,
+      body: { value: true },
+    });
+    assertEqualOrThrow(ownerFreeCompEnable.status, 200, 'owner can enable Free/Comp');
+    assertEqualOrThrow(
+      ownerFreeCompEnable.body?.setting?.value,
+      'true',
+      'owner enable response reports Free/Comp enabled',
+    );
 
     // -------------------------------------------------------------------------
     // 2. Counters API CRUD & Permissions

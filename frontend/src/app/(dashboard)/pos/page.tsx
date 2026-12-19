@@ -22,6 +22,7 @@ import type {
   CartItem,
 } from '@/lib/types';
 import { cartItemToOrderItem } from '@/lib/cart-order-item';
+import { applyPrepaidDiscount, prepaidDiscountFingerprint } from '@/lib/free-comp';
 import { useConfirm } from '@/hooks/use-confirm';
 import { Drawer, DrawerContent, DrawerTrigger } from '@/components/ui/drawer';
 import ProductGrid from '@/components/pos/ProductGrid';
@@ -3189,12 +3190,11 @@ export default function POSPage() {
       : discount && discount.value > 0
         ? discount
         : null;
-    const discountFingerprint = (value: PrepaidDiscount | null | undefined) =>
-      JSON.stringify(value ? { type: value.type, value: value.value, reason: value.reason } : null);
     const discountChanged =
       !!existingAttempt &&
       !savedPaymentRequest &&
-      discountFingerprint(existingAttempt.discount) !== discountFingerprint(currentDiscount);
+      prepaidDiscountFingerprint(existingAttempt.discount) !==
+        prepaidDiscountFingerprint(currentDiscount);
     const retryDiscount = currentDiscount;
     let attempt: PrepaidAttempt = existingAttempt
       ? {
@@ -3312,7 +3312,8 @@ export default function POSPage() {
       const discountForRequest =
         effectiveDiscount &&
         currentDiscount &&
-        discountFingerprint(effectiveDiscount) === discountFingerprint(currentDiscount)
+        prepaidDiscountFingerprint(effectiveDiscount) ===
+          prepaidDiscountFingerprint(currentDiscount)
           ? {
               ...effectiveDiscount,
               override_pin: currentDiscount.override_pin,
@@ -3343,7 +3344,9 @@ export default function POSPage() {
                 }
               : null;
           discountAlreadyApplied =
-            discountFingerprint(serverDiscount) === discountFingerprint(effectiveDiscount);
+            !effectiveDiscount?.free_comp &&
+            prepaidDiscountFingerprint(serverDiscount) ===
+              prepaidDiscountFingerprint(effectiveDiscount);
         } catch {
           // If the order cannot be read, retain the safe retry behavior below;
           // an approval PIN may be required to reapply an uncertain discount.
@@ -3357,22 +3360,11 @@ export default function POSPage() {
       ) {
         failureOperation = 'order.discount';
         failureStage = 'discount';
-        await api.patch(
-          `/orders/${orderId}/discount`,
-          {
-            discount_type: discountForRequest?.type || 'percentage',
-            discount_value: discountForRequest?.value || 0,
-            discount_reason: discountForRequest?.reason,
-            override_pin: discountForRequest?.override_pin,
-            approver_id: discountForRequest?.approver_id,
-          },
-          {
-            headers: {
-              ...liveAuthHeadersFor(originContext),
-              ...operationHeaders(operationId),
-            },
-          },
-        );
+        const headers = {
+          ...liveAuthHeadersFor(originContext),
+          ...operationHeaders(operationId),
+        };
+        await applyPrepaidDiscount(orderId, discountForRequest, headers);
         if (!isSessionCurrent()) return;
       }
 
@@ -3424,13 +3416,25 @@ export default function POSPage() {
       // makes a lost response safe to retry without creating a second order.
       failureOperation = 'payment.create';
       failureStage = 'payment_submission';
-      const paymentResponse = await api.post(`/bills/${bill.id}/payments`, paymentRequest, {
-        headers: {
-          ...liveAuthHeadersFor(originContext),
-          'Idempotency-Key': attempt.paymentIdempotencyKey,
-          ...operationHeaders(operationId),
-        },
-      });
+      const paymentHeaders = {
+        ...liveAuthHeadersFor(originContext),
+        'Idempotency-Key': attempt.paymentIdempotencyKey,
+        ...operationHeaders(operationId),
+      };
+      const paymentResponse =
+        paymentLines.length === 0 && walletAmount === 0 && Number(bill.balance) <= 0
+          ? await api.post(
+              `/bills/${bill.id}/payment`,
+              {
+                method: 'cash',
+                amount: null,
+                customer_id: bill.customer_id ?? order.customer_id ?? null,
+              },
+              { headers: paymentHeaders },
+            )
+          : await api.post(`/bills/${bill.id}/payments`, paymentRequest, {
+              headers: paymentHeaders,
+            });
       const paidBill: Bill = paymentResponse.data?.bill || bill;
       const pointsEarned =
         paymentResponse.data?.loyaltyPointsEarned > 0

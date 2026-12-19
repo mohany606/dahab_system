@@ -5479,7 +5479,9 @@ const handleItemDiscount = asyncHandler(async (req: Request, res: Response) => {
         .json({ error: 'Cannot apply discount to a cancelled, voided, or refunded item' });
     }
 
-    const { discount_type, discount_value, override_pin, approver_id, user_id } = req.body;
+    const { discount_type, discount_value, override_pin, approver_id, user_id, free_comp } =
+      req.body;
+    const isFreeComp = free_comp === true;
     const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
 
     // Validate discount_type
@@ -5495,6 +5497,9 @@ const handleItemDiscount = asyncHandler(async (req: Request, res: Response) => {
       discount_value <= 0
     ) {
       return res.status(400).json({ error: 'discount_value must be a positive number' });
+    }
+    if (isFreeComp && (discount_type !== 'percentage' || discount_value !== 100)) {
+      return res.status(400).json({ error: 'Free/Comp requires a 100% percentage discount' });
     }
 
     // Check if approval is required
@@ -5597,25 +5602,25 @@ const handleItemDiscount = asyncHandler(async (req: Request, res: Response) => {
 
     // Check discount mode
     const discountMode = getSettingValue('discount_mode') || 'percentage';
-    if (discountMode === 'none') {
+    if (!isFreeComp && discountMode === 'none') {
       return res.status(400).json({ error: 'Discounts are disabled' });
     }
-    if (discountMode === 'flat' && discount_type === 'percentage') {
+    if (!isFreeComp && discountMode === 'flat' && discount_type === 'percentage') {
       return res.status(400).json({ error: 'Percentage discounts are disabled' });
     }
-    if (discountMode === 'percentage' && discount_type === 'amount') {
+    if (!isFreeComp && discountMode === 'percentage' && discount_type === 'amount') {
       return res.status(400).json({ error: 'Flat amount discounts are disabled' });
     }
 
     // BUG #14 FIX: Check item-level discount against max settings (0 = no limit)
-    if (discount_type === 'percentage') {
+    if (!isFreeComp && discount_type === 'percentage') {
       const maxPercentage = parseFloat(getSettingValue('discount_max_percentage') || '25');
       if (maxPercentage > 0 && discount_value > maxPercentage) {
         return res
           .status(400)
           .json({ error: `discount_value exceeds maximum percentage of ${maxPercentage}` });
       }
-    } else if (discount_type === 'amount') {
+    } else if (!isFreeComp && discount_type === 'amount') {
       const maxAmount = parseFloat(getSettingValue('discount_max_amount') || '0');
       if (maxAmount > 0 && discount_value > maxAmount) {
         return res
@@ -5723,7 +5728,9 @@ const handleItemDiscount = asyncHandler(async (req: Request, res: Response) => {
       const freshItemBaseTotal = currentItem.unit_price * currentItem.quantity + addonTotal;
 
       let discountAmount: number;
-      if (discount_type === 'percentage') {
+      if (isFreeComp) {
+        discountAmount = Number(freshItemBaseTotal.toFixed(decimals));
+      } else if (discount_type === 'percentage') {
         discountAmount = (freshItemBaseTotal * discount_value) / 100;
       } else {
         discountAmount = Math.min(discount_value, freshItemBaseTotal);
@@ -5731,7 +5738,7 @@ const handleItemDiscount = asyncHandler(async (req: Request, res: Response) => {
       discountAmount = Number(discountAmount.toFixed(decimals));
 
       // Recalculate item subtotal after discount
-      const newSubtotal = Math.max(0, freshItemBaseTotal - discountAmount);
+      const newSubtotal = isFreeComp ? 0 : Math.max(0, freshItemBaseTotal - discountAmount);
 
       // Recalculate tax on discounted subtotal
       const product = db
@@ -5917,6 +5924,16 @@ const handleItemDiscount = asyncHandler(async (req: Request, res: Response) => {
         }
       }
 
+      if (isFreeComp) {
+        db.prepare(
+          'UPDATE orders SET discount_type = NULL, discount_value = NULL, discount_reason = NULL WHERE id = ?',
+        ).run(req.params.id);
+        db.prepare(
+          `UPDATE bills SET discount_type = NULL, discount_value = NULL, discount_reason = NULL
+           WHERE order_id = ? AND payment_status != 'paid'`,
+        ).run(req.params.id);
+      }
+
       recordOrderAudit(db, {
         orderId: req.params.id as string,
         orderItemId: req.params.itemId as string,
@@ -5925,6 +5942,7 @@ const handleItemDiscount = asyncHandler(async (req: Request, res: Response) => {
         details: {
           discount_type,
           discount_value,
+          ...(isFreeComp && { free_comp: true, discount_reason: 'Free/Comp' }),
           ...(approvedByUserId && { approved_by: approvedByUserId }),
         },
       });
