@@ -25,6 +25,7 @@ import { orderTypeReportRoutes } from './order-type-report';
 import { staffRoutes } from './staff';
 import { settingsRoutes } from './settings';
 import { diagnosticsPromptRoutes } from './diagnostics-prompt';
+import { freeCompSettingsRoutes, requireFreeCompEnabled } from './free-comp-settings';
 import { paymentMethodRoutes } from './payment-methods';
 import { reportRoutes } from './reports';
 import { kdsRoutes } from './kds';
@@ -121,6 +122,16 @@ export function registerRoutes(app: Express): void {
   app.use('/api/categories', categoryRoutes);
   app.use('/api/products', productRoutes);
   app.use('/api/addon-groups', addonGroupRoutes);
+  app.patch(
+    '/api/orders/:id/items/:itemId/discount',
+    requirePermission('orders.discount.apply'),
+    requireFreeCompEnabled,
+  );
+  app.post(
+    '/api/orders/:id/items/:itemId/discount',
+    requirePermission('orders.discount.apply'),
+    requireFreeCompEnabled,
+  );
   app.use('/api/orders', orderRoutes);
   app.use('/api/order-items', orderItemRoutes);
   app.use('/api/kitchen', kitchenRoutes);
@@ -141,6 +152,7 @@ export function registerRoutes(app: Express): void {
   app.use('/api/users', staffRoutes); // same router, dual-mounted
   // Registered before the settings wildcard, which would otherwise swallow it.
   app.use('/api/settings/diagnostics-prompt', diagnosticsPromptRoutes);
+  app.use('/api/settings/free-comp', freeCompSettingsRoutes);
   app.use('/api/settings', settingsRoutes);
   app.use('/api/payment-methods', paymentMethodRoutes);
   app.use('/api/reports/order-types', orderTypeReportRoutes);

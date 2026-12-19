@@ -3,6 +3,7 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { X, CheckCircle2, Percent, Wallet, ChevronDown, Send, Tag, Printer } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { FreeCompActionButton } from '@/components/pos/FreeCompActionButton';
 import api from '@/lib/api';
 import { useCartStore } from '@/store/cart';
 import { cartLineUnitPrice, cartVariantUnitPrice } from '@/lib/cart-price';
@@ -2026,18 +2027,11 @@ export default function PrepaidCheckoutModal({
                   </div>
                 );
               })}
-              <Button
-                type="button"
-                variant={freeCompSelected ? 'default' : 'outline'}
-                aria-pressed={freeCompSelected}
+              <FreeCompActionButton
+                selected={freeCompSelected}
                 disabled={locked}
                 onClick={toggleFreeComp}
-                className="touch-target w-full justify-start gap-2"
-              >
-                <Tag size={15} />
-                <span>{t('methodFreeComp')}</span>
-                <span className="ms-auto text-xs tabular-nums">100%</span>
-              </Button>
+              />
 
               {/* Constant-height Terminal Reference Slot prevents shifts on Cash <-> Card switch */}
               <div className="flex h-11 shrink-0 items-center">

@@ -14,6 +14,7 @@ import { useTranslations } from 'use-intl';
 import { useFormatDate } from '@/hooks/useFormatDate';
 import type { CustomPaymentMethod } from '@/lib/payment-methods';
 import { RemovalDialog, type RemovalTarget } from '@/components/removal/RemovalDialog';
+import { useAuthStore } from '@/store/auth';
 
 interface MergeRecord {
   id: number;
@@ -34,6 +35,8 @@ export function PaymentMethodsSettings({
   const tCommon = useTranslations('common');
   const tPos = useTranslations('pos');
   const { formatDate } = useFormatDate();
+  const isOwner = useAuthStore((s) => s.currentTenant?.role === 'owner');
+  const canManageFreeComp = isOwner && canManagePaymentMethods;
 
   const builtInMethods = [
     { key: 'cash', labelKey: 'methodCash' },
@@ -49,6 +52,9 @@ export function PaymentMethodsSettings({
   const [requireOpenShift, setRequireOpenShift] = useState(false);
   const [oneShiftPerStaff, setOneShiftPerStaff] = useState(false);
   const [cardTransactionIdRequired, setCardTransactionIdRequired] = useState(false);
+  const [freeCompEnabled, setFreeCompEnabled] = useState(true);
+  const [freeCompSettingReady, setFreeCompSettingReady] = useState(false);
+  const [isSavingFreeComp, setIsSavingFreeComp] = useState(false);
   const [cardTransactionSettingState, setCardTransactionSettingState] = useState<
     'loading' | 'ready' | 'error'
   >('loading');
@@ -78,8 +84,8 @@ export function PaymentMethodsSettings({
   const [removal, setRemoval] = useState<RemovalTarget | null>(null);
 
   const load = async () => {
-    const [methodsRes, historyRes, splitRes, requireShiftRes, perStaffShiftRes] = await Promise.all(
-      [
+    const [methodsRes, historyRes, splitRes, requireShiftRes, perStaffShiftRes, freeCompRes] =
+      await Promise.all([
         api.get('/payment-methods?include_inactive=true'),
         canManagePaymentMethods
           ? api.get('/payment-methods/merge-history').catch(() => ({ data: { merges: [] } }))
@@ -93,9 +99,9 @@ export function PaymentMethodsSettings({
         api
           .get('/settings/one_shift_per_staff')
           .catch(() => ({ data: { setting: { value: 'false' } } })),
+        api.get('/settings/free-comp'),
         loadCardTransactionSetting(),
-      ],
-    );
+      ]);
     const rows = methodsRes.data.payment_methods || [];
     setMethods(rows);
     setNames(Object.fromEntries(rows.map((row: CustomPaymentMethod) => [row.id, row.name])));
@@ -103,6 +109,8 @@ export function PaymentMethodsSettings({
     setSplitChecksEnabled(splitRes.data?.setting?.value === 'true');
     setRequireOpenShift(requireShiftRes.data?.setting?.value === 'true');
     setOneShiftPerStaff(perStaffShiftRes.data?.setting?.value === 'true');
+    setFreeCompEnabled(freeCompRes.data?.setting?.value !== 'false');
+    setFreeCompSettingReady(true);
   };
 
   useEffect(() => {
@@ -129,6 +137,21 @@ export function PaymentMethodsSettings({
       await load();
     } catch {
       toast.error(t('saveFailed'));
+    }
+  };
+
+  const updateFreeComp = async (enabled: boolean) => {
+    if (!canManageFreeComp || isSavingFreeComp) return;
+    const previous = freeCompEnabled;
+    setFreeCompEnabled(enabled);
+    setIsSavingFreeComp(true);
+    try {
+      await api.put('/settings/free-comp', { value: enabled });
+    } catch {
+      setFreeCompEnabled(previous);
+      toast.error(t('saveFailed'));
+    } finally {
+      setIsSavingFreeComp(false);
     }
   };
 
@@ -174,6 +197,18 @@ export function PaymentMethodsSettings({
               <span className="text-xs text-muted-foreground">{t('builtIn')}</span>
             </div>
           ))}
+        </div>
+        <div className="mt-3 rounded-lg border border-border px-3 py-2 flex justify-between text-sm">
+          <span>{tPos('methodFreeComp')}</span>
+          <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <input
+              type="checkbox"
+              disabled={!canManageFreeComp || !freeCompSettingReady || isSavingFreeComp}
+              checked={freeCompEnabled}
+              onChange={(event) => void updateFreeComp(event.target.checked)}
+            />{' '}
+            {freeCompEnabled ? tCommon('active') : tCommon('inactive')}
+          </label>
         </div>
         <div className="mt-5 space-y-3">
           {methods.map((method) => (

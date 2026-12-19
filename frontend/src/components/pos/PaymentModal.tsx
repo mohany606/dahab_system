@@ -36,6 +36,7 @@ import { useConfirm } from '@/hooks/use-confirm';
 import { useTranslations, useLocale, type AppConfig } from 'use-intl';
 import { PAYMENT_METHODS, type CustomPaymentMethod } from '@/lib/payment-methods';
 import { applyFreeCompToOrder } from '@/lib/free-comp';
+import { FreeCompActionButton } from '@/components/pos/FreeCompActionButton';
 import { useFormatCurrency } from '@/hooks/useFormatCurrency';
 import { useFormatNumber } from '@/hooks/useFormatNumber';
 import { useCurrencyUnitAdapter } from '@/hooks/useCurrencyUnitAdapter';
@@ -3437,10 +3438,8 @@ export default function PaymentModal({
                   </div>
                 );
               })}
-              <Button
-                type="button"
-                variant={freeCompSelected ? 'default' : 'outline'}
-                aria-pressed={freeCompSelected}
+              <FreeCompActionButton
+                selected={freeCompSelected}
                 disabled={
                   controlsDisabled ||
                   bill.payment_status !== 'unpaid' ||
@@ -3448,12 +3447,7 @@ export default function PaymentModal({
                   Boolean(bill.split_group_id)
                 }
                 onClick={toggleFreeComp}
-                className="touch-target w-full justify-start gap-2"
-              >
-                <Tag size={15} />
-                <span>{t('methodFreeComp')}</span>
-                <span className="ms-auto text-xs tabular-nums">100%</span>
-              </Button>
+              />
               {freeCompSelected && discountRequiresApproval && (
                 <div className="space-y-2 rounded-xl border border-amber-500/35 bg-amber-500/8 p-2.5 dark:border-amber-400/30 dark:bg-amber-500/10">
                   <ApproverSelect
