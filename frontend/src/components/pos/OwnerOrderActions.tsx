@@ -18,7 +18,20 @@ import AddonModal from '@/components/pos/AddonModal';
 import { useConfirm } from '@/hooks/use-confirm';
 import { useFormatCurrency } from '@/hooks/useFormatCurrency';
 import type { Addon, Product, ProductVariant } from '@/lib/types';
-import { buildSecureOrderEditPayload } from '@/lib/secure-order-edit';
+import SecureOrderEditEditor from '@/components/pos/SecureOrderEditEditor';
+import {
+  buildPaidOrderEditCommitPayload,
+  buildPaidOrderEditPreviewPayload,
+  buildSecureOrderEditPayload,
+  finishSecureEditRequest,
+  isStalePaidOrderEditPreview,
+  isSupportedSecureEditStatus,
+  tryBeginSecureEditRequest,
+  type PendingPaidOrderEditPreview,
+  type SecureEditLine,
+  type SecurePaidOrderEditPreview,
+  type UncertainPaidOrderEdit,
+} from '@/lib/secure-order-edit';
 import { useAuthStore } from '@/store/auth';
 import {
   initialOwnerOrderActionFlow,
@@ -59,24 +72,6 @@ interface InvoiceLookupResult {
   };
 }
 
-interface SecureEditLine {
-  key: string;
-  existingId?: string;
-  productId: string;
-  name: string;
-  quantity: number;
-  unitPrice: number;
-  status?: string;
-  notes: string | null;
-  originalNotes?: string | null;
-  variantId?: string | null;
-  variantSelection?: unknown;
-  modifierSelection?: unknown;
-  addons: Array<{ id?: string | number | null; name: string; price?: number; quantity?: number }>;
-  removed?: boolean;
-  isNew?: boolean;
-}
-
 interface SecureEditLookupItem {
   id: string | number;
   name?: string;
@@ -101,6 +96,12 @@ interface SecureEditLookupItem {
   }> | null;
 }
 
+interface SecureEditResponse {
+  order?: {
+    items?: SecureEditLookupItem[];
+  };
+}
+
 export default function OwnerOrderActions() {
   const tCommon = useTranslations('common');
   const tOrders = useTranslations('orders');
@@ -121,10 +122,14 @@ export default function OwnerOrderActions() {
   const [saved, setSaved] = useState(false);
   const [renewPinOpen, setRenewPinOpen] = useState(false);
   const [authorizationOverride, setAuthorizationOverride] = useState<string | null>(null);
+  const [financialPreview, setFinancialPreview] = useState<PendingPaidOrderEditPreview | null>(null);
+  const [uncertainPaidEdit, setUncertainPaidEdit] = useState<UncertainPaidOrderEdit | null>(null);
+  const [pendingLookupOrderId, setPendingLookupOrderId] = useState<string | null>(null);
   const [productSearch, setProductSearch] = useState('');
   const [products, setProducts] = useState<Product[]>([]);
   const [customizingProduct, setCustomizingProduct] = useState<Product | null>(null);
   const inFlightRef = useRef(false);
+  const unresolvedPaidEditsRef = useRef(new Map<string, UncertainPaidOrderEdit>());
   const idempotencyRef = useRef<string | null>(null);
   const title =
     flow.step !== 'closed' &&
@@ -151,6 +156,13 @@ export default function OwnerOrderActions() {
       total: Math.max(0, subtotal - Math.min(discount, subtotal) + tax + charges),
     };
   }, [editLines, lookupResult]);
+  const paidEditCandidate = Boolean(
+    lookupResult?.order.status === 'completed' &&
+      lookupResult.bill.paymentStatus === 'paid',
+  );
+  const currentEditIsUncertain =
+    !!lookupResult &&
+    uncertainPaidEdit?.orderId === lookupResult.order.id;
 
   const closeAll = () => {
     setLookupError(null);
@@ -159,6 +171,9 @@ export default function OwnerOrderActions() {
     setEditLines([]);
     setEditError(null);
     setSaved(false);
+    setFinancialPreview(null);
+    setUncertainPaidEdit(null);
+    setPendingLookupOrderId(null);
     setAuthorizationOverride(null);
     setRenewPinOpen(false);
     setCustomizingProduct(null);
@@ -166,20 +181,29 @@ export default function OwnerOrderActions() {
     dispatch({ type: 'operation-closed' });
   };
 
+  const invalidateEditPreview = () => {
+    setFinancialPreview(null);
+    setSaved(false);
+    idempotencyRef.current = null;
+  };
+
   const updateLineQuantity = (key: string, quantity: number) => {
     if (!Number.isFinite(quantity) || quantity <= 0) return;
+    invalidateEditPreview();
     setEditLines((lines) =>
       lines.map((line) => (line.key === key ? { ...line, quantity } : line)),
     );
   };
 
   const updateLineNotes = (key: string, notes: string) => {
+    invalidateEditPreview();
     setEditLines((lines) =>
       lines.map((line) => (line.key === key ? { ...line, notes: notes || null } : line)),
     );
   };
 
   const removeLine = (key: string) => {
+    invalidateEditPreview();
     setEditLines((lines) =>
       lines.map((line) => (line.key === key ? { ...line, removed: true } : line)),
     );
@@ -192,6 +216,7 @@ export default function OwnerOrderActions() {
     specialInstructions: string,
     variant: ProductVariant | null,
   ) => {
+    invalidateEditPreview();
     setEditLines((lines) => [
       ...lines,
       {
@@ -221,66 +246,25 @@ export default function OwnerOrderActions() {
     ]);
     setCustomizingProduct(null);
   };
-  const saveEdit = async () => {
-    if (!lookupResult || inFlightRef.current || saving) return;
-    if (lookupResult.order.status === 'cancelled' || lookupResult.order.status === 'completed') {
-      setEditError(
-        locale.startsWith('ar')
-          ? 'لا يمكن تعديل طلب ملغى أو مكتمل.'
-          : 'Cancelled or completed orders cannot be edited.',
-      );
-      return;
-    }
-    if (
-      ['paid', 'partial', 'partially_paid', 'refunded', 'partially_refunded'].includes(
-        lookupResult.bill.paymentStatus,
-      )
-    ) {
-      setEditError(
-        locale.startsWith('ar')
-          ? 'تعديل الطلبات المدفوعة أو المدفوعة جزئيًا غير مدعوم حاليًا.'
-          : 'Editing paid or partially paid orders is not supported yet.',
-      );
-      return;
-    }
-    const accepted = await confirm(
-        locale.startsWith('ar')
-          ? `تأكيد حفظ التغييرات على الفاتورة ${lookupResult.invoiceNumber}؟`
-          : `Confirm saving changes to invoice ${lookupResult.invoiceNumber}?`,
-        {
-          title: locale.startsWith('ar') ? 'تأكيد تعديل الطلب' : 'Confirm order edit',
-          confirmLabel: locale.startsWith('ar') ? 'حفظ' : 'Save',
-        },
-      );
-    if (!accepted) return;
 
-    const authorization =
-      authorizationOverride ?? (flow.step === 'operation' ? flow.authorization : null);
-    if (!authorization) {
-      setRenewPinOpen(true);
-      return;
-    }
-
-    inFlightRef.current = true;
-    setSaving(true);
-    setEditError(null);
-    setSaved(false);
+  const ensureIdempotencyKey = () => {
     if (!idempotencyRef.current) {
       idempotencyRef.current =
         typeof crypto !== 'undefined' && crypto.randomUUID
           ? crypto.randomUUID()
-          : `secure-edit-${Date.now()}-${lookupResult.order.id}`;
+          : `secure-edit-${Date.now()}-${lookupResult?.order.id ?? 'order'}`;
     }
+    return idempotencyRef.current;
+  };
 
+  const buildCurrentEditPayload = (authorization: string) => {
     const existingItems = editLines
       .filter((line) => line.existingId)
       .map((line) => ({
         id: line.existingId!,
         productId: line.productId,
         quantity: line.quantity,
-        ...(line.notes !== line.originalNotes
-          ? { specialInstructions: line.notes }
-          : {}),
+        ...(line.notes !== line.originalNotes ? { specialInstructions: line.notes } : {}),
         removed: line.removed,
       }));
     const newItems = editLines
@@ -298,69 +282,274 @@ export default function OwnerOrderActions() {
             quantity: addon.quantity ?? 1,
           })),
       }));
-    const payload = buildSecureOrderEditPayload(authorization, existingItems, newItems);
+    return buildSecureOrderEditPayload(authorization, existingItems, newItems);
+  };
+
+  const applyEditResponse = (result: unknown) => {
+    const response = result as SecureEditResponse | null;
+    setSaved(true);
+    setEditError(null);
+    setFinancialPreview(null);
+    setAuthorizationOverride(null);
+    idempotencyRef.current = null;
+    if (response?.order) {
+      const refreshedItems = Array.isArray(response.order.items)
+        ? response.order.items
+            .filter((item) =>
+              !['cancelled', 'voided', 'void_adjustment'].includes(item.status ?? ''),
+            )
+            .map((item: SecureEditLookupItem) => ({
+              key: `existing:${item.id}`,
+              existingId: String(item.id),
+              productId: String(item.product_id ?? ''),
+              name: item.product_name ?? item.name ?? '',
+              quantity: Number(item.quantity),
+              unitPrice: Number(item.unit_price),
+              status: item.status,
+              notes: item.special_instructions ?? null,
+              originalNotes: item.special_instructions ?? null,
+              variantId: item.variant_id ?? null,
+              variantSelection: item.variant_selection,
+              modifierSelection: item.modifier_selection,
+              addons: Array.isArray(item.addons)
+                ? item.addons.map((addon) => ({
+                    id: addon.id,
+                    name: addon.name ?? '',
+                    price: addon.price,
+                    quantity: addon.quantity,
+                  }))
+                : [],
+            }))
+        : editLines;
+      setEditLines(refreshedItems);
+    }
+    window.dispatchEvent(new Event('flo:order-updated'));
+  };
+
+  const handleEditRequestError = (
+    error: unknown,
+    pendingPreview?: PendingPaidOrderEditPreview,
+  ) => {
+    const response = (
+      error as {
+        response?: {
+          status?: number;
+          data?: { error?: unknown; code?: unknown };
+        };
+      }
+    ).response;
+    const message =
+      typeof response?.data?.error === 'string'
+        ? response.data.error
+        : locale.startsWith('ar')
+          ? 'تعذر حفظ تعديل الطلب.'
+          : 'The order could not be saved.';
+    const errorCode = response?.data?.code;
+    if (response?.status === 403 && /authorization|owner/i.test(message)) {
+      setFinancialPreview(null);
+      setRenewPinOpen(true);
+      setEditError(
+        locale.startsWith('ar')
+          ? 'انتهت صلاحية تفويض المالك. أدخل رقم PIN مرة أخرى؛ ستبقى تغييراتك.'
+          : 'Owner authorization expired. Enter the PIN again; your edits are preserved.',
+      );
+      return;
+    }
+    if (isStalePaidOrderEditPreview(errorCode)) {
+      setFinancialPreview(null);
+      setEditError(
+        locale.startsWith('ar')
+          ? 'تغير الطلب أو المبلغ منذ المعاينة. راجع التغييرات وأعد المعاينة قبل الحفظ.'
+          : 'The order or amount changed after preview. Review the edits and preview again before saving.',
+      );
+      return;
+    }
+    if (pendingPreview && (!response || (response.status ?? 0) >= 500)) {
+      const uncertain = {
+        orderId: pendingPreview.orderId,
+        sequenceNumber: flow.step === 'operation' ? flow.invoiceNumber : '',
+        originalTotal: pendingPreview.originalTotal,
+        updatedTotal: pendingPreview.updatedTotal,
+        adjustmentType: pendingPreview.adjustment.type,
+        verifiedUnchanged: false,
+      };
+      unresolvedPaidEditsRef.current.set(uncertain.orderId, uncertain);
+      setUncertainPaidEdit(uncertain);
+      setEditError(
+        locale.startsWith('ar')
+          ? 'تعذر تأكيد نتيجة الحفظ. لا تحصّل المبلغ أو ترده مرة أخرى. أعد البحث عن الفاتورة وتحقق من حالتها أولاً.'
+          : 'The save outcome could not be confirmed. Do not collect or return the cash again. Look up the invoice and verify its status first.',
+      );
+      return;
+    }
+    if (errorCode === 'UNSUPPORTED_PAID_ORDER') {
+      setEditError(
+        locale.startsWith('ar')
+          ? 'يمكن تعديل الفاتورة المدفوعة نقدًا فقط عندما تكون فاتورة واحدة مكتملة بلا مدفوعات أو مردودات سابقة.'
+          : 'Only a fully paid, single-bill cash order with no previous refunds can be edited.',
+      );
+      return;
+    }
+    if (errorCode === 'PAID_ORDER_ALREADY_CORRECTED') {
+      setEditError(
+        locale.startsWith('ar')
+          ? 'تم إجراء التعديل المسموح لهذه الفاتورة من قبل.'
+          : 'This invoice has already had its permitted correction.',
+      );
+      return;
+    }
+    if (errorCode === 'cash_session_required') {
+      setEditError(
+        locale.startsWith('ar')
+          ? 'يلزم فتح جلسة نقدية قبل إجراء هذا التعديل.'
+          : 'An open cash session is required for this adjustment.',
+      );
+      return;
+    }
+    setEditError(message);
+  };
+
+  const saveEdit = async () => {
+    if (!lookupResult || saving || !tryBeginSecureEditRequest(inFlightRef)) return;
+    if (
+      !isSupportedSecureEditStatus(
+        lookupResult.order.status,
+        lookupResult.bill.paymentStatus,
+      )
+    ) {
+      finishSecureEditRequest(inFlightRef);
+      setEditError(
+        locale.startsWith('ar')
+          ? 'لا يمكن تعديل هذا الطلب بسبب حالته أو حالة الدفع.'
+          : 'This order cannot be edited because of its order or payment status.',
+      );
+      return;
+    }
+    if (unresolvedPaidEditsRef.current.has(lookupResult.order.id)) {
+      finishSecureEditRequest(inFlightRef);
+      setEditError(
+        locale.startsWith('ar')
+          ? 'تحقق من نتيجة الطلب السابق قبل بدء تعديل آخر.'
+          : 'Resolve the previous request outcome before starting another edit.',
+      );
+      return;
+    }
+
+    const authorization =
+      authorizationOverride ?? (flow.step === 'operation' ? flow.authorization : null);
+    if (!authorization) {
+      finishSecureEditRequest(inFlightRef);
+      setRenewPinOpen(true);
+      return;
+    }
+
+    setSaving(true);
+    setEditError(null);
+    setSaved(false);
     try {
-      const response = await api.patch(`/orders/${lookupResult.order.id}/edit`, payload, {
-        headers: { 'Idempotency-Key': idempotencyRef.current },
-      });
-      const result = response.data;
-      setSaved(true);
-      setEditError(null);
-      setAuthorizationOverride(null);
-      if (result?.order) {
-        const refreshedItems = Array.isArray(result.order.items)
-          ? result.order.items
-              .filter((item: SecureEditLookupItem) =>
-                !['cancelled', 'voided', 'void_adjustment'].includes(item.status ?? ''),
-              )
-              .map((item: SecureEditLookupItem) => ({
-                key: `existing:${item.id}`,
-                existingId: String(item.id),
-                productId: String(item.product_id ?? ''),
-                name: item.product_name ?? item.name ?? '',
-                quantity: Number(item.quantity),
-                unitPrice: Number(item.unit_price),
-                status: item.status,
-                notes: item.special_instructions ?? null,
-                originalNotes: item.special_instructions ?? null,
-                variantId: item.variant_id ?? null,
-                variantSelection: item.variant_selection,
-                modifierSelection: item.modifier_selection,
-                addons: Array.isArray(item.addons)
-                  ? item.addons.map((addon) => ({
-                      id: addon.id,
-                      name: addon.name ?? '',
-                      price: addon.price,
-                      quantity: addon.quantity,
-                    }))
-                  : [],
-              }))
-          : editLines;
-        setEditLines(refreshedItems);
-      }
-      window.dispatchEvent(new Event('flo:order-updated'));
-    } catch (error: unknown) {
-      const response = (error as {
-        response?: { status?: number; data?: { error?: unknown } };
-      }).response;
-      const message =
-        typeof response?.data?.error === 'string'
-          ? response.data.error
-          : 'The order could not be saved. Please try again.';
-      if (response?.status === 403 && /authorization|owner/i.test(message)) {
-        setRenewPinOpen(true);
-        setEditError(
+      const paidOrder = lookupResult.order.status === 'completed';
+      if (!paidOrder) {
+        const accepted = await confirm(
           locale.startsWith('ar')
-            ? 'انتهت صلاحية تفويض المالك. أدخل رقم PIN مرة أخرى للحفظ؛ ستبقى تغييراتك.'
-            : 'Owner authorization expired. Enter the PIN again to save; your edits are preserved.',
+            ? `تأكيد حفظ التغييرات على الفاتورة ${lookupResult.invoiceNumber}؟`
+            : `Confirm saving changes to invoice ${lookupResult.invoiceNumber}?`,
+          {
+            title: locale.startsWith('ar') ? 'تأكيد تعديل الطلب' : 'Confirm order edit',
+            confirmLabel: locale.startsWith('ar') ? 'حفظ' : 'Save',
+          },
         );
-      } else {
-        setEditError(message);
+        if (!accepted) return;
       }
+
+      const payload = buildCurrentEditPayload(authorization);
+      const idempotencyKey = ensureIdempotencyKey();
+      if (paidOrder) {
+        const response = await api.patch(
+          `/orders/${lookupResult.order.id}/edit`,
+          buildPaidOrderEditPreviewPayload(payload),
+          { headers: { 'Idempotency-Key': idempotencyKey } },
+        );
+        const preview = response.data as SecurePaidOrderEditPreview;
+        if (
+          preview?.preview !== true ||
+          !preview.previewFingerprint ||
+          !['collect', 'refund', 'none'].includes(preview.adjustment?.type)
+        ) {
+          throw new Error('The server returned an invalid paid-order preview.');
+        }
+        setFinancialPreview({ ...preview, payload });
+      } else {
+        const response = await api.patch(
+          `/orders/${lookupResult.order.id}/edit`,
+          payload,
+          { headers: { 'Idempotency-Key': idempotencyKey } },
+        );
+        applyEditResponse(response.data);
+      }
+    } catch (error: unknown) {
+      handleEditRequestError(error);
     } finally {
-      inFlightRef.current = false;
+      finishSecureEditRequest(inFlightRef);
       setSaving(false);
     }
+  };
+
+  const confirmPaidEdit = async () => {
+    if (
+      !lookupResult ||
+      !financialPreview ||
+      saving ||
+      !tryBeginSecureEditRequest(inFlightRef)
+    ) {
+      return;
+    }
+    setSaving(true);
+    setEditError(null);
+    try {
+      const response = await api.patch(
+        `/orders/${lookupResult.order.id}/edit`,
+        buildPaidOrderEditCommitPayload(financialPreview.payload, financialPreview),
+        { headers: { 'Idempotency-Key': ensureIdempotencyKey() } },
+      );
+      applyEditResponse(response.data);
+    } catch (error: unknown) {
+      handleEditRequestError(error, financialPreview);
+    } finally {
+      finishSecureEditRequest(inFlightRef);
+      setSaving(false);
+    }
+  };
+
+  const allowRetryAfterManualResolution = async () => {
+    if (!uncertainPaidEdit || !lookupResult) return;
+    const unchanged =
+      Math.abs(Number(lookupResult.bill.total) - uncertainPaidEdit.originalTotal) < 0.005;
+    if (
+      !unchanged ||
+      !uncertainPaidEdit.verifiedUnchanged ||
+      uncertainPaidEdit.adjustmentType === 'none'
+    ) {
+      return;
+    }
+    const verified = await confirm(
+      locale.startsWith('ar')
+        ? 'تحققت من الفاتورة ومن عدم تحصيل أو رد أي مبلغ في المحاولة السابقة. هل تريد السماح بمعاينة جديدة؟'
+        : 'I verified the invoice is unchanged and no cash was collected or returned for the previous request. Allow a new preview?',
+      {
+        title: locale.startsWith('ar') ? 'تأكيد نتيجة المحاولة السابقة' : 'Resolve previous request',
+        confirmLabel: locale.startsWith('ar') ? 'تم التحقق' : 'I verified',
+      },
+    );
+    if (!verified) return;
+    unresolvedPaidEditsRef.current.delete(uncertainPaidEdit.orderId);
+    setUncertainPaidEdit(null);
+    setFinancialPreview(null);
+    setEditError(
+      locale.startsWith('ar')
+        ? 'يمكنك الآن مراجعة التغييرات وطلب معاينة جديدة.'
+        : 'You can now review the edits and request a new preview.',
+    );
+    idempotencyRef.current = null;
   };
 
   const openAction = (operation: OwnerOrderOperation) => {
@@ -370,12 +559,15 @@ export default function OwnerOrderActions() {
     setEditLines([]);
     setEditError(null);
     setSaved(false);
+    setFinancialPreview(null);
+    setUncertainPaidEdit(null);
+    setPendingLookupOrderId(null);
     setAuthorizationOverride(null);
     idempotencyRef.current = null;
     dispatch({ type: 'open', operation });
   };
   const lookupInvoice = async () => {
-    if (flow.step !== 'operation') return;
+    if (flow.step !== 'operation' || lookupLoading) return;
     const sequenceNumber = flow.invoiceNumber.trim();
     if (!/^[0-9]+$/.test(sequenceNumber) || /^0+$/.test(sequenceNumber)) {
       setLookupError(
@@ -385,22 +577,54 @@ export default function OwnerOrderActions() {
       );
       return;
     }
+    setPendingLookupOrderId(
+      [...unresolvedPaidEditsRef.current.values()].find(
+        (pending) => pending.sequenceNumber === sequenceNumber,
+      )?.orderId ?? null,
+    );
     setLookupLoading(true);
     setLookupError(null);
     setLookupResult(null);
+    setFinancialPreview(null);
+    setUncertainPaidEdit(null);
     try {
       const response = await api.post('/owner-pin/lookup-invoice', {
-        authorization: flow.authorization,
+        authorization: authorizationOverride ?? flow.authorization,
         sequenceNumber,
         operation: operationNames[flow.operation],
       });
       const lookup = response.data as InvoiceLookupResult;
+      setPendingLookupOrderId(null);
       setLookupResult(lookup);
       if (flow.operation === 'edit') {
+        const unresolved = unresolvedPaidEditsRef.current.get(lookup.order.id);
+        const previousCommitApplied =
+          !!unresolved &&
+          Math.abs(Number(lookup.bill.total) - unresolved.updatedTotal) < 0.005;
+        if (unresolved) {
+          if (previousCommitApplied) {
+            unresolvedPaidEditsRef.current.delete(lookup.order.id);
+            setUncertainPaidEdit(null);
+            setSaved(true);
+            setEditError(null);
+            window.dispatchEvent(new Event('flo:order-updated'));
+          } else {
+            const verifiedUnchanged =
+              Math.abs(Number(lookup.bill.total) - unresolved.originalTotal) < 0.005;
+            const checked = { ...unresolved, verifiedUnchanged };
+            unresolvedPaidEditsRef.current.set(lookup.order.id, checked);
+            setUncertainPaidEdit(checked);
+            setEditError(
+              locale.startsWith('ar')
+                ? 'لا تزال نتيجة المحاولة السابقة غير مؤكدة. تحقق من الفاتورة وحركة النقد قبل المتابعة.'
+                : 'The previous request is still unresolved. Verify the invoice and cash movement before continuing.',
+            );
+          }
+        }
         if (
-          lookup.order.status === 'cancelled' ||
-          lookup.order.status === 'completed' ||
-          ['paid', 'partial', 'partially_paid', 'refunded', 'partially_refunded'].includes(
+          !previousCommitApplied &&
+          !isSupportedSecureEditStatus(
+            lookup.order.status,
             lookup.bill.paymentStatus,
           )
         ) {
@@ -462,12 +686,27 @@ export default function OwnerOrderActions() {
         }
       }
     } catch (error: unknown) {
-      const response = (error as { response?: { data?: { error?: unknown } } }).response;
-      setLookupError(
+      const response = (
+        error as {
+          response?: { status?: number; data?: { error?: unknown } };
+        }
+      ).response;
+      const message =
         typeof response?.data?.error === 'string'
           ? response.data.error
-          : 'Invoice lookup failed. Try again.',
-      );
+          : locale.startsWith('ar')
+            ? 'فشل البحث عن الفاتورة. حاول مرة أخرى.'
+            : 'Invoice lookup failed. Try again.';
+      if (response?.status === 403 && /authorization|owner/i.test(message)) {
+        setRenewPinOpen(true);
+        setLookupError(
+          locale.startsWith('ar')
+            ? 'انتهت صلاحية التفويض. أدخل PIN المالك ثم أعد البحث.'
+            : 'Authorization expired. Enter the Owner PIN, then look up the invoice again.',
+        );
+      } else {
+        setLookupError(message);
+      }
     } finally {
       setLookupLoading(false);
     }
@@ -509,7 +748,12 @@ export default function OwnerOrderActions() {
       <OwnerPinAuthorizationModal
         open={renewPinOpen}
         operation="order.edit"
-        orderId={lookupResult?.order.id}
+        orderId={
+          lookupResult?.order.id ??
+          uncertainPaidEdit?.orderId ??
+          pendingLookupOrderId ??
+          undefined
+        }
         title={locale.startsWith('ar') ? 'تجديد تفويض المالك' : 'Renew Owner authorization'}
         description={
           locale.startsWith('ar')
@@ -557,6 +801,13 @@ export default function OwnerOrderActions() {
                 onChange={(event) => {
                   setLookupError(null);
                   setLookupResult(null);
+                  setEditError(null);
+                  setEditLines([]);
+                  setSaved(false);
+                  setFinancialPreview(null);
+                  setUncertainPaidEdit(null);
+                  setPendingLookupOrderId(null);
+                  idempotencyRef.current = null;
                   dispatch({
                     type: 'invoice-changed',
                     value: event.target.value.replace(/[^0-9]/g, ''),
@@ -579,7 +830,11 @@ export default function OwnerOrderActions() {
                 onClick={lookupInvoice}
                 disabled={lookupLoading || !flow.invoiceNumber.trim()}
               >
-                {lookupLoading ? tCommon('loading') : 'Find invoice'}
+                {lookupLoading
+                  ? tCommon('loading')
+                  : locale.startsWith('ar')
+                    ? 'بحث عن الفاتورة'
+                    : 'Find invoice'}
               </Button>
               {lookupError && (
                 <p role="alert" className="text-sm font-medium text-red-600">
@@ -595,141 +850,30 @@ export default function OwnerOrderActions() {
                     <div><span className="font-medium">Payment:</span> {lookupResult.bill.paymentStatus}</div>
                   </div>
                   {flow.operation === 'edit' ? (
-                    <div className="space-y-3" data-testid="secure-order-edit-lines">
-                      {editError && (
-                        <p role="alert" className="text-sm font-medium text-red-600">
-                          {editError}
-                        </p>
-                      )}
-                      {saved && (
-                        <p role="status" className="text-sm font-medium text-green-700">
-                          {locale.startsWith('ar')
-                            ? 'تم حفظ تعديل الطلب بنجاح.'
-                            : 'Order changes saved successfully.'}
-                        </p>
-                      )}
-                      {editLines.filter((line) => !line.removed).length === 0 && (
-                        <p className="text-sm text-muted-foreground">
-                          {locale.startsWith('ar')
-                            ? 'لا توجد منتجات نشطة في التعديل.'
-                            : 'No active products remain in this edit.'}
-                        </p>
-                      )}
-                      {editLines.map((line) =>
-                        line.removed ? null : (
-                          <div
-                            key={line.key}
-                            className="rounded-lg border p-3 space-y-2"
-                            data-testid="secure-order-edit-line"
-                          >
-                            <div className="flex items-center justify-between gap-3">
-                              <div className="min-w-0">
-                                <div className="font-medium text-sm truncate">{line.name}</div>
-                                {line.status && (
-                                  <div className="text-xs text-muted-foreground">
-                                    {locale.startsWith('ar') ? 'حالة المطبخ' : 'Kitchen'}: {line.status}
-                                    {line.status !== 'pending' &&
-                                      ` · ${locale.startsWith('ar') ? 'لا يمكن تغيير المنتج أو الخيارات بعد بدء التحضير' : 'Product/options cannot change after preparation starts'}`}
-                                  </div>
-                                )}
-                              </div>
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="outline"
-                                onClick={() => removeLine(line.key)}
-                                data-testid="secure-order-edit-remove"
-                              >
-                                {locale.startsWith('ar') ? 'إزالة' : 'Remove'}
-                              </Button>
-                            </div>
-                            <div className="grid grid-cols-[1fr_auto] gap-2 items-end">
-                              <div>
-                                <Label>{locale.startsWith('ar') ? 'الكمية' : 'Quantity'}</Label>
-                                <Input
-                                  type="number"
-                                  inputMode="decimal"
-                                  min="0.0001"
-                                  step="0.001"
-                                  value={line.quantity}
-                                  onChange={(event) =>
-                                    updateLineQuantity(line.key, Number(event.target.value))
-                                  }
-                                  data-testid="secure-order-edit-quantity"
-                                />
-                              </div>
-                              <div className="text-sm font-semibold pb-2">
-                                {fmt(line.quantity * line.unitPrice)}
-                              </div>
-                            </div>
-                            <div>
-                              <Label>{locale.startsWith('ar') ? 'ملاحظات الصنف' : 'Item notes'}</Label>
-                              <Input
-                                value={line.notes ?? ''}
-                                maxLength={100}
-                                onChange={(event) => updateLineNotes(line.key, event.target.value)}
-                                data-testid="secure-order-edit-notes"
-                              />
-                            </div>
-                          </div>
-                        ),
-                      )}
-
-                      <div className="space-y-2 border-t pt-3">
-                        <Label>{locale.startsWith('ar') ? 'إضافة منتج' : 'Add product'}</Label>
-                        <Input
-                          value={productSearch}
-                          onChange={(event) => setProductSearch(event.target.value)}
-                          placeholder={locale.startsWith('ar') ? 'ابحث عن منتج' : 'Search products'}
-                          data-testid="secure-order-edit-product-search"
-                        />
-                        <div className="flex max-h-32 flex-wrap gap-2 overflow-y-auto">
-                          {products
-                            .filter((product) =>
-                              product.name
-                                .toLowerCase()
-                                .includes(productSearch.trim().toLowerCase()),
-                            )
-                            .slice(0, 30)
-                            .map((product) => (
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="outline"
-                                key={product.id}
-                                onClick={() =>
-                                  product.variants?.length || product.addon_group_ids?.length
-                                    ? setCustomizingProduct(product)
-                                    : addProduct(product, 1, [], '', null)
-                                }
-                                data-testid="secure-order-edit-add-product"
-                              >
-                                {product.name} · {fmt(product.price)}
-                              </Button>
-                            ))}
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-2 border-t pt-3 text-sm">
-                        <div>
-                          <div className="text-muted-foreground">
-                            {locale.startsWith('ar') ? 'الإجمالي الأصلي' : 'Original total'}
-                          </div>
-                          <div className="font-semibold">{fmt(lookupResult.bill.total)}</div>
-                        </div>
-                        <div>
-                          <div className="text-muted-foreground">
-                            {locale.startsWith('ar') ? 'الإجمالي المحدث المتوقع' : 'Estimated updated total'}
-                          </div>
-                          <div className="font-semibold">{fmt(estimated?.total ?? lookupResult.bill.total)}</div>
-                        </div>
-                      </div>
-                      <p className="text-xs text-muted-foreground">
-                        {locale.startsWith('ar')
-                          ? 'الإجمالي النهائي يحسبه الخادم ويطبق الضرائب والرسوم الموجودة.'
-                          : 'The final total is calculated by the server using existing taxes and charges.'}
-                      </p>
-                    </div>
+                    <SecureOrderEditEditor
+                      locale={locale}
+                      lines={editLines}
+                      editError={editError}
+                      saved={saved}
+                      paidEditCandidate={paidEditCandidate}
+                      originalTotal={lookupResult.bill.total}
+                      estimatedTotal={estimated?.total ?? lookupResult.bill.total}
+                      preview={financialPreview}
+                      uncertain={currentEditIsUncertain}
+                      productSearch={productSearch}
+                      products={products}
+                      saving={saving}
+                      formatCurrency={fmt}
+                      onQuantityChange={updateLineQuantity}
+                      onNotesChange={updateLineNotes}
+                      onRemove={removeLine}
+                      onProductSearchChange={setProductSearch}
+                      onSelectProduct={(product) =>
+                        product.variants?.length || product.addon_group_ids?.length
+                          ? setCustomizingProduct(product)
+                          : addProduct(product, 1, [], '', null)
+                      }
+                    />
                   ) : (
                     <div className="space-y-1 text-sm">
                       {lookupResult.order.items.map((item) => (
@@ -754,6 +898,8 @@ export default function OwnerOrderActions() {
                       setEditLines([]);
                       setEditError(null);
                       setSaved(false);
+                      setFinancialPreview(null);
+                      setUncertainPaidEdit(null);
                       setAuthorizationOverride(null);
                       idempotencyRef.current = null;
                     }}
@@ -761,18 +907,54 @@ export default function OwnerOrderActions() {
                   >
                     {locale.startsWith('ar') ? 'تجاهل' : 'Discard'}
                   </Button>
-                  <Button
-                    type="button"
-                    onClick={saveEdit}
-                    disabled={saving}
-                    data-testid="secure-order-edit-save"
-                  >
-                    {saving
-                      ? tCommon('loading')
-                      : locale.startsWith('ar')
-                        ? 'حفظ'
-                        : 'Save changes'}
-                  </Button>
+                  {currentEditIsUncertain &&
+                  uncertainPaidEdit?.verifiedUnchanged &&
+                  uncertainPaidEdit.adjustmentType !== 'none' ? (
+                    <Button
+                      type="button"
+                      onClick={allowRetryAfterManualResolution}
+                      disabled={saving}
+                      data-testid="secure-order-edit-resolve-outcome"
+                    >
+                      {locale.startsWith('ar')
+                        ? 'تحققت من عدم تحصيل أو رد النقد'
+                        : 'I verified no cash was exchanged'}
+                    </Button>
+                  ) : financialPreview && !currentEditIsUncertain ? (
+                    <Button
+                      type="button"
+                      onClick={confirmPaidEdit}
+                      disabled={saving || saved}
+                      data-testid="secure-order-edit-confirm-financial"
+                    >
+                      {saving
+                        ? tCommon('loading')
+                        : financialPreview.adjustment.type === 'collect'
+                          ? locale.startsWith('ar')
+                            ? 'تم التحصيل، تأكيد وحفظ'
+                            : 'Collected — confirm and save'
+                          : financialPreview.adjustment.type === 'refund'
+                            ? locale.startsWith('ar')
+                              ? 'تم رد المبلغ، تأكيد وحفظ'
+                              : 'Returned — confirm and save'
+                            : locale.startsWith('ar')
+                              ? 'تأكيد وحفظ التعديل'
+                              : 'Confirm and save edit'}
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      onClick={saveEdit}
+                      disabled={saving || saved || currentEditIsUncertain}
+                      data-testid="secure-order-edit-save"
+                    >
+                      {saving
+                        ? tCommon('loading')
+                        : locale.startsWith('ar')
+                          ? 'حفظ'
+                          : 'Save changes'}
+                    </Button>
+                  )}
                 </>
               ) : (
                 <Button type="button" variant="outline" onClick={closeAll}>

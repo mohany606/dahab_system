@@ -34,6 +34,7 @@ const { getJWTSecret } = require('../main/routes/auth');
 const { orderRoutes } = require('../main/routes/orders');
 const { billRoutes } = require('../main/routes/bills');
 const { createOwnerPinAuthorization } = require('../main/services/owner-pin-authorization');
+const { paymentMethodBreakdown } = require('../main/services/payment-method-breakdown');
 
 function authHeader(id: string, role: string, jti: string) {
   return {
@@ -191,6 +192,67 @@ async function main() {
       method: 'PATCH',
       headers: { ...cashier, 'Idempotency-Key': key },
       body: { authorization, items },
+    });
+  const seedPaidOrder = (suffix: string) => {
+    const timestamp = now();
+    db.prepare(`
+      INSERT INTO orders (order_number, type, status, subtotal, tax_amount, total, created_at, updated_at)
+      VALUES (?, 'takeaway', 'completed', 200, 0, 200, ?, ?)
+    `).run(`ORD-PAID-${suffix}`, timestamp, timestamp);
+    const target = db
+      .prepare('SELECT id FROM orders WHERE order_number = ?')
+      .get(`ORD-PAID-${suffix}`) as any;
+    db.prepare(`
+      INSERT INTO order_items (
+        order_id, product_id, product_name, unit_price, quantity,
+        subtotal, tax_amount, total, status, inventory_deducted_quantity,
+        inventory_product_id, created_at, updated_at
+      ) VALUES (?, 'prod-a', 'Product A', 100, 1, 100, 0, 100, 'completed', 1, 'prod-a', ?, ?)
+    `).run(target.id, timestamp, timestamp);
+    const itemA = db
+      .prepare("SELECT id FROM order_items WHERE order_id = ? AND product_id = 'prod-a'")
+      .get(target.id) as any;
+    db.prepare(`
+      INSERT INTO order_items (
+        order_id, product_id, product_name, unit_price, quantity,
+        subtotal, tax_amount, total, status, inventory_deducted_quantity,
+        inventory_product_id, created_at, updated_at
+      ) VALUES (?, 'prod-b', 'Product B', 50, 2, 100, 0, 100, 'completed', 2, 'prod-b', ?, ?)
+    `).run(target.id, timestamp, timestamp);
+    const itemB = db
+      .prepare("SELECT id FROM order_items WHERE order_id = ? AND product_id = 'prod-b'")
+      .get(target.id) as any;
+    db.prepare("UPDATE products SET stock_quantity = stock_quantity - 1 WHERE id = 'prod-a'").run();
+    db.prepare("UPDATE products SET stock_quantity = stock_quantity - 2 WHERE id = 'prod-b'").run();
+    db.prepare(`
+      INSERT INTO bills (
+        bill_number, order_id, subtotal, total, paid_amount, balance,
+        payment_status, payment_details, paid_at, created_at, updated_at
+      ) VALUES (?, ?, 200, 200, 200, 0, 'paid', ?, ?, ?, ?)
+    `).run(
+      `INV-PAID-${suffix}`,
+      target.id,
+      JSON.stringify([{ method: 'cash', amount: 200, timestamp }]),
+      timestamp,
+      timestamp,
+      timestamp,
+    );
+    const bill = db
+      .prepare('SELECT id FROM bills WHERE order_id = ?')
+      .get(target.id) as any;
+    return { orderId: target.id, billId: bill.id, itemAId: itemA.id, itemBId: itemB.id };
+  };
+  const paidEdit = (
+    targetOrderId: number,
+    authorization: string,
+    items: any[],
+    key: string,
+    extra: any = {},
+  ) =>
+    api(baseUrl, `/api/orders/${targetOrderId}/edit`, {
+      method: 'PATCH',
+      headers: { ...cashier, 'Idempotency-Key': key },
+      body: { authorization, items, ...extra },
     });
 
   try {
@@ -441,6 +503,309 @@ async function main() {
       assertEqualOrThrow(activeNew.length, 1, 'adding creates only one new item');
       assertEqualOrThrow(activeNew[0].quantity, 1, 'new item has requested quantity');
       assertEqualOrThrow(activeNew[0].status, 'pending', 'new kitchen item starts pending');
+    }
+
+    const cashSessionId = Number(
+      db
+        .prepare(`
+          INSERT INTO cash_sessions (
+            opened_by, opened_by_name, opened_at, opening_float_cents, status
+          ) VALUES ('cashier-edit', 'Cashier Edit', ?, 0, 'open')
+        `)
+        .run(now()).lastInsertRowid,
+    );
+
+    {
+      const paid = seedPaidOrder('NO-SESSION');
+      const items = [
+        { id: paid.itemAId, product_id: 'prod-a', quantity: 1 },
+        { id: paid.itemBId, product_id: 'prod-b', quantity: 2 },
+        { product_id: 'prod-b', quantity: 1 },
+      ];
+      db.prepare("UPDATE cash_sessions SET status = 'closed', closed_at = ? WHERE id = ?").run(
+        now(),
+        cashSessionId,
+      );
+      const blocked = await paidEdit(paid.orderId, grant(paid.orderId), items, 'paid-no-session', {
+        preview: true,
+      });
+      assertEqualOrThrow(blocked.status, 409, 'paid cash adjustment requires an open session');
+      assertEqualOrThrow(
+        blocked.data.code,
+        'cash_session_required',
+        'missing open cash session has a stable error code',
+      );
+      db.prepare("UPDATE cash_sessions SET status = 'open', closed_at = NULL WHERE id = ?").run(
+        cashSessionId,
+      );
+    }
+
+    {
+      const paid = seedPaidOrder('INCREASE');
+      const items = [
+        { id: paid.itemAId, product_id: 'prod-a', quantity: 1 },
+        { id: paid.itemBId, product_id: 'prod-b', quantity: 2 },
+        { product_id: 'prod-b', quantity: 1 },
+      ];
+      const authorization = grant(paid.orderId);
+      const preview = await paidEdit(paid.orderId, authorization, items, 'paid-up-preview', {
+        preview: true,
+      });
+      assertEqualOrThrow(preview.status, 200, 'paid increase preview succeeds');
+      assertEqualOrThrow(preview.data.originalTotal, 200, 'preview reports the original bill total');
+      assertEqualOrThrow(preview.data.updatedTotal, 250, 'preview calculates the updated bill total');
+      assertEqualOrThrow(preview.data.adjustment.type, 'collect', 'preview requests cash collection');
+      assertEqualOrThrow(preview.data.adjustment.amount, 50, 'preview calculates 50 in additional cash');
+      const stockBBefore = Number(
+        (db.prepare("SELECT stock_quantity FROM products WHERE id = 'prod-b'").get() as any)
+          .stock_quantity,
+      );
+
+      const confirmation = {
+        confirmed: true,
+        type: 'collect',
+        amountMinor: preview.data.adjustment.amountMinor,
+        previewFingerprint: preview.data.previewFingerprint,
+      };
+      const commit = await paidEdit(paid.orderId, authorization, items, 'paid-up-commit', {
+        financial_confirmation: confirmation,
+      });
+      assertEqualOrThrow(commit.status, 200, 'paid increase commits');
+      assertEqualOrThrow(commit.data.invoiceNumber, 'INV-PAID-INCREASE', 'original invoice number is kept');
+      const bill = db
+        .prepare('SELECT total, paid_amount, balance, payment_status, payment_details FROM bills WHERE id = ?')
+        .get(paid.billId) as any;
+      const payments = JSON.parse(bill.payment_details);
+      assertEqualOrThrow(bill.total, 250, 'increased bill total is stored');
+      assertEqualOrThrow(bill.paid_amount, 250, 'additional cash is included in gross paid amount');
+      assertEqualOrThrow(bill.balance, 0, 'increased bill remains fully paid');
+      assertEqualOrThrow(bill.payment_status, 'paid', 'increased bill remains paid');
+      assertEqualOrThrow(payments.length, 2, 'one additional payment line is appended');
+      assertEqualOrThrow(payments[1].amount, 50, 'additional payment records the actual difference');
+      assertEqualOrThrow(payments[1].cash_session_id, cashSessionId, 'additional payment is tied to the open cash session');
+      assertEqualOrThrow(
+        Number((db.prepare("SELECT stock_quantity FROM products WHERE id = 'prod-b'").get() as any).stock_quantity),
+        stockBBefore - 1,
+        'adding the paid-order item deducts inventory once',
+      );
+      const replay = await paidEdit(paid.orderId, authorization, items, 'paid-up-commit', {
+        financial_confirmation: confirmation,
+      });
+      assertEqualOrThrow(replay.status, 200, 'duplicate paid edit is idempotently replayed');
+      assertEqualOrThrow(
+        (JSON.parse((db.prepare('SELECT payment_details FROM bills WHERE id = ?').get(paid.billId) as any).payment_details)).length,
+        2,
+        'replay does not duplicate the additional payment',
+      );
+      const secondCorrection = await paidEdit(
+        paid.orderId,
+        grant(paid.orderId),
+        items,
+        'paid-up-second-correction',
+      );
+      assertEqualOrThrow(secondCorrection.status, 409, 'a second paid-order correction is rejected');
+    }
+
+    {
+      const reportWindow: [string, string] = ['2000-01-01 00:00:00', '2100-01-01 00:00:00'];
+      const reportCashTotal = () =>
+        Number(
+          (paymentMethodBreakdown(db, { explicitWindow: reportWindow }) as any[])
+            .find((row) => row.method.toLowerCase() === 'cash')?.total || 0,
+        );
+      const reportBefore = reportCashTotal();
+      const paid = seedPaidOrder('DECREASE');
+      const items = [
+        { id: paid.itemAId, product_id: 'prod-a', quantity: 1 },
+        { id: paid.itemBId, product_id: 'prod-b', quantity: 1 },
+      ];
+      const authorization = grant(paid.orderId);
+      const preview = await paidEdit(paid.orderId, authorization, items, 'paid-down-preview', {
+        preview: true,
+      });
+      assertEqualOrThrow(preview.status, 200, 'paid decrease preview succeeds');
+      assertEqualOrThrow(preview.data.updatedTotal, 150, 'preview calculates the reduced bill total');
+      assertEqualOrThrow(preview.data.adjustment.type, 'refund', 'preview requests cash return');
+      assertEqualOrThrow(preview.data.adjustment.amount, 50, 'preview calculates the 50 cash refund');
+      const stockBBefore = Number(
+        (db.prepare("SELECT stock_quantity FROM products WHERE id = 'prod-b'").get() as any)
+          .stock_quantity,
+      );
+      const confirmation = {
+        confirmed: true,
+        type: 'refund',
+        amountMinor: preview.data.adjustment.amountMinor,
+        previewFingerprint: preview.data.previewFingerprint,
+      };
+      const commit = await paidEdit(paid.orderId, authorization, items, 'paid-down-commit', {
+        financial_confirmation: confirmation,
+      });
+      assertEqualOrThrow(commit.status, 200, 'paid decrease commits');
+      assertEqualOrThrow(
+        commit.data.financialAdjustment.type,
+        'refund',
+        'commit response reports the refund adjustment',
+      );
+      const bill = db
+        .prepare('SELECT total, paid_amount, balance, payment_status, payment_details FROM bills WHERE id = ?')
+        .get(paid.billId) as any;
+      const refund = db
+        .prepare('SELECT amount_cents, method, cash_session_id FROM refunds WHERE bill_id = ?')
+        .get(paid.billId) as any;
+      assertEqualOrThrow(bill.total, 150, 'reduced bill total is stored');
+      assertEqualOrThrow(bill.paid_amount, 200, 'gross paid amount history is preserved');
+      assertEqualOrThrow(bill.balance, 0, 'reduced bill remains fully paid');
+      assertEqualOrThrow(bill.payment_status, 'paid', 'reduced bill remains paid');
+      assertEqualOrThrow(JSON.parse(bill.payment_details).length, 1, 'historical payment line is preserved');
+      assertEqualOrThrow(refund.amount_cents, preview.data.adjustment.amountMinor, 'refund is recorded once');
+      assertEqualOrThrow(refund.method, 'cash', 'refund uses the supported cash method');
+      assertEqualOrThrow(refund.cash_session_id, cashSessionId, 'refund is tied to the open cash session');
+      const refunds = db
+        .prepare('SELECT COUNT(*) AS count, SUM(amount_cents) AS total FROM refunds WHERE bill_id = ?')
+        .get(paid.billId) as any;
+      assertEqualOrThrow(refunds.count, 1, 'financial reporting has one refund record');
+      assertEqualOrThrow(refunds.total, preview.data.adjustment.amountMinor, 'refund amount is not duplicated');
+      assertEqualOrThrow(
+        Number((reportCashTotal() - reportBefore).toFixed(2)),
+        150,
+        'cash report nets the historical payment and refund exactly once',
+      );
+      const stockAfterRefund = Number(
+        (db.prepare("SELECT stock_quantity FROM products WHERE id = 'prod-b'").get() as any)
+          .stock_quantity,
+      );
+      assertEqualOrThrow(
+        stockAfterRefund,
+        stockBBefore,
+        'reducing a completed quantity does not restore consumed inventory',
+      );
+    }
+
+    {
+      const paid = seedPaidOrder('EQUAL');
+      const items = [
+        { id: paid.itemAId, product_id: 'prod-a', quantity: 1 },
+        { id: paid.itemBId, product_id: 'prod-b', quantity: 2 },
+      ];
+      const authorization = grant(paid.orderId);
+      const preview = await paidEdit(paid.orderId, authorization, items, 'paid-equal-preview', {
+        preview: true,
+      });
+      assertEqualOrThrow(preview.status, 200, 'equal-total preview succeeds');
+      assertEqualOrThrow(preview.data.adjustment.type, 'none', 'equal-total edit needs no adjustment');
+      const commit = await paidEdit(paid.orderId, authorization, items, 'paid-equal-commit', {
+        financial_confirmation: {
+          confirmed: true,
+          type: 'none',
+          amountMinor: 0,
+          previewFingerprint: preview.data.previewFingerprint,
+        },
+      });
+      assertEqualOrThrow(commit.status, 200, 'equal-total edit commits');
+      const bill = db
+        .prepare('SELECT total, paid_amount, balance, payment_details FROM bills WHERE id = ?')
+        .get(paid.billId) as any;
+      assertEqualOrThrow(bill.total, 200, 'equal-total bill remains unchanged');
+      assertEqualOrThrow(bill.paid_amount, 200, 'equal-total gross paid amount remains unchanged');
+      assertEqualOrThrow(bill.balance, 0, 'equal-total bill remains settled');
+      assertEqualOrThrow(JSON.parse(bill.payment_details).length, 1, 'equal-total edit creates no payment');
+      assertEqualOrThrow(
+        Number((db.prepare('SELECT COUNT(*) AS count FROM refunds WHERE bill_id = ?').get(paid.billId) as any).count),
+        0,
+        'equal-total edit creates no refund',
+      );
+      const secondCorrection = await paidEdit(
+        paid.orderId,
+        grant(paid.orderId),
+        items,
+        'paid-equal-second',
+      );
+      assertEqualOrThrow(secondCorrection.status, 409, 'equal-total correction also consumes the one-correction allowance');
+    }
+
+    {
+      const paid = seedPaidOrder('STALE');
+      const items = [
+        { id: paid.itemAId, product_id: 'prod-a', quantity: 1 },
+        { id: paid.itemBId, product_id: 'prod-b', quantity: 2 },
+        { product_id: 'prod-b', quantity: 1 },
+      ];
+      const authorization = grant(paid.orderId);
+      const preview = await paidEdit(paid.orderId, authorization, items, 'paid-stale-preview', {
+        preview: true,
+      });
+      assertEqualOrThrow(preview.status, 200, 'stale quote setup preview succeeds');
+      db.prepare('UPDATE orders SET updated_at = ? WHERE id = ?').run(
+        '2099-01-01 00:00:00',
+        paid.orderId,
+      );
+      const stale = await paidEdit(paid.orderId, authorization, items, 'paid-stale-commit', {
+        financial_confirmation: {
+          confirmed: true,
+          type: 'collect',
+          amountMinor: preview.data.adjustment.amountMinor,
+          previewFingerprint: preview.data.previewFingerprint,
+        },
+      });
+      assertEqualOrThrow(stale.status, 409, 'confirmation with a changed order is rejected');
+      assertEqualOrThrow(stale.data.code, 'PAID_ORDER_PREVIEW_STALE', 'stale preview has a clear error code');
+    }
+
+    {
+      const paid = seedPaidOrder('ROLLBACK');
+      const items = [
+        { id: paid.itemAId, product_id: 'prod-a', quantity: 2 },
+        { id: paid.itemBId, product_id: 'prod-b', quantity: 2 },
+      ];
+      const authorization = grant(paid.orderId);
+      const preview = await paidEdit(paid.orderId, authorization, items, 'paid-rollback-preview', {
+        preview: true,
+      });
+      assertEqualOrThrow(preview.status, 200, 'rollback setup preview succeeds');
+      const stockBefore = Number(
+        (db.prepare("SELECT stock_quantity FROM products WHERE id = 'prod-a'").get() as any)
+          .stock_quantity,
+      );
+      db.exec(`
+        CREATE TRIGGER fail_paid_edit_bill_update
+        BEFORE UPDATE ON bills
+        WHEN OLD.id = ${Number(paid.billId)}
+        BEGIN
+          SELECT RAISE(ABORT, 'intentional paid edit rollback test');
+        END;
+      `);
+      const failed = await paidEdit(paid.orderId, authorization, items, 'paid-rollback-commit', {
+        financial_confirmation: {
+          confirmed: true,
+          type: 'collect',
+          amountMinor: preview.data.adjustment.amountMinor,
+          previewFingerprint: preview.data.previewFingerprint,
+        },
+      });
+      db.exec('DROP TRIGGER fail_paid_edit_bill_update');
+      assertEqualOrThrow(failed.status, 500, 'failed bill update rejects the transaction');
+      assertEqualOrThrow(
+        (db.prepare('SELECT quantity FROM order_items WHERE id = ?').get(paid.itemAId) as any).quantity,
+        1,
+        'failed financial update rolls back item changes',
+      );
+      assertEqualOrThrow(
+        Number((db.prepare("SELECT stock_quantity FROM products WHERE id = 'prod-a'").get() as any).stock_quantity),
+        stockBefore,
+        'failed financial update rolls back inventory',
+      );
+      assertEqualOrThrow(
+        Number((db.prepare('SELECT COUNT(*) AS count FROM refunds WHERE bill_id = ?').get(paid.billId) as any).count),
+        0,
+        'failed transaction creates no refund',
+      );
+      assertEqualOrThrow(
+        Number(
+          (db.prepare("SELECT COUNT(*) AS count FROM order_audit_log WHERE order_id = ? AND action = 'paid_order_edit_adjusted'").get(paid.orderId) as any).count,
+        ),
+        0,
+        'failed transaction writes no successful-correction marker',
+      );
     }
 
     const conflictKey = 'secure-edit-conflict';

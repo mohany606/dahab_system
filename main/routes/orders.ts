@@ -156,6 +156,8 @@ import {
   consumeOwnerPinAuthorization,
   validateOwnerPinAuthorization,
 } from '../services/owner-pin-authorization';
+import { createRefund } from '../services/refund';
+import { getOpenSession } from '../services/shift-session-gate';
 
 type PinApproverCandidate = { id: string; role: string; pin_hash: string };
 
@@ -6819,11 +6821,12 @@ router.patch(
   }),
 );
 
-// Secure whole-order edit: replaces the active item snapshot in one transaction.
+// Secure whole-order edit: applies differential item and financial updates transactionally.
 router.patch(
   '/:orderId/edit',
   orderWriteRateLimit,
   (req: Request, res: Response) => {
+    let paidEditPreviewResponse: Record<string, unknown> | null = null;
     try {
       const orderId = String(req.params.orderId);
       const actorId = String((req as Request & { user?: { userId?: string } }).user?.userId || '');
@@ -6837,6 +6840,10 @@ router.patch(
       const body = req.body || {};
       const { authorization, items, special_instructions, expected_edit_version } =
         body as Record<string, unknown>;
+      const previewOnly = body.preview === true;
+      if (body.preview !== undefined && typeof body.preview !== 'boolean') {
+        return res.status(400).json({ error: 'preview must be a boolean' });
+      }
       if (typeof authorization !== 'string' || authorization.length === 0) {
         return res.status(400).json({ error: 'Owner authorization is required' });
       }
@@ -6896,24 +6903,28 @@ router.patch(
         .update(JSON.stringify({ operation: 'order.edit', order_id: orderId, body }))
         .digest('hex');
       const db = getDatabase();
-      const preReplay = getStoredOrderReplay(db, actorId, idempotencyKey, requestHash) as
-        | { order: Record<string, unknown>; invoiceNumber: string }
-        | null;
+      const preReplay = previewOnly
+        ? null
+        : (getStoredOrderReplay(db, actorId, idempotencyKey, requestHash) as
+            | { order: Record<string, unknown>; invoiceNumber: string }
+            | null);
       if (preReplay) return res.json(preReplay);
 
       const result = withTxn(() => {
-        const txReplay = getStoredOrderReplay(db, actorId, idempotencyKey, requestHash) as
-          | { order: Record<string, unknown>; invoiceNumber: string }
-          | null;
+        const txReplay = previewOnly
+          ? null
+          : (getStoredOrderReplay(db, actorId, idempotencyKey, requestHash) as
+              | { order: Record<string, unknown>; invoiceNumber: string }
+              | null);
         if (txReplay) return txReplay;
 
         const currentOrder = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId) as
           | EditableOrderRow
           | undefined;
         if (!currentOrder) throw Object.assign(new Error('Order not found'), { statusCode: 404 });
-        if (['completed', 'cancelled', 'voided'].includes(currentOrder.status)) {
+        if (['cancelled', 'voided'].includes(currentOrder.status)) {
           throw Object.assign(
-            new Error('Cannot edit paid, cancelled, voided, or unsupported orders'),
+            new Error('Cannot edit cancelled, voided, or unsupported orders'),
             { statusCode: 409 },
           );
         }
@@ -6926,8 +6937,64 @@ router.patch(
           split_group_id: string | null;
           payment_status: string;
           paid_amount: number | null;
+          balance: number | null;
+          total: number;
+          payment_details: string | null;
         }[];
-        if (
+        const paidStatus = bills.length === 1 && bills[0].payment_status === 'paid';
+        const paidEdit = currentOrder.status === 'completed' && paidStatus;
+        const correctionMarker = db
+          .prepare(
+            "SELECT id FROM order_audit_log WHERE order_id = ? AND action = 'paid_order_edit_adjusted' LIMIT 1",
+          )
+          .get(orderId);
+        if (paidEdit && correctionMarker) {
+          throw Object.assign(
+            new Error('This paid invoice has already had its one permitted correction'),
+            { statusCode: 409, code: 'PAID_ORDER_ALREADY_CORRECTED' },
+          );
+        }
+        if (paidEdit) {
+          const bill = bills[0];
+          const payments = (() => {
+            try {
+              const parsed = JSON.parse(bill.payment_details || '[]');
+              return Array.isArray(parsed) ? parsed : [];
+            } catch {
+              return [];
+            }
+          })();
+          const paidAmount = Number(bill.paid_amount || 0);
+          const billTotal = Number(bill.total || 0);
+          const factor = getCurrencyMinorUnitFactor(getTenantCurrency());
+          const hasOneCashPayment =
+            payments.length === 1 &&
+            payments[0]?.method === 'cash' &&
+            Math.round(Number(payments[0]?.amount || 0) * factor) ===
+              Math.round(paidAmount * factor);
+          const refundCount = Number(
+            (
+              db.prepare('SELECT COUNT(*) AS count FROM refunds WHERE bill_id = ?').get(bill.id) as {
+                count: number;
+              }
+            ).count,
+          );
+          if (
+            bills.some((candidate) => candidate.split_group_id) ||
+            !hasOneCashPayment ||
+            refundCount > 0 ||
+            Math.round(paidAmount * factor) !== Math.round(billTotal * factor) ||
+            Math.round(Number(bill.balance || 0) * factor) !== 0
+          ) {
+            throw Object.assign(
+              new Error(
+                'Paid order editing requires one fully paid, single-bill cash payment with no prior refunds',
+              ),
+              { statusCode: 409, code: 'UNSUPPORTED_PAID_ORDER' },
+            );
+          }
+        } else if (
+          currentOrder.status === 'completed' ||
           bills.some((bill) =>
             ['paid', 'partial', 'partially_paid', 'refunded', 'partially_refunded'].includes(
               bill.payment_status,
@@ -6947,18 +7014,25 @@ router.patch(
         }
         assertScheduledOrderUnpaidForEdit(db, orderId, currentOrder);
 
+        const versionRow = db
+          .prepare(
+            'SELECT COALESCE(MAX(id), 0) AS version FROM order_audit_log WHERE order_id = ?',
+          )
+          .get(orderId) as { version: number };
+        const editBaseVersion = Number(versionRow.version);
         if (expected_edit_version !== undefined) {
-          const versionRow = db
-            .prepare(
-              'SELECT COALESCE(MAX(id), 0) AS version FROM order_audit_log WHERE order_id = ?',
-            )
-            .get(orderId) as { version: number };
-          if (Number(expected_edit_version) !== Number(versionRow.version)) {
+          if (Number(expected_edit_version) !== editBaseVersion) {
             throw Object.assign(
               new Error('Order was modified by another request; refresh and try again'),
               { statusCode: 409, code: 'CONFLICTING_EDIT' },
             );
           }
+        }
+        if (previewOnly && !paidEdit) {
+          throw Object.assign(
+            new Error('Financial previews are only available for eligible paid orders'),
+            { statusCode: 409 },
+          );
         }
 
         const authContext = {
@@ -7152,7 +7226,9 @@ router.patch(
             continue;
           }
 
-          const startedStatus = ['preparing', 'ready', 'served'].includes(existingItem.status);
+          const startedStatus = ['preparing', 'ready', 'served', 'completed'].includes(
+            existingItem.status,
+          );
           if (startedStatus && optionsChanged) {
             throw Object.assign(
               new Error(
@@ -7571,12 +7647,270 @@ router.patch(
           tenantInfo.country,
         );
 
+        let paidAdjustment:
+          | {
+              type: 'collect' | 'refund' | 'none';
+              amountMinor: number;
+              amount: number;
+              total: number;
+              fingerprint: string;
+            }
+          | null = null;
+        if (paidEdit) {
+          const bill = bills[0];
+          const currency = tenantInfo.currency;
+          const minorFactor = getCurrencyMinorUnitFactor(currency);
+          const { total: updatedBillTotal } = applyPayableRounding(
+            total,
+            getActiveCountryPack(tenantInfo.country),
+            currency,
+          );
+          const originalTotalMinor = Math.round(Number(bill.total) * minorFactor);
+          const updatedTotalMinor = Math.round(updatedBillTotal * minorFactor);
+          const differenceMinor = updatedTotalMinor - originalTotalMinor;
+          const adjustmentType =
+            differenceMinor > 0 ? 'collect' : differenceMinor < 0 ? 'refund' : 'none';
+          const amountMinor = Math.abs(differenceMinor);
+          const editPayloadHash = createHash('sha256')
+            .update(JSON.stringify({ items, special_instructions }))
+            .digest('hex');
+          const fingerprint = createHash('sha256')
+            .update(
+              JSON.stringify({
+                orderId,
+                orderUpdatedAt: currentOrder.updated_at,
+                editBaseVersion,
+                billId: bill.id,
+                billNumber: bill.bill_number,
+                billTotal: originalTotalMinor,
+                paidAmount: Math.round(Number(bill.paid_amount || 0) * minorFactor),
+                balance: Math.round(Number(bill.balance || 0) * minorFactor),
+                paymentDetails: bill.payment_details,
+                updatedTotal: updatedTotalMinor,
+                editPayloadHash,
+              }),
+            )
+            .digest('hex');
+          paidAdjustment = {
+            type: adjustmentType,
+            amountMinor,
+            amount: amountMinor / minorFactor,
+            total: updatedBillTotal,
+            fingerprint,
+          };
+
+          if (amountMinor > 0 && !getOpenSession(db, actorId)) {
+            throw Object.assign(
+              new Error('An open cash session is required for a paid-order cash adjustment'),
+              { statusCode: 409, code: 'cash_session_required' },
+            );
+          }
+
+          if (previewOnly) {
+            paidEditPreviewResponse = {
+              preview: true,
+              orderId,
+              invoiceNumber: bill.bill_number,
+              originalTotal: Number(bill.total),
+              updatedTotal: updatedBillTotal,
+              adjustment: {
+                type: adjustmentType,
+                amount: amountMinor / minorFactor,
+                amountMinor,
+                currency,
+              },
+              previewFingerprint: fingerprint,
+            };
+            throw Object.assign(new Error('Paid order preview complete'), {
+              paidOrderPreviewComplete: true,
+            });
+          }
+
+          const confirmation = body.financial_confirmation as
+            | {
+                confirmed?: unknown;
+                type?: unknown;
+                amountMinor?: unknown;
+                previewFingerprint?: unknown;
+              }
+            | undefined;
+          if (
+            !confirmation ||
+            confirmation.confirmed !== true ||
+            confirmation.type !== adjustmentType ||
+            confirmation.amountMinor !== amountMinor ||
+            confirmation.previewFingerprint !== fingerprint
+          ) {
+            throw Object.assign(
+              new Error('Paid-order confirmation is missing, stale, or does not match the preview'),
+              { statusCode: 409, code: 'PAID_ORDER_PREVIEW_STALE' },
+            );
+          }
+        } else if (body.financial_confirmation !== undefined) {
+          throw Object.assign(
+            new Error('Financial confirmation is only valid for eligible paid orders'),
+            { statusCode: 400 },
+          );
+        }
+
         const consumed = consumeOwnerPinAuthorization(authorization, authContext);
         if (!consumed) {
           throw Object.assign(
             new Error('Valid Owner authorization is required'),
             { statusCode: 403 },
           );
+        }
+
+        let paidRefundId: number | null = null;
+        let adjustmentCashSessionId: number | null = null;
+        if (paidEdit && paidAdjustment) {
+          const bill = bills[0];
+          const changedAt = now();
+          const paymentDetails = (() => {
+            try {
+              const parsed = JSON.parse(bill.payment_details || '[]');
+              return Array.isArray(parsed) ? parsed : [];
+            } catch {
+              return [];
+            }
+          })();
+          let paidAmount = Number(bill.paid_amount || 0);
+
+          if (paidAdjustment.type === 'collect') {
+            const cashSession = getOpenSession(db, actorId);
+            if (!cashSession) {
+              throw Object.assign(
+                new Error('An open cash session is required for a paid-order cash adjustment'),
+                { statusCode: 409, code: 'cash_session_required' },
+              );
+            }
+            adjustmentCashSessionId = cashSession.id;
+            paymentDetails.push({
+              method: 'cash',
+              amount: paidAdjustment.amount,
+              timestamp: changedAt,
+              cash_session_id: cashSession.id,
+              paid_order_adjustment: true,
+            });
+            paidAmount += paidAdjustment.amount;
+            recordAudit({
+              action: 'bill.payment_recorded',
+              entityId: bill.id,
+              entityName: bill.bill_number,
+              amount: paidAdjustment.amount,
+              details: {
+                order_id: orderId,
+                methods: [{ method: 'cash', amount: paidAdjustment.amount }],
+                payment_status: 'paid',
+                paid_order_adjustment: true,
+                cash_session_id: cashSession.id,
+              },
+              eventData: {
+                order_id: String(orderId),
+                amount: paidAdjustment.amount,
+                payment_status: 'paid',
+              },
+              db,
+            });
+          } else if (paidAdjustment.type === 'refund') {
+            const owner = db
+              .prepare(
+                'SELECT id, pin_hash FROM users WHERE id = ? AND role = ? AND is_active = 1 AND pin_hash IS NOT NULL',
+              )
+              .get(consumed.ownerId, 'owner') as
+              | { id: string; pin_hash: string }
+              | undefined;
+            if (!owner) {
+              throw Object.assign(new Error('The authorizing Owner is no longer active'), {
+                statusCode: 403,
+              });
+            }
+            const cashSession = getOpenSession(db, actorId);
+            if (!cashSession) {
+              throw Object.assign(
+                new Error('An open cash session is required for a paid-order cash adjustment'),
+                { statusCode: 409, code: 'cash_session_required' },
+              );
+            }
+            adjustmentCashSessionId = cashSession.id;
+            const refundRequestHash = createHash('sha256')
+              .update(
+                JSON.stringify({
+                  orderId,
+                  billId: bill.id,
+                  amountMinor: paidAdjustment.amountMinor,
+                  idempotencyKey,
+                }),
+              )
+              .digest('hex');
+            const refundResult = createRefund(db, {
+              billId: bill.id,
+              amountCents: paidAdjustment.amountMinor,
+              method: 'cash',
+              reason: 'Paid order total adjustment',
+              shiftId: String(cashSession.id),
+              approverId: owner.id,
+              createdByUserId: actorId,
+              clientIp: req.ip || '127.0.0.1',
+              checkPinRateLimit: () => undefined,
+              isPinRateLimited: () => false,
+              clearPinRateLimit: () => undefined,
+              idempotencyKey: `paid-edit-${createHash('sha256').update(idempotencyKey).digest('hex')}`,
+              requestHash: refundRequestHash,
+              preVerifiedApprover: {
+                id: owner.id,
+                verifiedPinHash: owner.pin_hash,
+                lateRefund: true,
+              },
+            });
+            paidRefundId = Number(refundResult.refund?.id) || null;
+          }
+
+          const billTaxBreakdown = JSON.stringify(taxRollup.breakdowns);
+          const billUpdate = db.prepare(`
+            UPDATE bills
+            SET subtotal = ?, tax_amount = ?, tax_breakdown = ?, tax_snapshot = ?,
+                discount_amount = ?, delivery_charge = ?, packaging_charge = ?,
+                service_charge = ?, charges_breakdown = ?, round_off = ?, total = ?,
+                paid_amount = ?, balance = 0, payment_status = 'paid', payment_details = ?,
+                updated_at = ?
+            WHERE id = ?
+          `);
+          billUpdate.run(
+            totals.subtotal,
+            taxRollup.taxAmount,
+            billTaxBreakdown,
+            taxRollup.snapshotJson,
+            newDiscountAmount,
+            currentOrder.delivery_charge || 0,
+            packagingCharge,
+            serviceCharge,
+            chargesJson,
+            applyPayableRounding(
+              total,
+              getActiveCountryPack(tenantInfo.country),
+              tenantInfo.currency,
+            ).adjustment,
+            paidAdjustment.total,
+            paidAmount,
+            JSON.stringify(paymentDetails),
+            changedAt,
+            bill.id,
+          );
+          recordOrderAudit(db, {
+            orderId,
+            actorUserId: actorId,
+            action: 'paid_order_edit_adjusted',
+            details: {
+              bill_id: bill.id,
+              invoice_number: bill.bill_number,
+              adjustment_type: paidAdjustment.type,
+              amount_minor: paidAdjustment.amountMinor,
+              authorizing_owner_id: consumed.ownerId,
+              initiating_cashier_id: actorId,
+              cash_session_id: getOpenSession(db, actorId)?.id ?? null,
+            },
+          });
         }
 
         recordOrderAudit(db, {
@@ -7611,6 +7945,19 @@ router.patch(
         const response = {
           order: { ...updatedOrder, items: updatedItems },
           ...(invoiceNumber ? { invoiceNumber } : {}),
+          ...(paidAdjustment
+            ? {
+                financialAdjustment: {
+                  type: paidAdjustment.type,
+                  amount: paidAdjustment.amount,
+                  amountMinor: paidAdjustment.amountMinor,
+                  currency: tenantInfo.currency,
+                  updatedTotal: paidAdjustment.total,
+                  refundId: paidRefundId,
+                  cashSessionId: adjustmentCashSessionId,
+                },
+              }
+            : {}),
         };
         db.prepare(
           'INSERT INTO order_idempotency (user_id, idempotency_key, request_hash, response_json, created_at) VALUES (?, ?, ?, ?, ?)',
@@ -7630,7 +7977,11 @@ router.patch(
         message?: string;
         code?: string;
         diagnosticCode?: string;
+        paidOrderPreviewComplete?: boolean;
       };
+      if (error.paidOrderPreviewComplete && paidEditPreviewResponse) {
+        return res.json(paidEditPreviewResponse);
+      }
       res.status(error.statusCode || 500).json({
         error: error.statusCode ? error.message : 'Internal server error',
         ...(error.code ? { code: error.code } : {}),
