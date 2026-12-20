@@ -1,6 +1,7 @@
 import { Express, Request } from 'express';
 import { randomUUID } from 'crypto';
 import { authRoutes } from './auth';
+import { ownerPinRoutes } from './owner-pin';
 import { requireAnyPermission, requirePermission } from '../services/authorization';
 import { categoryRoutes } from './categories';
 import { productRoutes } from './products';
@@ -117,6 +118,7 @@ export function registerRoutes(app: Express): void {
   // Auth routes
   app.use('/api/auth/kds-status', kdsStatusRoutes);
   app.use('/api/auth', authRoutes);
+  app.use('/api/owner-pin', ownerPinRoutes);
 
   // Resource routes
   app.use('/api/categories', categoryRoutes);

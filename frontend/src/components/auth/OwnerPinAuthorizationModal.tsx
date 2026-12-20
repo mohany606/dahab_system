@@ -1,0 +1,130 @@
+'use client';
+
+import { useState } from 'react';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import api from '@/lib/api';
+import { useTranslations } from 'use-intl';
+
+interface OwnerPinAuthorizationModalProps {
+  open: boolean;
+  operation: string;
+  orderId?: string | number;
+  title?: string;
+  description?: string;
+  onClose: () => void;
+  onAuthorized: (authorization: string) => void;
+}
+
+function responseError(error: unknown): string | undefined {
+  const response = (error as { response?: { data?: { error?: unknown } } })?.response;
+  return typeof response?.data?.error === 'string' ? response.data.error : undefined;
+}
+
+export function OwnerPinAuthorizationModal(props: OwnerPinAuthorizationModalProps) {
+  return props.open ? <OwnerPinAuthorizationDialog {...props} /> : null;
+}
+
+function OwnerPinAuthorizationDialog({
+  operation,
+  orderId,
+  title,
+  description,
+  onClose,
+  onAuthorized,
+}: OwnerPinAuthorizationModalProps) {
+  const tCommon = useTranslations('common');
+  const [pin, setPin] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  const handleClose = () => {
+    setPin('');
+    setError(null);
+    onClose();
+  };
+
+  const handleSubmit = async () => {
+    if (!/^\d{4}$/.test(pin)) {
+      setError('Enter a 4-digit Owner PIN.');
+      return;
+    }
+
+    setSubmitting(true);
+    setError(null);
+    let authorization: unknown;
+    try {
+      const response = await api.post('/owner-pin/authorize', {
+        pin,
+        operation,
+        ...(orderId !== undefined ? { orderId } : {}),
+      });
+      authorization = response.data.authorization;
+    } catch (requestError) {
+      setPin('');
+      setError(responseError(requestError) || 'Owner authorization failed. Try again.');
+      return;
+    } finally {
+      setSubmitting(false);
+    }
+    if (typeof authorization !== 'string' || authorization.length === 0) {
+      setPin('');
+      setError('Owner authorization failed. Try again.');
+      return;
+    }
+    setPin('');
+    onAuthorized(authorization);
+    onClose();
+  };
+
+  return (
+    <Dialog open onOpenChange={(next) => !next && handleClose()}>
+      <DialogContent className="sm:max-w-sm" showCloseButton={false}>
+        <DialogHeader>
+          <DialogTitle>{title || 'Owner authorization'}</DialogTitle>
+          <DialogDescription>
+            {description ||
+              'Enter an active Owner account PIN to authorize this operation. You will remain signed in.'}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-2">
+          <Label htmlFor="owner-authorization-pin">Owner PIN</Label>
+          <Input
+            id="owner-authorization-pin"
+            type="password"
+            inputMode="numeric"
+            pattern="[0-9]*"
+            maxLength={4}
+            autoComplete="off"
+            autoFocus
+            value={pin}
+            onChange={(event) => setPin(event.target.value.replace(/\D/g, '').slice(0, 4))}
+            onKeyDown={(event) => event.key === 'Enter' && handleSubmit()}
+            placeholder="••••"
+            className="text-center text-lg tracking-[0.5em]"
+          />
+          {error && <p className="text-sm font-medium text-red-600">{error}</p>}
+        </div>
+
+        <DialogFooter>
+          <Button variant="outline" onClick={handleClose} disabled={submitting}>
+            {tCommon('cancel')}
+          </Button>
+          <Button onClick={handleSubmit} disabled={submitting || pin.length !== 4}>
+            {submitting ? tCommon('loading') : 'Authorize'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
