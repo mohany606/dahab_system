@@ -146,6 +146,7 @@
     "test:item-price-override": "node tests/run-electron-node-test.cjs tests/item-price-override.test.ts",
     "test:offline-mode": "node tests/run-electron-node-test.cjs tests/offline-mode.test.ts",
     "test:order-item-edit": "node tests/run-electron-node-test.cjs tests/order-item-edit.test.ts",
+    "test:secure-order-edit": "node tests/run-electron-node-test.cjs tests/secure-order-edit.test.ts",
     "test:order-item-cancel-restore": "node tests/run-electron-node-test.cjs tests/order-item-cancel-restore.test.ts",
     "test:orders-refunds-tables-hardening": "node tests/run-electron-node-test.cjs tests/orders-refunds-tables-hardening.test.ts",
     "test:order-totals-recompute": "node tests/run-electron-node-test.cjs tests/order-totals-recompute.test.ts",
