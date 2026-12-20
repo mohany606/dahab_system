@@ -12265,6 +12265,74 @@ export function generateBillNumber(): string {
   );
 }
 
+export function getCurrentInvoiceSequenceContext(
+  customDb?: ReturnType<typeof getDatabase>,
+  instant: Date = new Date(),
+): { todayDate: string; timezone: string; startTime: string } {
+  const timezone = customDb
+    ? resolveRegionalSnapshot({
+        country:
+          (customDb.prepare("SELECT value FROM settings WHERE key = 'country'").get() as
+            | { value?: string }
+            | undefined)?.value ?? undefined,
+        currency:
+          (customDb.prepare("SELECT value FROM settings WHERE key = 'currency'").get() as
+            | { value?: string }
+            | undefined)?.value ?? undefined,
+        timezone:
+          (customDb.prepare("SELECT value FROM settings WHERE key = 'timezone'").get() as
+            | { value?: string }
+            | undefined)?.value ?? undefined,
+      }).timezone
+    : requireTenantTimezone();
+  const startTime = tenantBusinessDayStartTime(customDb);
+  return {
+    todayDate: businessDateForInstant({ instant, timezone, startTime }),
+    timezone,
+    startTime,
+  };
+}
+
+export function constructInvoiceNumber(
+  sequenceNumber: number,
+  customDb?: ReturnType<typeof getDatabase>,
+  instant: Date = new Date(),
+): { completeInvoiceNumber: string; todayDate: string } {
+  if (!Number.isSafeInteger(sequenceNumber) || sequenceNumber <= 0 || sequenceNumber > 999999999) {
+    throw new Error('Invalid invoice sequence number');
+  }
+  const prefix = sanitizedNumberPrefix(getSettingValue('invoice_number_prefix'), 'INV');
+  const configuredPeriod = getSettingValue('invoice_number_reset_period') || 'daily';
+  const resetPeriod: InvoiceResetPeriod = ['never', 'daily', 'monthly', 'financial_year'].includes(
+    configuredPeriod,
+  )
+    ? (configuredPeriod as InvoiceResetPeriod)
+    : 'daily';
+  const includePeriod = invoiceNumberIncludesPeriod(
+    getSettingValue('invoice_number_include_period') !== 'false',
+    resetPeriod,
+  );
+  const context = getCurrentInvoiceSequenceContext(customDb, instant);
+  const [year, month, day] = context.todayDate.split('-').map(Number);
+  let periodSegment = '';
+  if (resetPeriod === 'monthly') periodSegment = `${year}${String(month).padStart(2, '0')}`;
+  else if (resetPeriod === 'financial_year') {
+    const fyStart = clampFinancialYearStart(
+      getSettingValue('invoice_financial_year_start_month'),
+      getSettingValue('invoice_financial_year_start_day'),
+    );
+    const startsThisYear = month > fyStart.month || (month === fyStart.month && day >= fyStart.day);
+    const startYear = startsThisYear ? year : year - 1;
+    periodSegment = `FY${startYear}-${String((startYear + 1) % 100).padStart(2, '0')}`;
+  } else periodSegment = `${year}${String(month).padStart(2, '0')}${String(day).padStart(2, '0')}`;
+
+  const headParts = [prefix, includePeriod ? periodSegment : ''].filter(Boolean);
+  const completeInvoiceNumber =
+    (headParts.length ? `${headParts.join('-')}-` : '') +
+    String(sequenceNumber).padStart(4, '0');
+  return { completeInvoiceNumber, todayDate: context.todayDate };
+}
+
 export function now(): string {
   // Returns SQLite CURRENT_TIMESTAMP format (`YYYY-MM-DD HH:MM:SS`, UTC).
   return new Date().toISOString().replace('T', ' ').replace(/\..*$/, '');

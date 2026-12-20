@@ -22,7 +22,7 @@ interface OwnerPinAuthorizationModalProps {
   title?: string;
   description?: string;
   onClose: () => void;
-  onAuthorized: (authorization: string) => void;
+  onAuthorized: (authorization: string, context?: { todayDate?: string }) => void;
 }
 
 function responseError(error: unknown): string | undefined {
@@ -62,6 +62,7 @@ function OwnerPinAuthorizationDialog({
     setSubmitting(true);
     setError(null);
     let authorization: unknown;
+    let todayDate: unknown;
     try {
       const response = await api.post('/owner-pin/authorize', {
         pin,
@@ -69,6 +70,7 @@ function OwnerPinAuthorizationDialog({
         ...(orderId !== undefined ? { orderId } : {}),
       });
       authorization = response.data.authorization;
+      todayDate = response.data.todayDate;
     } catch (requestError) {
       setPin('');
       setError(responseError(requestError) || 'Owner authorization failed. Try again.');
@@ -82,7 +84,10 @@ function OwnerPinAuthorizationDialog({
       return;
     }
     setPin('');
-    onAuthorized(authorization);
+    onAuthorized(
+      authorization,
+      typeof todayDate === 'string' ? { todayDate } : undefined,
+    );
     onClose();
   };
 
