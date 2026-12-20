@@ -88,7 +88,11 @@ function OwnerPinAuthorizationDialog({
 
   return (
     <Dialog open onOpenChange={(next) => !next && handleClose()}>
-      <DialogContent className="sm:max-w-sm" showCloseButton={false}>
+      <DialogContent
+        className="sm:max-w-sm"
+        data-testid="owner-pin-authorization-modal"
+        showCloseButton={false}
+      >
         <DialogHeader>
           <DialogTitle>{title || 'Owner authorization'}</DialogTitle>
           <DialogDescription>
