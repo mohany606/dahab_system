@@ -218,7 +218,7 @@ const scheduledOrderReadRateLimit = expressRateLimit({
   legacyHeaders: false,
   message: ORDER_WRITE_RATE_LIMIT_ERROR,
 });
-const orderWriteRateLimit = expressRateLimit({
+export const orderWriteRateLimit = expressRateLimit({
   windowMs: 60 * 1000,
   limit: () => resolveOrderWriteRateLimitMax(),
   standardHeaders: true,
@@ -1400,7 +1400,7 @@ function resolveOrderLevelDiscountAmount(
   return Math.min(subtotal, Number(flatDiscount.toFixed(decimals)));
 }
 
-interface OrderItemRow {
+export interface OrderItemRow {
   id: number;
   status: string;
   product_id: string;
@@ -1416,7 +1416,7 @@ interface OrderItemRow {
   updated_at: string;
 }
 
-function cancelOrderItemAndRestoreStock(
+export function cancelOrderItemAndRestoreStock(
   db: ReturnType<typeof getDatabase>,
   currentItem: OrderItemRow,
   actorId: string,

@@ -597,6 +597,10 @@ async function verifyOwnerOrderActions() {
     path.resolve(process.cwd(), 'frontend/src/components/auth/OwnerPinAuthorizationModal.tsx'),
     'utf8',
   );
+  const cancellationSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'frontend/src/components/pos/OwnerOrderCancellation.tsx'),
+    'utf8',
+  );
   const englishMessages = require('../frontend/src/lib/i18n/messages/en.json');
   const arabicMessages = require('../frontend/src/lib/i18n/messages/ar.json');
 
@@ -615,18 +619,21 @@ async function verifyOwnerOrderActions() {
   assert.match(actionsSource, /data-testid="owner-order-edit-button"/);
   assert.match(actionsSource, /onClick=\{\(\) => openAction\('edit'\)\}/);
   assert.match(actionsSource, /data-testid="owner-order-cancel-button"/);
-  assert.match(actionsSource, /onClick=\{\(\) => openAction\('cancel'\)\}/);
+  assert.match(actionsSource, /setCancellationOpen\(true\)/);
+  assert.match(actionsSource, /<OwnerOrderCancellation/);
   assert.match(actionsSource, /open=\{flow\.step === 'pin'\}/);
   assert.match(actionsSource, /open=\{flow\.step === 'operation'\}/);
-  assert.match(actionsSource, /tOrders\('invoiceNumber'\)/);
-  assert.match(actionsSource, /tCommon\('notAvailable'\)/);
+  assert.match(actionsSource, /tPrint\('invoiceNumber'\)/);
+  assert.doesNotMatch(actionsSource, /tCommon\('notAvailable'\)/);
+  assert.match(cancellationSource, /operation="order\.cancel"/);
+  assert.match(cancellationSource, /data-testid="secure-order-cancel-confirm"/);
   assert.match(
     statusBarSource,
     /pathname === '\/pos' && currentTenant\?\.role === 'cashier' && <OwnerOrderActions \/>/,
   );
   assert.match(
     pinModalSource,
-    /catch \(requestError\) \{[\s\S]*?return;[\s\S]*?onAuthorized\(authorization\)/,
+    /catch \(requestError\) \{[\s\S]*?return;[\s\S]*?onAuthorized\(\s*authorization,/,
   );
   console.log('  ✓ localized button labels and Owner PIN action/modal wiring are covered');
 }

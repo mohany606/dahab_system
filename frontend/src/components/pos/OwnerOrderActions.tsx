@@ -18,6 +18,7 @@ import AddonModal from '@/components/pos/AddonModal';
 import { useConfirm } from '@/hooks/use-confirm';
 import { useFormatCurrency } from '@/hooks/useFormatCurrency';
 import type { Addon, Product, ProductVariant } from '@/lib/types';
+import OwnerOrderCancellation from '@/components/pos/OwnerOrderCancellation';
 import SecureOrderEditEditor from '@/components/pos/SecureOrderEditEditor';
 import {
   buildPaidOrderEditCommitPayload,
@@ -115,6 +116,7 @@ export default function OwnerOrderActions() {
   const [lookupLoading, setLookupLoading] = useState(false);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [lookupResult, setLookupResult] = useState<InvoiceLookupResult | null>(null);
+  const [cancellationOpen, setCancellationOpen] = useState(false);
   const [todayDate, setTodayDate] = useState<string | null>(null);
   const [editLines, setEditLines] = useState<SecureEditLine[]>([]);
   const [editError, setEditError] = useState<string | null>(null);
@@ -729,7 +731,10 @@ export default function OwnerOrderActions() {
           size="xs"
           variant="outline"
           data-testid="owner-order-cancel-button"
-          onClick={() => openAction('cancel')}
+          onClick={() => {
+            if (flow.step !== 'closed') closeAll();
+            setCancellationOpen(true);
+          }}
         >
           {tOrders('cancel')}
         </Button>
@@ -782,7 +787,11 @@ export default function OwnerOrderActions() {
           >
             <DialogHeader>
               <DialogTitle>{title}</DialogTitle>
-              <DialogDescription>{tCommon('notAvailable')}</DialogDescription>
+              <DialogDescription>
+                {locale.startsWith('ar')
+                  ? 'ابحث عن فاتورة اليوم لمراجعة عناصر الطلب وتعديلها.'
+                  : "Look up today's invoice to review and edit its items."}
+              </DialogDescription>
             </DialogHeader>
             <div className="space-y-2">
               {todayDate && (
@@ -965,6 +974,7 @@ export default function OwnerOrderActions() {
           </DialogContent>
         )}
       </Dialog>
+      <OwnerOrderCancellation open={cancellationOpen} onClose={() => setCancellationOpen(false)} />
       {customizingProduct && lookupResult && (
         <AddonModal
           product={customizingProduct}
