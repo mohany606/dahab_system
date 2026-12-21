@@ -3115,6 +3115,7 @@
       "dashboard": "Tingnan ang dashboard ng may-ari",
       "ordersReadCreate": "Tingnan at gumawa ng mga order",
       "ordersStatus": "I-update order status",
+      "orderCancelOwnerApproved": "Kanselahin ang mga order nang may pahintulot ng may-ari",
       "ordersCustomerDiscounts": "Baguhin ang mga customer at discount sa order",
       "orderItemCancel": "Kanselahin ang mga nakabinbing item sa order",
       "orderItemVoid": "I-void ang mga inihahandang item sa order (maaaring kailanganin ang manager PIN)",

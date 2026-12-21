@@ -3115,6 +3115,7 @@
       "dashboard": "मालक डॅशबोर्ड पहा",
       "ordersReadCreate": "ऑर्डर्स पहा आणि तयार करा",
       "ordersStatus": "ऑर्डर स्थिती अपडेट करा",
+      "orderCancelOwnerApproved": "मालकाच्या मंजुरीने ऑर्डर रद्द करा",
       "ordersCustomerDiscounts": "ऑर्डर ग्राहक आणि सवलती बदला",
       "orderItemCancel": "प्रलंबित ऑर्डर आयटम रद्द करा",
       "orderItemVoid": "तयार होत असलेले ऑर्डर आयटम व्हॉइड करा (व्यवस्थापक पिन आवश्यक असू शकतो)",

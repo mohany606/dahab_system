@@ -184,9 +184,13 @@ function seedOwnerUser(db: any): {
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(userId, 'Test Owner', 'owner@test.local', passwordHash, 'owner', 1, now(), now());
 
-  const token = jwt.sign({ userId, email: 'owner@test.local', role: 'owner' }, getJWTSecret(), {
+  const token = jwt.sign(
+    { userId, email: 'owner@test.local', role: 'owner', jti: 'owner-test-session' },
+    getJWTSecret(),
+    {
     expiresIn: '1h',
-  });
+    },
+  );
 
   return { userId, token, authHeader: { Authorization: `Bearer ${token}` } };
 }

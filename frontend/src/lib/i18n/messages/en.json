@@ -3115,6 +3115,7 @@
       "dashboard": "View the owner dashboard",
       "ordersReadCreate": "View and create orders",
       "ordersStatus": "Update order status",
+      "orderCancelOwnerApproved": "Cancel orders with Owner approval",
       "ordersCustomerDiscounts": "Change order customers and discounts",
       "orderItemCancel": "Cancel pending order items",
       "orderItemVoid": "Void in-progress order items (manager PIN may be required)",

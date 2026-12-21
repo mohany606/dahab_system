@@ -41,6 +41,14 @@ Module._load = function (request: string, parent: unknown, isMain: boolean) {
 const express = require('express');
 const { initDatabase, getDatabase, closeDatabase, now } = require('../main/db');
 const { orderRoutes } = require('../main/routes/orders');
+const { createOwnerPinAuthorization } = require('../main/services/owner-pin-authorization');
+
+function grant(operation: string, orderId: string): string {
+  return createOwnerPinAuthorization(
+    { userId: 'owner-disc-test', sessionId: 'owner-disc-test-session', operation, orderId: String(orderId) },
+    'owner-disc-test',
+  ).token;
+}
 
 // ── Test Helpers ──────────────────────────────────────────────────────────────
 
@@ -213,6 +221,7 @@ async function main() {
     req.user = {
       id: 'owner-disc-test',
       userId: 'owner-disc-test',
+      jti: 'owner-disc-test-session',
       role: 'owner',
       name: 'Test Owner',
     };
@@ -240,12 +249,21 @@ async function main() {
     // ── Test 2: Order-level percentage discount ──────────────────────────
     console.log('\n2. PATCH /api/orders/:id/discount — percentage discount');
     {
+      const unauthorized = await request(baseUrl, `/api/orders/${orderId}/discount`, {
+        method: 'PATCH',
+        body: JSON.stringify({ discount_type: 'percentage', discount_value: 10 }),
+      });
+      assertEqual(unauthorized.status, 403, 'missing Owner authorization is rejected');
+      const unchanged = getDatabase().prepare('SELECT total FROM orders WHERE id = ?').get(orderId) as any;
+      assertEqual(unchanged.total, 500, 'unauthorized request does not modify the order');
+
       const res = await request(baseUrl, `/api/orders/${orderId}/discount`, {
         method: 'PATCH',
         body: JSON.stringify({
           discount_type: 'percentage',
           discount_value: 10,
           discount_reason: 'Happy hour',
+          authorization: grant('order.discount.apply', orderId),
         }),
       });
       assertEqual(res.status, 200, 'returns 200');
@@ -277,6 +295,7 @@ async function main() {
         body: JSON.stringify({
           discount_type: 'amount',
           discount_value: 75,
+          authorization: grant('order.discount.apply', orderId),
         }),
       });
       assertEqual(res.status, 200, 'returns 200');
@@ -294,6 +313,7 @@ async function main() {
         body: JSON.stringify({
           discount_type: 'invalid',
           discount_value: 10,
+          authorization: grant('order.discount.apply', orderId),
         }),
       });
       assertEqual(res.status, 400, 'returns 400');
@@ -308,6 +328,7 @@ async function main() {
         body: JSON.stringify({
           discount_type: 'percentage',
           discount_value: -5,
+          authorization: grant('order.discount.apply', orderId),
         }),
       });
       assertEqual(res.status, 400, 'returns 400');
@@ -322,6 +343,7 @@ async function main() {
         body: JSON.stringify({
           discount_type: 'percentage',
           discount_value: 60,
+          authorization: grant('order.discount.apply', orderId),
         }),
       });
       assertEqual(res.status, 400, 'returns 400');
@@ -336,6 +358,7 @@ async function main() {
         body: JSON.stringify({
           discount_type: 'amount',
           discount_value: 150,
+          authorization: grant('order.discount.apply', orderId),
         }),
       });
       assertEqual(res.status, 400, 'returns 400');
@@ -350,6 +373,7 @@ async function main() {
         body: JSON.stringify({
           discount_type: 'percentage',
           discount_value: 10,
+          authorization: grant('order.discount.apply', '99999'),
         }),
       });
       assertEqual(res.status, 404, 'returns 404');
@@ -364,6 +388,7 @@ async function main() {
         body: JSON.stringify({
           discount_type: 'amount',
           discount_value: 25,
+          authorization: grant('order.item.discount.apply', orderId),
         }),
       });
       assertEqual(res.status, 200, 'returns 200');
@@ -384,6 +409,7 @@ async function main() {
         body: JSON.stringify({
           discount_type: 'percentage',
           discount_value: 10,
+          authorization: grant('order.item.discount.apply', orderId),
         }),
       });
       assertEqual(res.status, 200, 'returns 200');
@@ -399,6 +425,7 @@ async function main() {
           discount_type: 'percentage',
           discount_value: 99,
           free_comp: true,
+          authorization: grant('order.item.discount.apply', orderId),
         }),
       });
       assertEqual(invalid.status, 400, 'Free/Comp rejects percentages other than 100');
@@ -410,6 +437,7 @@ async function main() {
           discount_value: 100,
           free_comp: true,
           discount_reason: 'Free/Comp',
+          authorization: grant('order.item.discount.apply', orderId),
         }),
       });
       assertEqual(comp.status, 200, 'Free/Comp is accepted over the normal 25% cap');
@@ -426,6 +454,7 @@ async function main() {
         body: JSON.stringify({
           discount_type: 'amount',
           discount_value: 10,
+          authorization: grant('order.item.discount.apply', orderId),
         }),
       });
       assertEqual(res.status, 404, 'returns 404');
@@ -440,6 +469,7 @@ async function main() {
         body: JSON.stringify({
           discount_type: 'amount',
           discount_value: 10,
+          authorization: grant('order.item.discount.apply', '99999'),
         }),
       });
       assertEqual(res.status, 404, 'returns 404');
@@ -454,6 +484,7 @@ async function main() {
         body: JSON.stringify({
           discount_type: 'percentage',
           discount_value: 0,
+          authorization: grant('order.discount.apply', orderId),
         }),
       });
       assertEqual(res.status, 200, 'returns 200 (zero removes discount)');

@@ -3115,6 +3115,7 @@
       "dashboard": "स्वामी डैशबोर्ड देखें",
       "ordersReadCreate": "ऑर्डर देखें और बनाएं",
       "ordersStatus": "ऑर्डर की स्थिति अपडेट करें",
+      "orderCancelOwnerApproved": "मालिक की मंज़ूरी से ऑर्डर रद्द करें",
       "ordersCustomerDiscounts": "ऑर्डर ग्राहकों और छूट बदलें",
       "orderItemCancel": "लंबित ऑर्डर आइटम रद्द करें",
       "orderItemVoid": "अमान्य प्रगति क्रम आइटम (प्रबंधक पिन की आवश्यकता हो सकती है)",

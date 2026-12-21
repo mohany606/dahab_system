@@ -3115,6 +3115,7 @@
       "dashboard": "Yönetici panosunu görüntüleme",
       "ordersReadCreate": "Siparişleri görüntüleme ve oluşturma",
       "ordersStatus": "Sipariş hazırlık ve teslimat durumlarını değiştirme",
+      "orderCancelOwnerApproved": "Sahibin onayıyla siparişleri iptal et",
       "ordersCustomerDiscounts": "Sipariş müşterisini ve indirimlerini değiştirme",
       "orderItemCancel": "Bekleyen sipariş ürünlerini iptal etme",
       "orderItemVoid": "Hazırlanan ürünleri iptal etme (Müdür PIN gerektirebilir)",

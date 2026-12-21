@@ -3115,6 +3115,7 @@
       "dashboard": "Melihat dasbor pemilik",
       "ordersReadCreate": "Melihat dan membuat pesanan",
       "ordersStatus": "Memperbarui status pesanan",
+      "orderCancelOwnerApproved": "Batalkan pesanan dengan persetujuan pemilik",
       "ordersCustomerDiscounts": "Mengubah pelanggan dan diskon pesanan",
       "orderItemCancel": "Membatalkan item pesanan yang tertunda",
       "orderItemVoid": "Menghapus item pesanan yang sedang diproses (PIN manajer mungkin diperlukan)",

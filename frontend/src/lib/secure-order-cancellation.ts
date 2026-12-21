@@ -3,18 +3,32 @@ export interface SecureOrderCancellationPreview {
   invoiceNumber?: string;
   invoice?: string;
   paymentStatus?: string;
+  reversals?: { method: string; amountCents: number; cash: boolean }[];
   refundAmountMinor: number;
   currency: string;
   previewFingerprint: string;
 }
 
 export interface SecureOrderCancellationCommitPayload {
+  reason?: string;
   authorization: string;
   financial_confirmation: {
     confirmed: true;
     refundAmountMinor: number;
     previewFingerprint: string;
   };
+}
+
+export function isMatchingOrderCancellationPreview(
+  preview: SecureOrderCancellationPreview,
+  lookupOrderId: string | number,
+  lookupInvoiceNumber: string,
+): boolean {
+  const invoiceNumber = preview.invoiceNumber ?? preview.invoice;
+  return (
+    String(preview.orderId) === String(lookupOrderId) &&
+    (typeof invoiceNumber !== 'string' || invoiceNumber === lookupInvoiceNumber)
+  );
 }
 
 export interface PendingOrderCancellation {
@@ -62,6 +76,8 @@ export function isUnsupportedOrderCancellation(errorCode: unknown): boolean {
 }
 
 export function isUncertainOrderCancellationCommit(error: unknown): boolean {
+  const code = (error as { response?: { data?: { code?: string } } })?.response?.data?.code;
+  if (code === 'transaction_failed' || code === 'reversal_failed') return false;
   const status = (error as { response?: { status?: unknown } } | null)?.response?.status;
   return typeof status !== 'number' || status >= 500;
 }

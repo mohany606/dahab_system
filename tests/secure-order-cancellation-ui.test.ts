@@ -9,6 +9,7 @@ const {
   buildOrderCancellationCommitPayload,
   finishOrderCancellationRequest,
   isCancelledOrderStatus,
+  isMatchingOrderCancellationPreview,
   isStaleOrderCancellationPreview,
   isUncertainOrderCancellationCommit,
   isUnsupportedOrderCancellation,
@@ -75,6 +76,18 @@ async function main() {
     !isStaleOrderCancellationPreview('unsupported_paid_order'),
     'unsupported orders are not misreported as stale previews',
   );
+  assertOrThrow(
+    isMatchingOrderCancellationPreview(
+      { ...paidPreview, orderId: '6' },
+      6,
+      paidPreview.invoiceNumber,
+    ),
+    'preview accepts the backend string order ID against the lookup numeric order ID',
+  );
+  assertOrThrow(
+    !isMatchingOrderCancellationPreview({ ...paidPreview, orderId: '7' }, 6, paidPreview.invoiceNumber),
+    'preview still rejects a preview for a different order',
+  );
   for (const code of [
     'order_already_cancelled',
     'unsupported_order_billing',
@@ -123,11 +136,11 @@ async function main() {
   );
   assertOrThrow(/order\.cancel/.test(componentSource), 'cancellation uses its own Owner operation');
   assertOrThrow(
-    /I confirm the full cash refund has been returned/.test(componentSource),
+    /I confirm the cash portion has been returned/.test(componentSource),
     'English paid cancellation requires cash-return confirmation',
   );
   assertOrThrow(
-    /أؤكد أنني أعدت المبلغ النقدي الكامل/.test(componentSource),
+    /أؤكد أنني أعدت الجزء النقدي/.test(componentSource),
     'Arabic paid cancellation requires cash-return confirmation',
   );
   assertOrThrow(

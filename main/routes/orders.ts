@@ -1364,6 +1364,7 @@ interface EditableOrderRow extends EngineChargeOrderRow {
   release_status?: string | null;
   released_at?: string | null;
   release_blocked_reason?: string | null;
+  updated_at: string;
 }
 
 function resolveOrderLevelDiscountAmount(
@@ -1414,6 +1415,16 @@ export interface OrderItemRow {
   inventory_variant_id: string | null;
   recipe_snapshot: string | null;
   updated_at: string;
+  product_name?: string | null;
+  product_sku?: string | null;
+  subtotal?: number | null;
+  tax_amount?: number | null;
+  tax_breakdown?: string | null;
+  tax_snapshot?: string | null;
+  tax_type?: string | null;
+  total?: number | null;
+  variant_selection?: unknown;
+  modifier_selection?: unknown;
 }
 
 export function cancelOrderItemAndRestoreStock(
@@ -4865,6 +4876,7 @@ const handleOrderDiscount = asyncHandler(async (req: Request, res: Response) => 
       discount_type,
       discount_value,
       discount_reason,
+      authorization,
       override_pin,
       approver_id,
       user_id,
@@ -4911,7 +4923,8 @@ const handleOrderDiscount = asyncHandler(async (req: Request, res: Response) => 
         );
     }
 
-    // Check if approval is required
+    // Every manual order discount (including removal) requires a single-use
+    // Owner grant. Legacy inline manager PIN fields are not authorization.
     const suppliedApproverIds = [approver_id, manager_id, user_id]
       .filter((val) => val !== undefined && val !== null && String(val).trim() !== '')
       .map((val) => String(val).trim());
@@ -4920,119 +4933,23 @@ const handleOrderDiscount = asyncHandler(async (req: Request, res: Response) => 
     }
     const explicitApproverId = suppliedApproverIds[0];
     let approvedByUserId: string | undefined;
-    let preVerifiedOrderDiscountPinHash: string | undefined;
-    if (discount_value > 0) {
-      const requiresApproval = getSettingValue('discount_requires_approval') === 'true';
-      if (requiresApproval) {
-        if (!override_pin) {
-          return res.status(403).json({
-            ...structuredOperationFailure(
-              req,
-              'fc.backend.order.discount.validation',
-              'not_applied',
-              'Manager PIN required for discounts',
-            ),
-            requiresApproval: true,
-          });
-        }
-        const canonicalIp = normalizeIpForPinRateLimit(clientIp);
-        const rateLimitKey = `pin:${canonicalIp}:discount`;
-        if (isPinRateLimited(rateLimitKey)) {
-          return res
-            .status(429)
-            .json(
-              structuredOperationFailure(
-                req,
-                'fc.backend.order.discount.validation',
-                'not_applied',
-                'Too many PIN attempts. Try again in 15 minutes.',
-              ),
-            );
-        }
-        if (typeof override_pin !== 'string' || !/^\d{4,6}$/.test(override_pin)) {
-          checkPinRateLimit(rateLimitKey);
-          return res
-            .status(403)
-            .json(
-              structuredOperationFailure(
-                req,
-                'fc.backend.order.discount.validation',
-                'not_applied',
-                'Invalid manager PIN',
-              ),
-            );
-        }
-        const candidateUsers = explicitApproverId
-          ? (db
-              .prepare(
-                "SELECT id, role, pin_hash FROM users WHERE id = ? AND is_active = 1 AND role IN ('owner', 'manager') AND pin_hash IS NOT NULL",
-              )
-              .all(explicitApproverId) as PinApproverCandidate[])
-          : (db
-              .prepare(
-                "SELECT id, role, pin_hash FROM users WHERE is_active = 1 AND role IN ('owner', 'manager') AND pin_hash IS NOT NULL",
-              )
-              .all() as PinApproverCandidate[]);
-
-        const verifiedResult = await withPinVerificationLock(rateLimitKey, async () => {
-          if (isPinRateLimited(rateLimitKey)) {
-            return { rateLimited: true };
-          }
-          let user: PinApproverCandidate | undefined;
-          for (const candidate of candidateUsers) {
-            if (
-              hasRole(candidate.role, ROLE_ACCESS.ownerManager) &&
-              hasPermission(candidate.id, 'orders.discount.apply') &&
-              (await verifyPinAsync(candidate.pin_hash, override_pin))
-            ) {
-              user = candidate;
-              break;
-            }
-          }
-          if (!user) {
-            checkPinRateLimit(rateLimitKey);
-            return { user: null };
-          }
-          clearPinRateLimit(rateLimitKey);
-          return { user };
-        });
-
-        if (verifiedResult.rateLimited) {
-          return res
-            .status(429)
-            .json(
-              structuredOperationFailure(
-                req,
-                'fc.backend.order.discount.validation',
-                'not_applied',
-                'Too many PIN attempts. Try again in 15 minutes.',
-              ),
-            );
-        }
-        if (!verifiedResult.user) {
-          return res
-            .status(403)
-            .json(
-              structuredOperationFailure(
-                req,
-                'fc.backend.order.discount.validation',
-                'not_applied',
-                'Invalid manager PIN',
-              ),
-            );
-        }
-        approvedByUserId = verifiedResult.user.id;
-        preVerifiedOrderDiscountPinHash = verifiedResult.user.pin_hash;
-      }
+    const actorId = String((req as Request & { user?: { userId?: string } }).user?.userId || '');
+    const sessionId = String((req as Request & { user?: { jti?: string } }).user?.jti || '');
+    if (!actorId || !sessionId || typeof authorization !== 'string' || !authorization) {
+      return res
+        .status(403)
+        .json(
+          structuredOperationFailure(
+            req,
+            'fc.backend.order.discount.validation',
+            'not_applied',
+            'Valid Owner authorization is required',
+          ),
+        );
     }
 
     let preVerifiedKitchenManager: { id: string; verifiedPinHash: string } | null = null;
-    if (approvedByUserId && preVerifiedOrderDiscountPinHash) {
-      preVerifiedKitchenManager = {
-        id: approvedByUserId,
-        verifiedPinHash: preVerifiedOrderDiscountPinHash,
-      };
-    } else if (override_pin) {
+    if (override_pin) {
       const existingBill = db
         .prepare('SELECT id FROM bills WHERE order_id = ? AND payment_status != ?')
         .get(req.params.id, 'paid') as { id: string | number } | undefined;
@@ -5140,23 +5057,26 @@ const handleOrderDiscount = asyncHandler(async (req: Request, res: Response) => 
     };
     // Wrap discount, tax recalculation, and bill sync in transaction.
     const result = withTxn(() => {
-      if (approvedByUserId && preVerifiedOrderDiscountPinHash) {
-        const approver = db
-          .prepare(
-            "SELECT id, role, pin_hash, is_active FROM users WHERE id = ? AND role IN ('owner', 'manager')",
-          )
-          .get(approvedByUserId) as
-          | { id: string; role: string; pin_hash: string | null; is_active: number }
-          | undefined;
-        if (
-          !approver ||
-          approver.is_active !== 1 ||
-          !hasRole(approver.role, ROLE_ACCESS.ownerManager) ||
-          !hasPermission(approver.id, 'orders.discount.apply') ||
-          approver.pin_hash !== preVerifiedOrderDiscountPinHash
-        ) {
-          throw Object.assign(new Error('Invalid manager PIN'), { statusCode: 403 });
-        }
+      const ownerGrant = validateOwnerPinAuthorization(authorization, {
+        userId: actorId,
+        sessionId,
+        operation: 'order.discount.apply',
+        orderId: String(req.params.id),
+      });
+      if (!ownerGrant) {
+        throw Object.assign(new Error('Valid Owner authorization is required'), { statusCode: 403 });
+      }
+      approvedByUserId = ownerGrant.ownerId;
+      const owner = db
+        .prepare("SELECT id FROM users WHERE id = ? AND role = 'owner' AND is_active = 1")
+        .get(ownerGrant.ownerId);
+      if (!owner || !consumeOwnerPinAuthorization(authorization, {
+        userId: actorId,
+        sessionId,
+        operation: 'order.discount.apply',
+        orderId: String(req.params.id),
+      })) {
+        throw Object.assign(new Error('Valid Owner authorization is required'), { statusCode: 403 });
       }
 
       // Re-fetch and re-validate under transaction lock to prevent races with concurrent edits.
@@ -5485,7 +5405,7 @@ const handleItemDiscount = asyncHandler(async (req: Request, res: Response) => {
         .json({ error: 'Cannot apply discount to a cancelled, voided, or refunded item' });
     }
 
-    const { discount_type, discount_value, override_pin, approver_id, user_id, free_comp } =
+    const { discount_type, discount_value, authorization, override_pin, approver_id, user_id, free_comp } =
       req.body;
     const isFreeComp = free_comp === true;
     const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
@@ -5508,7 +5428,8 @@ const handleItemDiscount = asyncHandler(async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Free/Comp requires a 100% percentage discount' });
     }
 
-    // Check if approval is required
+    // Every manual item discount, including Free/Comp, requires a single-use
+    // Owner grant. Legacy inline manager PIN fields are not authorization.
     const suppliedApproverIds = [approver_id, req.body.manager_id, user_id]
       .filter((val) => val !== undefined && val !== null && String(val).trim() !== '')
       .map((val) => String(val).trim());
@@ -5517,75 +5438,14 @@ const handleItemDiscount = asyncHandler(async (req: Request, res: Response) => {
     }
     const explicitApproverId = suppliedApproverIds[0];
     let approvedByUserId: string | undefined;
-    let preVerifiedItemDiscountPinHash: string | undefined;
-    const requiresApproval = getSettingValue('discount_requires_approval') === 'true';
-    if (requiresApproval) {
-      if (!override_pin) {
-        return res
-          .status(403)
-          .json({ error: 'Manager PIN required for discounts', requiresApproval: true });
-      }
-      const canonicalIp = normalizeIpForPinRateLimit(clientIp);
-      const rateLimitKey = `pin:${canonicalIp}:item-discount`;
-      if (isPinRateLimited(rateLimitKey)) {
-        return res.status(429).json({ error: 'Too many PIN attempts. Try again in 15 minutes.' });
-      }
-      if (typeof override_pin !== 'string' || !/^\d{4,6}$/.test(override_pin)) {
-        checkPinRateLimit(rateLimitKey);
-        return res.status(403).json({ error: 'Invalid manager PIN' });
-      }
-      const candidateUsers = explicitApproverId
-        ? (db
-            .prepare(
-              "SELECT id, role, pin_hash FROM users WHERE id = ? AND is_active = 1 AND role IN ('owner', 'manager') AND pin_hash IS NOT NULL",
-            )
-            .all(explicitApproverId) as PinApproverCandidate[])
-        : (db
-            .prepare(
-              "SELECT id, role, pin_hash FROM users WHERE is_active = 1 AND role IN ('owner', 'manager') AND pin_hash IS NOT NULL",
-            )
-            .all() as PinApproverCandidate[]);
-
-      const verifiedResult = await withPinVerificationLock(rateLimitKey, async () => {
-        if (isPinRateLimited(rateLimitKey)) {
-          return { rateLimited: true };
-        }
-        let user: PinApproverCandidate | undefined;
-        for (const candidate of candidateUsers) {
-          if (
-            hasRole(candidate.role, ROLE_ACCESS.ownerManager) &&
-            hasPermission(candidate.id, 'orders.discount.apply') &&
-            (await verifyPinAsync(candidate.pin_hash, override_pin))
-          ) {
-            user = candidate;
-            break;
-          }
-        }
-        if (!user) {
-          checkPinRateLimit(rateLimitKey);
-          return { user: null };
-        }
-        clearPinRateLimit(rateLimitKey);
-        return { user };
-      });
-
-      if (verifiedResult.rateLimited) {
-        return res.status(429).json({ error: 'Too many PIN attempts. Try again in 15 minutes.' });
-      }
-      if (!verifiedResult.user) {
-        return res.status(403).json({ error: 'Invalid manager PIN' });
-      }
-      approvedByUserId = verifiedResult.user.id;
-      preVerifiedItemDiscountPinHash = verifiedResult.user.pin_hash;
+    const actorId = String((req as Request & { user?: { userId?: string } }).user?.userId || '');
+    const sessionId = String((req as Request & { user?: { jti?: string } }).user?.jti || '');
+    if (!actorId || !sessionId || typeof authorization !== 'string' || !authorization) {
+      return res.status(403).json({ error: 'Valid Owner authorization is required' });
     }
 
     let preVerifiedKitchenManager: { id: string; verifiedPinHash: string } | null = null;
-    if (approvedByUserId && preVerifiedItemDiscountPinHash) {
-      preVerifiedKitchenManager = {
-        id: approvedByUserId,
-        verifiedPinHash: preVerifiedItemDiscountPinHash,
-      };
-    } else if (override_pin) {
+    if (override_pin) {
       const existingBill = db
         .prepare('SELECT id FROM bills WHERE order_id = ? AND payment_status != ?')
         .get(req.params.id, 'paid') as { id: string | number } | undefined;
@@ -5639,23 +5499,22 @@ const handleItemDiscount = asyncHandler(async (req: Request, res: Response) => {
     const decimals = getCurrencyFractionDigits(currency);
 
     const updatedItem = withTxn(() => {
-      if (approvedByUserId && preVerifiedItemDiscountPinHash) {
-        const approver = db
-          .prepare(
-            "SELECT id, role, pin_hash, is_active FROM users WHERE id = ? AND role IN ('owner', 'manager')",
-          )
-          .get(approvedByUserId) as
-          | { id: string; role: string; pin_hash: string | null; is_active: number }
-          | undefined;
-        if (
-          !approver ||
-          approver.is_active !== 1 ||
-          !hasRole(approver.role, ROLE_ACCESS.ownerManager) ||
-          !hasPermission(approver.id, 'orders.discount.apply') ||
-          approver.pin_hash !== preVerifiedItemDiscountPinHash
-        ) {
-          throw Object.assign(new Error('Invalid manager PIN'), { statusCode: 403 });
-        }
+      const authContext = {
+        userId: actorId,
+        sessionId,
+        operation: 'order.item.discount.apply',
+        orderId: String(req.params.id),
+      };
+      const ownerGrant = validateOwnerPinAuthorization(authorization, authContext);
+      if (!ownerGrant) {
+        throw Object.assign(new Error('Valid Owner authorization is required'), { statusCode: 403 });
+      }
+      approvedByUserId = ownerGrant.ownerId;
+      const owner = db
+        .prepare("SELECT id FROM users WHERE id = ? AND role = 'owner' AND is_active = 1")
+        .get(ownerGrant.ownerId);
+      if (!owner || !consumeOwnerPinAuthorization(authorization, authContext)) {
+        throw Object.assign(new Error('Valid Owner authorization is required'), { statusCode: 403 });
       }
 
       // Re-read current order and item under transaction lock to prevent financial state races
@@ -7169,8 +7028,6 @@ router.patch(
               product,
               {
                 variant_id: item.variant_id as string | null | undefined,
-                variant_selection: variantSelection,
-                modifier_selection: modifierSelection,
               },
               !!currentOrder.online_platform,
             );
@@ -7312,8 +7169,6 @@ router.patch(
               product,
               {
                 variant_id: requestedVariantId,
-                variant_selection: variantSelection,
-                modifier_selection: modifierSelection,
               },
               !!currentOrder.online_platform,
             );
@@ -7524,13 +7379,13 @@ router.patch(
               (oldItem as any).product_sku,
               -oldItem.unit_price,
               oldItem.quantity,
-              -oldItem.subtotal,
+              -Number(oldItem.subtotal || 0),
               -(oldItem.tax_amount || 0),
               invertTaxBreakdown(oldItem.tax_breakdown),
               invertTaxSnapshot(oldItem.tax_snapshot),
               oldItem.tax_type,
               -(oldItem.discount_amount || 0),
-              -oldItem.total,
+              -Number(oldItem.total || 0),
               (oldItem as any).variant_selection,
               (oldItem as any).modifier_selection,
               now(),
@@ -7852,7 +7707,7 @@ router.patch(
               approverId: owner.id,
               createdByUserId: actorId,
               clientIp: req.ip || '127.0.0.1',
-              checkPinRateLimit: () => undefined,
+              checkPinRateLimit: () => false,
               isPinRateLimited: () => false,
               clearPinRateLimit: () => undefined,
               idempotencyKey: `paid-edit-${createHash('sha256').update(idempotencyKey).digest('hex')}`,

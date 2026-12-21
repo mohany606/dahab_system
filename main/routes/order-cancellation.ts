@@ -1,4 +1,4 @@
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { Router, Request, Response } from 'express';
 import { getDatabase, now, recordOrderAudit, withTxn } from '../db';
 import { getCurrencyMinorUnitFactor } from '../countries';
@@ -6,11 +6,18 @@ import { cancelOrderItemAndRestoreStock, orderWriteRateLimit, type OrderItemRow 
 import { requirePermission } from '../services/authorization';
 import { createRefund, getRefundableBalance, getTenantCurrency } from '../services/refund';
 import {
-  consumeOwnerPinAuthorization,
+  finalizeOwnerPinAuthorization,
+  releaseOwnerPinAuthorization,
+  reserveOwnerPinAuthorization,
   validateOwnerPinAuthorization,
 } from '../services/owner-pin-authorization';
 import { releaseTableIfUnoccupied } from '../services/orders';
-import { getOpenSession } from '../services/shift-session-gate';
+import {
+  getOpenSession,
+  requireOpenSessionForCashTender,
+  NO_CASH_SESSION_ID,
+  isCashTender,
+} from '../services/shift-session-gate';
 import { isUnreleasedOrderRow } from '../services/scheduled-orders';
 import { notifyKdsUpdate } from '../services/kds';
 
@@ -45,6 +52,7 @@ interface CancellationSnapshot {
   items: OrderItemRow[];
   refundAmountMinor: number;
   currency: string;
+  reversals: Array<{ method: string; amountCents: number }>;
   cashSessionId: number | null;
   previewFingerprint: string;
 }
@@ -129,19 +137,33 @@ function cancellationReplay(
   }
 }
 
-function parseCashPaymentDetails(value: unknown): number | null {
-  if (typeof value !== 'string') return null;
-  let payments: unknown;
+function reversalLines(value: string | null, factor: number, paid: number) {
+  let lines: unknown;
   try {
-    payments = JSON.parse(value);
+    lines = JSON.parse(value ?? 'null');
   } catch {
-    return null;
+    lines = null;
   }
-  if (!Array.isArray(payments) || payments.length !== 1) return null;
-  const payment = payments[0] as { method?: unknown; amount?: unknown } | null;
-  if (!payment || payment.method !== 'cash') return null;
-  const amount = Number(payment.amount);
-  return Number.isFinite(amount) && amount > 0 ? amount : null;
+  const invalid = () => httpError('Invalid payment breakdown', 409, 'unsupported_paid_order');
+  if (!Array.isArray(lines) || !lines.length) throw invalid();
+  const totals = new Map<string, number>();
+  for (const line of lines) {
+    const method = line?.method;
+    const amount = Math.round(Number(line?.amount) * factor);
+    if (
+      typeof method !== 'string' ||
+      !method.trim() ||
+      method.length > 60 ||
+      !Number.isSafeInteger(amount) ||
+      amount <= 0 ||
+      (!['cash', 'card', 'wallet'].includes(method) &&
+        !Number.isSafeInteger(line.payment_method_id))
+    )
+      throw invalid();
+    totals.set(method, (totals.get(method) ?? 0) + amount);
+  }
+  if ([...totals.values()].reduce((a, b) => a + b, 0) !== paid) throw invalid();
+  return Array.from(totals, ([method, amountCents]) => ({ method, amountCents }));
 }
 
 function getCancellationSnapshot(
@@ -150,8 +172,9 @@ function getCancellationSnapshot(
   actorId: string,
 ): CancellationSnapshot {
   const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId) as
-    CancellationOrderRow | undefined;
-  if (!order) throw httpError('Order not found', 404);
+    | CancellationOrderRow
+    | undefined;
+  if (!order) throw httpError('Order not found', 404, 'invoice_not_found');
   if (order.status === 'cancelled' || order.status === 'voided') {
     throw httpError('Order has already been cancelled', 409, 'order_already_cancelled');
   }
@@ -180,16 +203,20 @@ function getCancellationSnapshot(
     `,
     )
     .get(bill.id) as { count: number; refunded: number };
-  const hasCorrection = db
+  const correction = db
     .prepare(
       `
-      SELECT 1 FROM order_audit_log
+      SELECT CASE WHEN json_valid(details_json) THEN json_extract(details_json, '$.bill_id') END AS billId,
+        CASE WHEN json_valid(details_json) THEN json_extract(details_json, '$.adjustment_type') END AS kind,
+        CASE WHEN json_valid(details_json) THEN json_extract(details_json, '$.amount_minor') END AS amount
+      FROM order_audit_log
       WHERE order_id = ? AND action = 'paid_order_edit_adjusted'
       LIMIT 1
     `,
     )
-    .get(orderId);
+    .get(orderId) as { billId: number; kind: string; amount: number } | undefined;
 
+  let reversals: CancellationSnapshot['reversals'] = [];
   let refundAmountMinor = 0;
   let cashSessionId: number | null = null;
   if (bill.payment_status === 'unpaid' && paidMinor === 0 && Number(refundSummary.count) === 0) {
@@ -198,40 +225,46 @@ function getCancellationSnapshot(
     }
   } else if (bill.payment_status === 'paid') {
     if (
-      Number(refundSummary.count) !== 0 ||
-      Number(refundSummary.refunded) !== 0 ||
-      hasCorrection ||
+      (correction &&
+        (Number(correction.billId) !== bill.id ||
+          !['collect', 'refund', 'none'].includes(correction.kind))) ||
+      (correction?.kind === 'refund'
+        ? refundSummary.count !== 1 ||
+          correction.amount !== refundSummary.refunded ||
+          correction.amount <= 0
+        : refundSummary.count !== 0) ||
       totalMinor <= 0 ||
-      paidMinor !== totalMinor ||
+      paidMinor - refundSummary.refunded !== totalMinor ||
       balanceMinor !== 0
     ) {
       throw httpError(
-        'Paid cancellation requires an uncorrected, fully paid invoice with no prior refunds',
+        'Paid cancellation requires a fully reconciled invoice',
         409,
         'unsupported_paid_order',
       );
     }
-    const paymentAmount = parseCashPaymentDetails(bill.payment_details);
-    if (paymentAmount === null || Math.round(paymentAmount * minorFactor) !== paidMinor) {
-      throw httpError(
-        'Paid cancellation supports one full cash payment only',
-        409,
-        'cash_refund_required',
-      );
+    reversals = reversalLines(bill.payment_details, minorFactor, paidMinor);
+    if (refundSummary.refunded) {
+      // Paid edits only return cash; reverse the remaining collection, not the original gross.
+      if (
+        reversals.length !== 1 ||
+        reversals[0].method !== 'cash' ||
+        !db
+          .prepare(
+            "SELECT 1 FROM refunds WHERE bill_id = ? AND method = 'cash' AND order_item_id IS NULL",
+          )
+          .get(bill.id)
+      ) {
+        throw httpError('Cannot reconcile prior return', 409, 'unsupported_paid_order');
+      }
+      reversals[0].amountCents = totalMinor;
     }
     const refundable = getRefundableBalance(db, bill.id, currency);
-    if (refundable.refundableCents !== paidMinor) {
+    if (refundable.refundableCents !== totalMinor) {
       throw httpError('Invoice refundable amount has changed', 409, 'unsupported_paid_order');
     }
-    const session = getOpenSession(db, actorId);
-    if (!session) {
-      throw httpError(
-        'An active cash session is required for a cash refund',
-        409,
-        'cash_session_required',
-      );
-    }
-    cashSessionId = session.id;
+    requireOpenSessionForCashTender(db, reversals, actorId);
+    cashSessionId = getOpenSession(db, actorId)?.id ?? NO_CASH_SESSION_ID;
     refundAmountMinor = refundable.refundableCents;
   } else {
     throw httpError(
@@ -263,8 +296,10 @@ function getCancellationSnapshot(
         bill,
         items,
         addonRows,
+        currency,
+        reversals,
         refundSummary,
-        hasCorrection: Boolean(hasCorrection),
+        correction,
         lastAuditId: Number(lastAudit.id),
         cashSessionId,
       }),
@@ -275,6 +310,7 @@ function getCancellationSnapshot(
     order,
     bill,
     items,
+    reversals,
     refundAmountMinor,
     currency,
     cashSessionId,
@@ -287,13 +323,13 @@ function authorizationContext(req: Request, actorId: string, orderId: string) {
   if (typeof sessionId !== 'string' || !sessionId) {
     throw httpError('Authentication session is required', 401);
   }
-  return { userId: actorId, sessionId, operation: 'order.cancel', orderId };
+  return { userId: actorId, sessionId, operation: 'order.cancel', orderId, tenant: getDatabase() };
 }
 
 router.post(
   '/:orderId/cancel/preview',
   orderWriteRateLimit,
-  requirePermission('orders.status.update'),
+  requirePermission('orders.cancel.owner-approved'),
   (req: Request, res: Response) => {
     try {
       const orderId = parseOrderId(req.params.orderId);
@@ -307,19 +343,30 @@ router.post(
 
       const db = getDatabase();
       const preview = withTxn(() => {
-        const state = getCancellationSnapshot(db, orderId, actorId);
         const context = authorizationContext(req, actorId, orderId);
         const grant = validateOwnerPinAuthorization(authorization, context);
-        if (!grant) throw httpError('Valid Owner authorization is required', 403);
+        if (!grant)
+          throw httpError(
+            'Valid Owner authorization is required',
+            403,
+            'owner_authorization_invalid',
+          );
         const owner = db
           .prepare("SELECT id FROM users WHERE id = ? AND role = 'owner' AND is_active = 1")
           .get(grant.ownerId);
-        if (!owner) throw httpError('The authorizing Owner is no longer active', 403);
+        if (!owner)
+          throw httpError(
+            'The authorizing Owner is no longer active',
+            403,
+            'owner_authorization_invalid',
+          );
+        const state = getCancellationSnapshot(db, orderId, actorId);
         const minorFactor = getCurrencyMinorUnitFactor(state.currency);
         return {
           orderId,
           invoiceNumber: state.bill.bill_number,
           paymentStatus: state.bill.payment_status,
+          reversals: state.reversals.map((line) => ({ ...line, cash: isCashTender(db, line) })),
           refundAmount: state.refundAmountMinor / minorFactor,
           refundAmountMinor: state.refundAmountMinor,
           currency: state.currency,
@@ -329,10 +376,20 @@ router.post(
       return res.json(preview);
     } catch (error: unknown) {
       const details = getRouteErrorDetails(error);
+      if (!details.statusCode || details.statusCode >= 500) {
+        console.error(
+          '[order.cancel]',
+          req.route.path,
+          details.code,
+          error instanceof Error ? error.stack?.split('\n').slice(1, 5) : [],
+        );
+      }
       res.locals.postHogError = error;
       return res.status(details.statusCode || 500).json({
         error: details.statusCode ? details.message : 'Unable to preview order cancellation',
-        ...(details.code ? { code: details.code } : {}),
+        code: details.code?.startsWith('SQLITE_')
+          ? 'transaction_failed'
+          : (details.code ?? details.diagnosticCode ?? 'server_error'),
       });
     }
   },
@@ -341,8 +398,13 @@ router.post(
 router.post(
   '/:orderId/cancel',
   orderWriteRateLimit,
-  requirePermission('orders.status.update'),
+  requirePermission('orders.cancel.owner-approved'),
   (req: Request, res: Response) => {
+    let cancellationApplied = false;
+    let reversing = false;
+    let reservationId: string | undefined;
+    let authorizationContextValue: ReturnType<typeof authorizationContext> | undefined;
+    let authorizationToken: string | undefined;
     try {
       const orderId = parseOrderId(req.params.orderId);
       if (!orderId) return res.status(400).json({ error: 'Invalid order ID' });
@@ -367,15 +429,30 @@ router.post(
       const replay = cancellationReplay(db, actorId, idempotencyKey, requestHash);
       if (replay) return res.json(replay);
 
-      let cancellationApplied = false;
+      authorizationToken = authorization;
+      const context = authorizationContext(req, actorId, orderId);
+      authorizationContextValue = context;
+      reservationId = randomUUID();
+      const reserved = reserveOwnerPinAuthorization(authorization, context, reservationId);
+      if (!reserved)
+        throw httpError(
+          'Valid Owner authorization is required',
+          403,
+          'owner_authorization_invalid',
+        );
+
       const result = withTxn(() => {
         const transactionReplay = cancellationReplay(db, actorId, idempotencyKey, requestHash);
         if (transactionReplay) return transactionReplay;
 
         const state = getCancellationSnapshot(db, orderId, actorId);
-        const context = authorizationContext(req, actorId, orderId);
         const grant = validateOwnerPinAuthorization(authorization, context);
-        if (!grant) throw httpError('Valid Owner authorization is required', 403);
+        if (!grant)
+          throw httpError(
+            'Valid Owner authorization is required',
+            403,
+            'owner_authorization_invalid',
+          );
         if (
           !confirmation ||
           confirmation.confirmed !== true ||
@@ -397,15 +474,16 @@ router.post(
           `,
           )
           .get(grant.ownerId) as { id: string; pin_hash: string } | undefined;
-        if (!owner) throw httpError('The authorizing Owner is no longer active', 403);
-
-        const consumed = consumeOwnerPinAuthorization(authorization, context);
-        if (!consumed || consumed.ownerId !== owner.id) {
-          throw httpError('Valid Owner authorization is required', 403);
-        }
+        if (!owner)
+          throw httpError(
+            'The authorizing Owner is no longer active',
+            403,
+            'owner_authorization_invalid',
+          );
 
         const timestamp = now();
-        const reasonText = typeof reason === 'string' && reason.trim() ? reason.trim() : null;
+        const reasonText =
+          typeof reason === 'string' && reason.trim() ? reason.trim() : 'Order cancelled';
         const unreleased = isUnreleasedOrderRow(state.order);
         for (const item of state.items) {
           if (item.status === 'pending') {
@@ -421,43 +499,47 @@ router.post(
         `,
         ).run(timestamp, orderId, ...ACTIVE_ITEM_STATUSES);
 
-        let refund: Record<string, unknown> | null = null;
+        const refunds: Record<string, unknown>[] = [];
         if (state.refundAmountMinor > 0) {
-          const refundIdempotencyKey = `order-cancel-${createHash('sha256')
-            .update(`${actorId}:${idempotencyKey}`)
-            .digest('hex')}`;
-          const refundRequestHash = createHash('sha256')
-            .update(
-              JSON.stringify({
-                operation: 'order.cancel',
-                orderId,
-                billId: state.bill.id,
-                refundAmountMinor: state.refundAmountMinor,
-                idempotencyKey,
-              }),
-            )
-            .digest('hex');
-          const refundResult = createRefund(db, {
-            billId: state.bill.id,
-            amountCents: state.refundAmountMinor,
-            method: 'cash',
-            reason: reasonText || 'Order cancelled',
-            shiftId: String(state.cashSessionId),
-            approverId: owner.id,
-            createdByUserId: actorId,
-            clientIp: req.ip || req.socket.remoteAddress || '127.0.0.1',
-            checkPinRateLimit: () => false,
-            isPinRateLimited: () => false,
-            clearPinRateLimit: () => undefined,
-            idempotencyKey: refundIdempotencyKey,
-            requestHash: refundRequestHash,
-            preVerifiedApprover: {
-              id: owner.id,
-              verifiedPinHash: owner.pin_hash,
-              lateRefund: true,
-            },
-          });
-          refund = refundResult.refund as Record<string, unknown>;
+          reversing = true;
+          for (const [index, line] of state.reversals.entries()) {
+            const refundIdempotencyKey = `order-cancel-${createHash('sha256')
+              .update(`${actorId}:${idempotencyKey}:${index}`)
+              .digest('hex')}`;
+            const refundRequestHash = createHash('sha256')
+              .update(
+                JSON.stringify({
+                  operation: 'order.cancel',
+                  orderId,
+                  billId: state.bill.id,
+                  refundAmountMinor: state.refundAmountMinor,
+                  idempotencyKey,
+                }),
+              )
+              .digest('hex');
+            const refundResult = createRefund(db, {
+              billId: state.bill.id,
+              amountCents: line.amountCents,
+              method: line.method,
+              reason: reasonText || 'Order cancelled',
+              shiftId: state.cashSessionId ? String(state.cashSessionId) : null,
+              approverId: owner.id,
+              createdByUserId: actorId,
+              clientIp: req.ip || req.socket.remoteAddress || '127.0.0.1',
+              checkPinRateLimit: () => false,
+              isPinRateLimited: () => false,
+              clearPinRateLimit: () => undefined,
+              idempotencyKey: refundIdempotencyKey,
+              requestHash: refundRequestHash,
+              preVerifiedApprover: {
+                id: owner.id,
+                verifiedPinHash: owner.pin_hash,
+                lateRefund: true,
+              },
+            });
+            refunds.push(refundResult.refund);
+          }
+          reversing = false;
         } else {
           const billUpdate = db.prepare(`
             UPDATE bills SET payment_status = 'cancelled', updated_at = ?
@@ -473,6 +555,7 @@ router.post(
           }
         }
 
+        const refund = refunds[0] ?? null;
         const orderUpdate = db.prepare(`
           UPDATE orders
           SET status = 'cancelled', cancelled_at = ?, cancellation_reason = ?, updated_at = ?
@@ -498,6 +581,7 @@ router.post(
             invoice_number: state.bill.bill_number,
             bill_id: state.bill.id,
             refund_amount_minor: state.refundAmountMinor,
+            refund_ids: refunds.map((row) => row.id),
             ...(refund?.id != null ? { refund_id: refund.id } : {}),
             ...(state.cashSessionId != null ? { cash_session_id: state.cashSessionId } : {}),
             ...(reasonText ? { reason: reasonText } : {}),
@@ -511,6 +595,7 @@ router.post(
           invoiceNumber: state.bill.bill_number,
           bill,
           refund,
+          refunds,
           refundAmountMinor: state.refundAmountMinor,
           currency: state.currency,
         };
@@ -525,14 +610,46 @@ router.post(
         return response;
       });
 
-      if (cancellationApplied) notifyKdsUpdate();
+      if (cancellationApplied) {
+        const finalized = finalizeOwnerPinAuthorization(authorization, context, reservationId);
+        if (!finalized || finalized.ownerId !== reserved.ownerId) {
+          throw new Error('Owner authorization finalization failed after cancellation commit');
+        }
+        notifyKdsUpdate();
+      } else {
+        releaseOwnerPinAuthorization(authorization, context, reservationId);
+      }
       return res.json(result);
     } catch (error: unknown) {
+      // A failed transaction must not strand a valid grant. It remains single-use
+      // because only a committed cancellation reaches finalization above.
+      if (
+        authorizationToken &&
+        authorizationContextValue &&
+        reservationId &&
+        !cancellationApplied
+      ) {
+        releaseOwnerPinAuthorization(authorizationToken, authorizationContextValue, reservationId);
+      }
       const details = getRouteErrorDetails(error);
+      if (!details.statusCode || details.statusCode >= 500) {
+        console.error(
+          '[order.cancel]',
+          req.route.path,
+          details.code,
+          error instanceof Error ? error.stack?.split('\n').slice(1, 5) : [],
+        );
+      }
       res.locals.postHogError = error;
       return res.status(details.statusCode || 500).json({
         error: details.statusCode ? details.message : 'Unable to cancel order',
-        ...(details.code ? { code: details.code } : {}),
+        code: cancellationApplied
+          ? 'outcome_unknown'
+          : reversing
+            ? 'reversal_failed'
+            : details.code?.startsWith('SQLITE_')
+              ? 'transaction_failed'
+              : (details.code ?? details.diagnosticCode ?? 'server_error'),
         ...(details.diagnosticCode ? { diagnosticCode: details.diagnosticCode } : {}),
       });
     }

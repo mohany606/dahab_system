@@ -3115,6 +3115,7 @@
       "dashboard": "Inhaber-Dashboard anzeigen",
       "ordersReadCreate": "Bestellungen anzeigen und erstellen",
       "ordersStatus": "Bestellstatus ändern",
+      "orderCancelOwnerApproved": "Bestellungen mit Zustimmung des Inhabers stornieren",
       "ordersCustomerDiscounts": "Bestellkunden und Rabatte verwalten",
       "orderItemCancel": "Ausstehende Bestellartikel stornieren",
       "orderItemVoid": "Laufende Bestellartikel stornieren (Manager-PIN kann erforderlich sein)",

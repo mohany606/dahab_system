@@ -86,6 +86,7 @@ An owner can flip any configurable cell for a role, or for one user, from the in
 | Reports      | View the owner dashboard                                   |   ✓   |    —    |    —    |   —    |  —   |
 | Orders       | View and create orders                                     |   ✓   |    ✓    |    ✓    |   ✓    |  —   |
 | Orders       | Update order status                                        |   ✓   |    ✓    |    ✓    |   ✓    |  ✓   |
+| Orders       | Cancel orders with Owner approval                          |   ✓   |    ✓    |    ✓    |   —    |  —   |
 | Orders       | Accept and reject online orders                            |   ✓   |    ✓    |    ✓    |   —    |  —   |
 | Orders       | Change order customers and discounts                       |   ✓   |    ✓    |    —    |   —    |  —   |
 | Orders       | Cancel pending order items                                 |   ✓   |    ✓    |    —    |   —    |  —   |
@@ -221,6 +222,11 @@ actor are read together. This is a context policy, not a permission - see
 [business time](../architecture/business-time.md#cash-closures), and per-route error codes in
 [Cash sessions](api.md#cash-sessions), [Cash closures](api.md#cash-closures), and
 [Reports](api.md#reports).
+
+**Owner-approved invoice cancellation.** `orders.cancel.owner-approved` controls the dedicated
+invoice cancellation preview and confirmation. It defaults to owner, manager, and cashier and
+requires an order-bound Owner PIN grant. It does not grant ordinary status changes or item
+cancellation; their existing permission overrides still apply.
 
 **Order cancellation and completion overrides.** Staff holding `orders.status.update` can cancel a
 whole order without a PIN only while the order and all of its items are `pending` and no bill holds

@@ -69,6 +69,7 @@ router.post(
 
     const clientIp = normalizeIpForPinRateLimit(req.ip || req.socket.remoteAddress || 'unknown');
     const rateLimitKey = `pin:${clientIp}:owner-authorization`;
+    const tenant = getDatabase();
     const result = await withPinVerificationLock(rateLimitKey, async () => {
       if (isPinRateLimited(rateLimitKey)) {
         return { status: 429, error: 'Too many PIN attempts. Try again later.' } as const;
@@ -76,7 +77,7 @@ router.post(
 
       let verifiedOwnerId: string | null = null;
       if (typeof pin === 'string' && PIN_PATTERN.test(pin)) {
-        const owners = getDatabase()
+        const owners = tenant
           .prepare(
             "SELECT id, pin_hash FROM users WHERE role = 'owner' AND is_active = 1 AND pin_hash IS NOT NULL",
           )
@@ -104,6 +105,7 @@ router.post(
           userId: authenticatedUserId,
           sessionId: authenticatedSessionId,
           operation,
+          ...(operation === 'order.cancel' ? { tenant } : {}),
           ...(orderId !== undefined ? { orderId: String(orderId) } : {}),
         },
         verifiedOwnerId,
@@ -153,7 +155,11 @@ router.post(
       return;
     }
     const parsedSequence = Number(rawSequence);
-    if (!Number.isSafeInteger(parsedSequence) || parsedSequence <= 0 || parsedSequence > 999999999) {
+    if (
+      !Number.isSafeInteger(parsedSequence) ||
+      parsedSequence <= 0 ||
+      parsedSequence > 999999999
+    ) {
       res.status(400).json({ error: 'Enter a positive numeric invoice sequence number' });
       return;
     }
@@ -166,9 +172,13 @@ router.post(
       userId: user.userId,
       sessionId: user.jti,
       operation,
+      ...(operation === 'order.cancel' ? { tenant: getDatabase() } : {}),
     };
     if (!validateOwnerPinAuthorization(authorization, authContext)) {
-      res.status(403).json({ error: 'Valid Owner authorization is required' });
+      res.status(403).json({
+        error: 'Valid Owner authorization is required',
+        code: 'owner_authorization_invalid',
+      });
       return;
     }
 
@@ -195,9 +205,7 @@ router.post(
     let bills: any[];
     try {
       bills = db
-        .prepare(
-          'SELECT * FROM bills WHERE bill_number = ? AND created_at >= ? AND created_at < ?',
-        )
+        .prepare('SELECT * FROM bills WHERE bill_number = ? AND created_at >= ? AND created_at < ?')
         .all(completeInvoiceNumber, startTimestamp, endTimestamp) as any[];
     } catch (error: unknown) {
       console.error('[Owner PIN] Invoice bill query failed', error);
@@ -224,6 +232,7 @@ router.post(
     if (bills.length === 0) {
       if (retired) {
         res.status(410).json({
+          code: 'order_already_cancelled',
           error: 'This invoice number belongs to a cancelled or voided invoice.',
         });
       } else {
@@ -240,13 +249,21 @@ router.post(
       res.status(404).json({ error: 'Order not found for this invoice' });
       return;
     }
-    if (order.status === 'cancelled') {
-      res.status(409).json({ error: 'This invoice belongs to a cancelled order.' });
+    if (order.status === 'cancelled' || order.status === 'voided') {
+      res
+        .status(409)
+        .json({
+          code: 'order_already_cancelled',
+          error: 'This invoice belongs to a cancelled order.',
+        });
       return;
     }
 
     if (!bindOwnerPinAuthorization(authorization, authContext, String(order.id))) {
-      res.status(403).json({ error: 'Valid Owner authorization is required' });
+      res.status(403).json({
+        error: 'Valid Owner authorization is required',
+        code: 'owner_authorization_invalid',
+      });
       return;
     }
 

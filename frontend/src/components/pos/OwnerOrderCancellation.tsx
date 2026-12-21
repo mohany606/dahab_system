@@ -20,6 +20,7 @@ import {
   buildOrderCancellationCommitPayload,
   finishOrderCancellationRequest,
   isCancelledOrderStatus,
+  isMatchingOrderCancellationPreview,
   isStaleOrderCancellationPreview,
   isUncertainOrderCancellationCommit,
   isUnsupportedOrderCancellation,
@@ -71,6 +72,8 @@ interface CancellationRequestError {
   };
 }
 
+type RenewalAction = 'lookup' | 'preview' | 'commit' | null;
+
 function requestError(error: unknown): CancellationRequestError['response'] {
   return (error as CancellationRequestError | null)?.response;
 }
@@ -85,7 +88,7 @@ function readPreview(value: unknown): SecureOrderCancellationPreview | null {
   if (!value || typeof value !== 'object') return null;
   const preview = value as Partial<SecureOrderCancellationPreview>;
   if (
-    typeof preview.orderId !== 'string' ||
+    (typeof preview.orderId !== 'string' && !Number.isSafeInteger(preview.orderId)) ||
     !preview.orderId ||
     !Number.isSafeInteger(preview.refundAmountMinor) ||
     Number(preview.refundAmountMinor) < 0 ||
@@ -113,6 +116,7 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
   const [lookupResult, setLookupResult] = useState<InvoiceLookupResult | null>(null);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [preview, setPreview] = useState<SecureOrderCancellationPreview | null>(null);
+  const [reason, setReason] = useState('');
   const [cashReturned, setCashReturned] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -123,6 +127,16 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
   const requestLock = useRef<OrderCancellationRequestLock>({ current: false });
   const idempotencyKey = useRef<string | null>(null);
   const acceptedPin = useRef(false);
+  const authorizationRef = useRef<string | null>(null);
+  const renewalAction = useRef<RenewalAction>(null);
+
+  const setActiveAuthorization = (grant: string | null) => {
+    authorizationRef.current = grant;
+    setAuthorization(grant);
+  };
+
+  const isAuthorizationFailure = (response: CancellationRequestError['response']) =>
+    response?.status === 403 && response.data?.code === 'owner_authorization_invalid';
 
   const clearPreview = () => {
     setPreview(null);
@@ -131,7 +145,9 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
   };
 
   const handleClose = () => {
-    setAuthorization(null);
+    setReason('');
+    setActiveAuthorization(null);
+    renewalAction.current = null;
     setTodayDate(null);
     setSequenceNumber('');
     setLookupResult(null);
@@ -145,6 +161,26 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
   };
 
   const showError = (errorCode: unknown, fallback?: unknown) => {
+    if (errorCode === 'permission_denied') {
+      setError(
+        isArabic
+          ? 'لا يملك حسابك صلاحية إلغاء الطلب بموافقة المالك.'
+          : 'Your account does not have permission to cancel orders with Owner approval.',
+      );
+      return;
+    }
+    if (errorCode === 'reversal_failed' || errorCode === 'transaction_failed') {
+      setError(
+        errorCode === 'reversal_failed'
+          ? isArabic
+            ? 'فشل تسجيل العكس المالي. لم يتم الإلغاء. لا تُعد المبلغ مرتين.'
+            : 'Reversal failed. Nothing was cancelled. Do not return cash twice.'
+          : isArabic
+            ? 'فشلت معاملة قاعدة البيانات. لم يتم الإلغاء.'
+            : 'Database transaction failed. Nothing was cancelled.',
+      );
+      return;
+    }
     if (isStaleOrderCancellationPreview(errorCode)) {
       setError(
         isArabic
@@ -153,19 +189,15 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
       );
       return;
     }
+    if (errorCode === 'invoice_not_found') {
+      setError(isArabic ? 'لم يتم العثور على الفاتورة.' : 'Invoice not found.');
+      return;
+    }
     if (errorCode === 'cash_session_required') {
       setError(
         isArabic
           ? 'يلزم فتح جلسة نقدية قبل رد المبلغ.'
           : 'An active cash session is required before issuing the refund.',
-      );
-      return;
-    }
-    if (errorCode === 'cash_refund_required') {
-      setError(
-        isArabic
-          ? 'يدعم إلغاء الطلبات المدفوعة الدفع النقدي الكامل فقط.'
-          : 'Paid-order cancellation supports a single full cash payment only.',
       );
       return;
     }
@@ -197,20 +229,26 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
       );
       return;
     }
+    if (process.env.NODE_ENV === 'development')
+      console.warn(
+        '[order.cancel] Unexpected response',
+        typeof errorCode === 'string' ? errorCode : 'invalid_response',
+      );
     setError(
       !isArabic && typeof fallback === 'string'
         ? fallback
         : isArabic
-          ? 'تعذر إلغاء الطلب. حاول مرة أخرى.'
+          ? 'حدث خطأ غير متوقع أثناء مراجعة الإلغاء. تحقق من اتصال الخادم.'
           : 'The order could not be cancelled. Try again.',
     );
   };
 
-  const lookupInvoice = async () => {
+  const lookupInvoice = async (authorizationOverride?: string) => {
+    const activeAuthorization = authorizationOverride ?? authorizationRef.current ?? authorization;
     if (
       lookupLoading ||
       uncertainRequest ||
-      !authorization ||
+      !activeAuthorization ||
       !tryBeginOrderCancellationRequest(requestLock.current)
     ) {
       return;
@@ -234,29 +272,34 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
     setSaved(false);
     try {
       const response = await api.post('/owner-pin/lookup-invoice', {
-        authorization,
+        authorization: activeAuthorization,
         sequenceNumber: sequence,
         operation: 'order.cancel',
       });
       setLookupResult(response.data as InvoiceLookupResult);
     } catch (requestFailure: unknown) {
       const response = requestError(requestFailure);
-      if (response?.status === 403) {
+      if (!authorizationOverride && isAuthorizationFailure(response)) {
+        renewalAction.current = 'lookup';
         setRenewPinOpen(true);
         setLookupError(
           isArabic
-            ? 'انتهت صلاحية التفويض. أدخل PIN المالك ثم أعد البحث.'
-            : 'Owner authorization expired. Enter the Owner PIN, then look up the invoice again.',
+            ? 'انتهت صلاحية التفويض. أدخل رمز المالك لاستئناف البحث.'
+            : 'Owner authorization expired. Enter the Owner PIN, to resume lookup.',
         );
       } else {
         setLookupError(
-          isArabic
-            ? response?.status === 404
-              ? 'لم يتم العثور على الفاتورة. تحقق من رقم التسلسل.'
-              : 'فشل البحث عن الفاتورة. حاول مرة أخرى.'
-            : typeof response?.data?.error === 'string'
-              ? response.data.error
-              : 'Invoice lookup failed. Try again.',
+          response?.data?.code === 'order_already_cancelled'
+            ? isArabic
+              ? 'تم إلغاء هذه الفاتورة بالفعل.'
+              : 'Invoice already cancelled.'
+            : isArabic
+              ? response?.status === 404
+                ? 'لم يتم العثور على الفاتورة. تحقق من رقم التسلسل.'
+                : 'فشل البحث عن الفاتورة. حاول مرة أخرى.'
+              : typeof response?.data?.error === 'string'
+                ? response.data.error
+                : 'Invoice lookup failed. Try again.',
         );
       }
     } finally {
@@ -265,10 +308,11 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
     }
   };
 
-  const requestPreview = async () => {
+  const requestPreview = async (authorizationOverride?: string) => {
+    const activeAuthorization = authorizationOverride ?? authorizationRef.current ?? authorization;
     if (
       !lookupResult ||
-      !authorization ||
+      !activeAuthorization ||
       saving ||
       !tryBeginOrderCancellationRequest(requestLock.current)
     ) {
@@ -280,26 +324,29 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
     try {
       const response = await api.post(
         `/orders/${encodeURIComponent(lookupResult.order.id)}/cancel/preview`,
-        { authorization },
+        { authorization: activeAuthorization },
       );
       const result = readPreview(response.data);
-      const invoice = result?.invoiceNumber ?? result?.invoice;
       if (
         !result ||
-        result.orderId !== lookupResult.order.id ||
-        (typeof invoice === 'string' && invoice !== lookupResult.invoiceNumber)
+        !isMatchingOrderCancellationPreview(
+          result,
+          lookupResult.order.id,
+          lookupResult.invoiceNumber,
+        )
       ) {
         throw new Error('The server returned an invalid cancellation preview.');
       }
       setPreview(result);
     } catch (requestFailure: unknown) {
       const response = requestError(requestFailure);
-      if (response?.status === 403) {
+      if (!authorizationOverride && isAuthorizationFailure(response)) {
+        renewalAction.current = 'preview';
         setRenewPinOpen(true);
         setError(
           isArabic
-            ? 'انتهت صلاحية تفويض المالك. أدخل PIN المالك واطلب المعاينة مرة أخرى.'
-            : 'Owner authorization expired. Enter the Owner PIN and request the preview again.',
+            ? 'انتهت صلاحية تفويض المالك. أدخل رمز المالك لاستئناف المعاينة.'
+            : 'Owner authorization expired. Enter the Owner PIN to resume preview.',
         );
       } else {
         showError(response?.data?.code, response?.data?.error);
@@ -336,7 +383,7 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
       }
       if (typeof status === 'string' && status) {
         setUncertainRequest(null);
-        setAuthorization(null);
+        setActiveAuthorization(null);
         setLookupResult(null);
         clearPreview();
         setCashReturned(false);
@@ -370,29 +417,34 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
     applyCancellation();
   };
 
-  const confirmCancellation = async () => {
+  const confirmCancellation = async (renewed?: string) => {
     if (
       !lookupResult ||
       !preview ||
-      !authorization ||
+      !(authorizationRef.current ?? authorization) ||
       saving ||
       uncertainRequest ||
       !tryBeginOrderCancellationRequest(requestLock.current)
     ) {
       return;
     }
-    const requiresCash = requiresCashReturnConfirmation(
-      lookupResult.bill.paymentStatus,
-      preview.refundAmountMinor,
-    );
-    if (requiresCash && !cashReturned) return;
+    if (cashRefundRequired && !cashReturned) {
+      finishOrderCancellationRequest(requestLock.current);
+      return;
+    }
 
     const key = idempotencyKey.current ?? createIdempotencyKey();
     idempotencyKey.current = key;
     const pending: PendingOrderCancellation = {
       orderId: lookupResult.order.id,
       sequenceNumber,
-      payload: buildOrderCancellationCommitPayload(authorization, preview),
+      payload: {
+        ...buildOrderCancellationCommitPayload(
+          renewed ?? authorizationRef.current ?? authorization!,
+          preview,
+        ),
+        ...(reason.trim() ? { reason: reason.trim() } : {}),
+      },
       idempotencyKey: key,
     };
     setSaving(true);
@@ -408,13 +460,13 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
             ? 'تعذر تأكيد نتيجة الإلغاء. أعد التحقق باستخدام الطلب الأصلي؛ لا ترد المبلغ مرة أخرى.'
             : 'The cancellation outcome is uncertain. Verify by retrying the original request; do not refund the cash again.',
         );
-      } else if (response?.status === 403) {
-        clearPreview();
+      } else if (!renewed && isAuthorizationFailure(response)) {
+        renewalAction.current = 'commit';
         setRenewPinOpen(true);
         setError(
           isArabic
-            ? 'انتهت صلاحية تفويض المالك. أدخل PIN المالك واطلب معاينة جديدة.'
-            : 'Owner authorization expired. Enter the Owner PIN and request a new preview.',
+            ? 'انتهت صلاحية تفويض المالك. أدخل رمز المالك لاستئناف الإلغاء.'
+            : 'Owner authorization expired. Enter the Owner PIN to resume cancellation.',
         );
       } else {
         clearPreview();
@@ -454,7 +506,8 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
   const cashRefundRequired = Boolean(
     preview &&
     lookupResult &&
-    requiresCashReturnConfirmation(lookupResult.bill.paymentStatus, preview.refundAmountMinor),
+    (preview.reversals?.some((line) => line.cash) ??
+      requiresCashReturnConfirmation(lookupResult.bill.paymentStatus, preview.refundAmountMinor)),
   );
   const pinDialogOpen = open && !authorization && !uncertainRequest && !renewPinOpen;
   const cancellationDialogOpen = open && (Boolean(authorization) || Boolean(uncertainRequest));
@@ -472,7 +525,7 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
         }
         onAuthorized={(grant, context) => {
           acceptedPin.current = true;
-          setAuthorization(grant);
+          setActiveAuthorization(grant);
           setTodayDate(context?.todayDate ?? null);
         }}
         onClose={() => {
@@ -494,9 +547,13 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
             : 'Enter the Owner PIN to renew authorization for this order cancellation.'
         }
         onAuthorized={(grant) => {
-          setAuthorization(grant);
+          const action = renewalAction.current;
+          renewalAction.current = null;
+          setActiveAuthorization(grant);
           setRenewPinOpen(false);
-          clearPreview();
+          if (action === 'commit') void confirmCancellation(grant);
+          if (action === 'lookup') void lookupInvoice(grant);
+          if (action === 'preview') void requestPreview(grant);
         }}
         onClose={() => setRenewPinOpen(false)}
       />
@@ -653,7 +710,7 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
                   <p className="text-sm">
                     {preview.refundAmountMinor > 0 ? (
                       <>
-                        {isArabic ? 'مبلغ الاسترداد الكامل:' : 'Full refund amount:'}{' '}
+                        {isArabic ? 'إجمالي العكس المالي:' : 'Total reversal:'}{' '}
                         <span dir="ltr" className="tabular-nums">
                           {fmt(
                             preview.refundAmountMinor /
@@ -668,6 +725,26 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
                       'No refund will be created for this unpaid order.'
                     )}
                   </p>
+                  {preview.reversals?.map((line) => (
+                    <p key={line.method}>
+                      {line.method}:{' '}
+                      {fmt(line.amountCents / getCurrencyMinorUnitFactor(preview.currency))}
+                    </p>
+                  ))}
+                  {preview.reversals?.some((line) => !line.cash && line.method !== 'wallet') && (
+                    <p>
+                      {isArabic
+                        ? 'يُسجّل العكس محاسبيًا فقط. يجب رد المدفوعات الخارجية عبر مزود الدفع.'
+                        : 'Accounting reversal only. Return external payments through the provider separately.'}
+                    </p>
+                  )}
+                  <Input
+                    aria-label={isArabic ? 'سبب الإلغاء' : 'Cancellation reason'}
+                    placeholder={isArabic ? 'سبب الإلغاء' : 'Cancellation reason'}
+                    maxLength={500}
+                    value={reason}
+                    onChange={(event) => setReason(event.target.value)}
+                  />
                   {cashRefundRequired ? (
                     <label className="flex items-start gap-2 text-sm">
                       <input
@@ -679,11 +756,11 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
                       />
                       <span>
                         {isArabic
-                          ? 'أؤكد أنني أعدت المبلغ النقدي الكامل إلى العميل.'
-                          : 'I confirm the full cash refund has been returned to the customer.'}
+                          ? 'أؤكد أنني أعدت الجزء النقدي إلى العميل.'
+                          : 'I confirm the cash portion has been returned to the customer.'}
                       </span>
                     </label>
-                  ) : (
+                  ) : preview.refundAmountMinor > 0 ? null : (
                     <p className="text-sm">
                       {isArabic
                         ? 'أؤكد إلغاء الطلب دون استرداد.'

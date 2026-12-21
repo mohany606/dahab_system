@@ -3115,6 +3115,7 @@
       "dashboard": "مالک کا ڈیش بورڈ دیکھیں",
       "ordersReadCreate": "آرڈرز دیکھیں اور بنائیں",
       "ordersStatus": "آرڈر کی حالت اپ ڈیٹ کریں",
+      "orderCancelOwnerApproved": "مالک کی منظوری سے آرڈر منسوخ کریں",
       "ordersCustomerDiscounts": "آرڈر کے گاہک اور رعایت بدلیں",
       "orderItemCancel": "زیر التوا آرڈر آئٹم منسوخ کریں",
       "orderItemVoid": "جاری آرڈر آئٹم منسوخ کریں (منیجر PIN درکار ہو سکتا ہے)",

@@ -34,6 +34,7 @@ import {
   type UncertainPaidOrderEdit,
 } from '@/lib/secure-order-edit';
 import { useAuthStore } from '@/store/auth';
+import { tenantCan } from '@/lib/permissions';
 import {
   initialOwnerOrderActionFlow,
   ownerOrderActionFlowReducer,
@@ -726,18 +727,20 @@ export default function OwnerOrderActions() {
         >
           {tOrders('editItemTitle', { name: tAudit('entity.order') })}
         </Button>
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          data-testid="owner-order-cancel-button"
-          onClick={() => {
-            if (flow.step !== 'closed') closeAll();
-            setCancellationOpen(true);
-          }}
-        >
-          {tOrders('cancel')}
-        </Button>
+        {tenantCan(currentTenant, 'orders.cancel.owner-approved') && (
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            data-testid="owner-order-cancel-button"
+            onClick={() => {
+              if (flow.step !== 'closed') closeAll();
+              setCancellationOpen(true);
+            }}
+          >
+            {tOrders('cancel')}
+          </Button>
+        )}
       </div>
 
       <OwnerPinAuthorizationModal

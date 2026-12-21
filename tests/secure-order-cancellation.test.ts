@@ -22,11 +22,13 @@ Module._load = function (request: string, parent: unknown, isMain: boolean) {
 };
 
 process.env.JWT_SECRET = 'test-secret-secure-order-cancellation';
+process.env.FLO_AUTH_RATE_LIMIT_MAX = '100';
 
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const {
   initTestDb,
+  seedCustomer,
   createApp,
   startServer,
   api,
@@ -37,7 +39,11 @@ const {
   now,
 } = require('./helpers/test-setup');
 const { getJWTSecret } = require('../main/routes/auth');
-const { getCurrentInvoiceSequenceContext, recordOrderAudit } = require('../main/db');
+const {
+  constructInvoiceNumber,
+  getCurrentInvoiceSequenceContext,
+  recordOrderAudit,
+} = require('../main/db');
 const { ownerPinRoutes } = require('../main/routes/owner-pin');
 const { orderCancellationRoutes } = require('../main/routes/order-cancellation');
 const { reportRoutes } = require('../main/routes/reports');
@@ -193,6 +199,10 @@ async function main() {
     )
     .run(CASHIER_ID, now());
   const cashSessionId = Number(sessionResult.lastInsertRowid);
+  db.prepare(
+    `INSERT INTO role_permission_overrides (role, permission_id, effect, updated_by)
+     VALUES ('cashier', 'orders.status.update', 'deny', ?)`,
+  ).run(OWNER_ID);
   const unpaid = seedOrder(db, 'UNPAID');
   const paid = seedOrder(db, 'PAID', {
     paid: true,
@@ -214,20 +224,20 @@ async function main() {
   const cashier = authHeader(CASHIER_ID, 'cashier', CASHIER_SESSION);
   const owner = authHeader(OWNER_ID, 'owner', 'owner-report-session');
 
-  const authorize = async (orderId: number) => {
+  const authorize = async (orderId?: number) => {
     const response = await api(baseUrl, '/api/owner-pin/authorize', {
       method: 'POST',
       headers: cashier,
       body: {
         pin: '1234',
         operation: 'order.cancel',
-        orderId: String(orderId),
+        ...(orderId !== undefined ? { orderId: String(orderId) } : {}),
       },
     });
     assertEqualOrThrow(
       response.status,
       200,
-      `Owner PIN authorizes cancellation of order ${orderId}`,
+      `Owner PIN authorizes cancellation${orderId === undefined ? '' : ` of order ${orderId}`}`,
     );
     return response.data.authorization as string;
   };
@@ -236,6 +246,12 @@ async function main() {
       method: 'POST',
       headers,
       body: { authorization },
+    });
+  const lookupInvoice = (authorization: string, sequenceNumber: string) =>
+    api(baseUrl, '/api/owner-pin/lookup-invoice', {
+      method: 'POST',
+      headers: cashier,
+      body: { authorization, sequenceNumber, operation: 'order.cancel' },
     });
   const cancel = (
     orderId: number,
@@ -287,6 +303,27 @@ async function main() {
       0,
       'unpaid order preview has no refund',
     );
+    db.prepare(
+      `INSERT INTO role_permission_overrides (role, permission_id, effect, updated_by)
+       VALUES ('cashier', 'orders.cancel.owner-approved', 'deny', ?)`,
+    ).run(OWNER_ID);
+    const deniedPreview = await preview(unpaid.orderId, unpaidAuthorization);
+    assertEqualOrThrow(deniedPreview.status, 403, 'explicit denial blocks approved preview');
+    assertEqualOrThrow(
+      deniedPreview.data.code,
+      'permission_denied',
+      'permission denial is not PIN expiry',
+    );
+    const deniedCommit = await cancel(
+      unpaid.orderId,
+      unpaidAuthorization,
+      unpaidPreview.data,
+      'denied',
+    );
+    assertEqualOrThrow(deniedCommit.status, 403, 'permission revoked after preview blocks commit');
+    db.prepare(
+      "DELETE FROM role_permission_overrides WHERE role = 'cashier' AND permission_id = 'orders.cancel.owner-approved'",
+    ).run();
     const unpaidCancel = await cancel(
       unpaid.orderId,
       unpaidAuthorization,
@@ -351,8 +388,8 @@ async function main() {
     );
     assertEqualOrThrow(
       duplicate.status,
-      409,
-      'new cancellation request rejects an already-cancelled order',
+      403,
+      'a consumed grant cannot authorize a second cancellation request',
     );
     assertEqualOrThrow(
       Number(
@@ -592,6 +629,7 @@ async function main() {
       'cancel-rollback',
     );
     assertEqualOrThrow(rollback.status, 500, 'database failure aborts cancellation');
+    assertEqualOrThrow(rollback.data.code, 'transaction_failed', 'transaction failure identified');
     assertEqualOrThrow(
       Number(
         (
@@ -627,10 +665,84 @@ async function main() {
     );
     db.exec('DROP TRIGGER reject_cancel_order_update');
 
+    const rollbackRetry = await cancel(
+      rollbackPaid.orderId,
+      rollbackAuthorization,
+      rollbackPreview.data,
+      'cancel-rollback-retry',
+    );
+    assertEqualOrThrow(
+      rollbackRetry.status,
+      200,
+      'a rolled-back cancellation retains the grant for one successful retry',
+    );
+    const rollbackSecondUse = await cancel(
+      rollbackPaid.orderId,
+      rollbackAuthorization,
+      rollbackPreview.data,
+      'cancel-rollback-second-use',
+    );
+    assertEqualOrThrow(
+      rollbackSecondUse.status,
+      403,
+      'a successfully committed cancellation consumes the grant',
+    );
+
+    const flowPaid = seedOrder(db, 'FLOW-LOOKUP', { paid: true });
+    db.prepare("UPDATE orders SET status = 'completed' WHERE id = ?").run(flowPaid.orderId);
+    db.prepare("UPDATE order_items SET status = 'completed' WHERE order_id = ?").run(
+      flowPaid.orderId,
+    );
+    const flowInvoice = constructInvoiceNumber(99, db).completeInvoiceNumber;
+    db.prepare('UPDATE bills SET bill_number = ? WHERE id = ?').run(flowInvoice, flowPaid.billId);
+    const flowAuthorization = await authorize();
+    const flowLookup = await lookupInvoice(flowAuthorization, '99');
+    assertEqualOrThrow(
+      flowLookup.status,
+      200,
+      'end-to-end flow retrieves the invoice after PIN entry',
+    );
+    assertEqualOrThrow(
+      String(flowLookup.data.order.id),
+      String(flowPaid.orderId),
+      'invoice lookup binds the grant to the selected order',
+    );
+    const flowPreview = await preview(flowPaid.orderId, flowAuthorization);
+    assertEqualOrThrow(flowPreview.status, 200, 'the same grant can request cancellation preview');
+
+    const realDateNow = Date.now;
+    Date.now = () => realDateNow() + 10 * 60 * 1000;
+    const expiredFlowPreview = await preview(flowPaid.orderId, flowAuthorization);
+    Date.now = realDateNow;
+    assertEqualOrThrow(expiredFlowPreview.status, 403, 'expired preview authorization is rejected');
+    assertEqualOrThrow(
+      expiredFlowPreview.data.code,
+      'owner_authorization_invalid',
+      'expired preview returns an authorization-specific error',
+    );
+
+    const renewedFlowAuthorization = await authorize(flowPaid.orderId);
+    const renewedFlowPreview = await preview(flowPaid.orderId, renewedFlowAuthorization);
+    assertEqualOrThrow(renewedFlowPreview.status, 200, 'renewed authorization resumes preview');
+    const flowCancel = await cancel(
+      flowPaid.orderId,
+      renewedFlowAuthorization,
+      renewedFlowPreview.data,
+      'cancel-flow-lookup-preview-confirm',
+    );
+    assertEqualOrThrow(
+      flowCancel.status,
+      200,
+      'end-to-end lookup, preview, confirmation, cancellation succeeds',
+    );
+
     db.prepare("UPDATE cash_sessions SET status = 'closed', closed_at = ? WHERE id = ?").run(
       now(),
       cashSessionId,
     );
+    db.prepare(
+      "INSERT OR REPLACE INTO settings(key,value) VALUES('require_open_shift','true')",
+    ).run();
     const closedSessionAuthorization = await authorize(closedShiftPaid.orderId);
     const closedSessionPreview = await preview(closedShiftPaid.orderId, closedSessionAuthorization);
     assertEqualOrThrow(
@@ -643,6 +755,154 @@ async function main() {
       'closed cash shift returns the active-session requirement code',
     );
 
+    db.prepare("UPDATE settings SET value='false' WHERE key='require_open_shift'").run();
+    const invalidPin = await api(baseUrl, '/api/owner-pin/authorize', {
+      method: 'POST',
+      headers: cashier,
+      body: { pin: '9841', operation: 'order.cancel' },
+    });
+    assertEqualOrThrow(invalidPin.status, 403, 'wrong PIN denied');
+    const { validateOwnerPinAuthorization } = require('../main/services/owner-pin-authorization');
+    const context = {
+      userId: CASHIER_ID,
+      sessionId: CASHIER_SESSION,
+      operation: 'order.cancel',
+      orderId: String(closedShiftPaid.orderId),
+    };
+    assertOrThrow(
+      validateOwnerPinAuthorization(closedSessionAuthorization, { ...context, tenant: db }),
+      'current tenant accepted',
+    );
+    assertEqualOrThrow(
+      validateOwnerPinAuthorization(closedSessionAuthorization, { ...context, tenant: {} }),
+      null,
+      'other tenant rejected',
+    );
+    seedCustomer(db, 'buyer', 'Wallet Buyer', '+10000000099');
+    db.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES('loyalty_enabled','true')").run();
+    const { paymentMethodBreakdown } = require('../main/services/payment-method-breakdown');
+    const methodNet = (method: string) =>
+      paymentMethodBreakdown(db, {
+        startDate: getCurrentInvoiceSequenceContext(db).todayDate,
+      }).find((entry: { method: string }) => entry.method === method)?.total ?? 0;
+    for (const [name, lines] of Object.entries({
+      cash: [{ method: 'cash', amount: 100 }],
+      wallet: [{ method: 'wallet', amount: 100 }],
+      card: [{ method: 'card', amount: 100 }],
+      custom: [{ method: 'InstaPay', payment_method_id: 5, amount: 100 }],
+      adjusted: [
+        { method: 'cash', amount: 70 },
+        { method: 'cash', amount: 30, paid_order_adjustment: true },
+      ],
+      repeated: [
+        { method: 'cash', amount: 20 },
+        { method: 'cash', amount: 80 },
+      ],
+      mixed: [
+        { method: 'cash', amount: 30 },
+        { method: 'card', amount: 70 },
+      ],
+    })) {
+      const before = new Map(lines.map((line) => [line.method, methodNet(line.method)]));
+      const sale = seedOrder(db, 'METHOD-' + name, { paid: true });
+      db.prepare('UPDATE bills SET payment_details=? WHERE id=?').run(
+        JSON.stringify(lines),
+        sale.billId,
+      );
+      if (name === 'adjusted')
+        recordOrderAudit(db, {
+          orderId: sale.orderId,
+          actorUserId: CASHIER_ID,
+          action: 'paid_order_edit_adjusted',
+          details: { bill_id: sale.billId, adjustment_type: 'collect', amount_minor: 3000 },
+        });
+      if (name === 'wallet')
+        db.prepare("UPDATE bills SET customer_id='buyer' WHERE id=?").run(sale.billId);
+      const grant = await authorize(sale.orderId);
+      const first = await preview(sale.orderId, grant);
+      const second = await preview(sale.orderId, grant);
+      assertEqualOrThrow(first.status, 200, name + ' preview');
+      assertEqualOrThrow(
+        first.data.previewFingerprint,
+        second.data.previewFingerprint,
+        name + ' repeat preview',
+      );
+      if (name === 'mixed') {
+        db.exec(
+          "CREATE TRIGGER fail_card_reversal BEFORE INSERT ON refunds WHEN NEW.method='card' BEGIN SELECT RAISE(ABORT,'forced reversal error'); END",
+        );
+        const failure = await cancel(sale.orderId, grant, first.data, 'fail-second-tender');
+        assertEqualOrThrow(failure.data.code, 'reversal_failed', 'specific reversal failure');
+        assertEqualOrThrow(
+          db.prepare('SELECT COUNT(*) n FROM refunds WHERE bill_id=?').get(sale.billId).n,
+          0,
+          'first tender rolled back',
+        );
+        assertEqualOrThrow(
+          db.prepare('SELECT payment_status FROM bills WHERE id=?').get(sale.billId).payment_status,
+          'paid',
+          'failed reversal retains paid state',
+        );
+        db.exec('DROP TRIGGER fail_card_reversal');
+      }
+      const results = await Promise.all(
+        [1, 2].map((i) => cancel(sale.orderId, grant, first.data, 'race-' + name + i)),
+      );
+      assertEqualOrThrow(
+        results.filter((r) => r.status === 200).length,
+        1,
+        name + ' one winner ' + results.map((r) => r.status + ':' + r.data.code),
+      );
+      if (name === 'wallet')
+        assertEqualOrThrow(
+          db
+            .prepare("SELECT COUNT(*) n FROM loyalty_ledger WHERE bill_id=? AND type='credit'")
+            .get(sale.billId).n,
+          1,
+          'one wallet credit',
+        );
+      for (const method of new Set(lines.map((l) => l.method))) {
+        assertEqualOrThrow(
+          methodNet(method),
+          before.get(method),
+          name + ' method total returns to baseline',
+        );
+        const amount = lines.filter((l) => l.method === method).reduce((a, l) => a + l.amount, 0);
+        assertEqualOrThrow(
+          db
+            .prepare(
+              'SELECT SUM(amount_cents) AS n FROM refunds WHERE bill_id=? AND method=? AND cash_session_id=0',
+            )
+            .get(sale.billId, method).n,
+          amount * 100,
+          name + ' reversal',
+        );
+      }
+    }
+    const reduced = seedOrder(db, 'reduced', { paid: true });
+    db.prepare('UPDATE bills SET total=70 WHERE id=?').run(reduced.billId);
+    db.prepare(
+      "INSERT INTO refunds(bill_id,amount_cents,method,reason,approved_by,created_by,created_at,cash_session_id) VALUES(?,3000,'cash','Paid edit',?,?,?,0)",
+    ).run(reduced.billId, OWNER_ID, CASHIER_ID, now());
+    recordOrderAudit(db, {
+      orderId: reduced.orderId,
+      actorUserId: CASHIER_ID,
+      action: 'paid_order_edit_adjusted',
+      details: { bill_id: reduced.billId, adjustment_type: 'refund', amount_minor: 3000 },
+    });
+    const approval = await authorize(reduced.orderId);
+    const remaining = await preview(reduced.orderId, approval);
+    assertEqualOrThrow(remaining.data.refundAmountMinor, 7000, 'only remaining amount after edit');
+    assertEqualOrThrow(
+      (await cancel(reduced.orderId, approval, remaining.data, 'reduced')).status,
+      200,
+      'reduced paid sale cancels',
+    );
+    assertEqualOrThrow(
+      db.prepare('SELECT SUM(amount_cents) n FROM refunds WHERE bill_id=?').get(reduced.billId).n,
+      10000,
+      'no double return after edit',
+    );
     console.log('Secure order cancellation tests passed');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));

@@ -13,7 +13,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import api from '@/lib/api';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 
 interface OwnerPinAuthorizationModalProps {
   open: boolean;
@@ -42,6 +42,7 @@ function OwnerPinAuthorizationDialog({
   onClose,
   onAuthorized,
 }: OwnerPinAuthorizationModalProps) {
+  const arabic = useLocale().startsWith('ar');
   const tCommon = useTranslations('common');
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -54,8 +55,9 @@ function OwnerPinAuthorizationDialog({
   };
 
   const handleSubmit = async () => {
+    if (submitting) return;
     if (!/^\d{4}$/.test(pin)) {
-      setError('Enter a 4-digit Owner PIN.');
+      setError(arabic ? 'أدخل رمز المالك المكون من أربعة أرقام.' : 'Enter a 4-digit Owner PIN.');
       return;
     }
 
@@ -73,7 +75,16 @@ function OwnerPinAuthorizationDialog({
       todayDate = response.data.todayDate;
     } catch (requestError) {
       setPin('');
-      setError(responseError(requestError) || 'Owner authorization failed. Try again.');
+      const status = (requestError as { response?: { status?: number } })?.response?.status;
+      setError(
+        arabic
+          ? status === 403
+            ? 'رمز المالك غير صحيح.'
+            : status === 429
+              ? 'محاولات كثيرة. انتظر قبل المحاولة مجددًا.'
+              : 'تعذر التحقق من رمز المالك.'
+          : responseError(requestError) || 'Owner authorization failed. Try again.',
+      );
       return;
     } finally {
       setSubmitting(false);
@@ -84,10 +95,7 @@ function OwnerPinAuthorizationDialog({
       return;
     }
     setPin('');
-    onAuthorized(
-      authorization,
-      typeof todayDate === 'string' ? { todayDate } : undefined,
-    );
+    onAuthorized(authorization, typeof todayDate === 'string' ? { todayDate } : undefined);
     onClose();
   };
 
