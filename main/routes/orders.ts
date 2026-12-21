@@ -152,6 +152,12 @@ import {
 } from '../lib/operation-failure';
 import { recordAudit } from '../services/audit-log';
 import { emitDomainEvent } from '../services/domain-events';
+import {
+  consumeOwnerPinAuthorization,
+  validateOwnerPinAuthorization,
+} from '../services/owner-pin-authorization';
+import { createRefund } from '../services/refund';
+import { getOpenSession } from '../services/shift-session-gate';
 
 type PinApproverCandidate = { id: string; role: string; pin_hash: string };
 
@@ -212,7 +218,7 @@ const scheduledOrderReadRateLimit = expressRateLimit({
   legacyHeaders: false,
   message: ORDER_WRITE_RATE_LIMIT_ERROR,
 });
-const orderWriteRateLimit = expressRateLimit({
+export const orderWriteRateLimit = expressRateLimit({
   windowMs: 60 * 1000,
   limit: () => resolveOrderWriteRateLimitMax(),
   standardHeaders: true,
@@ -1358,6 +1364,7 @@ interface EditableOrderRow extends EngineChargeOrderRow {
   release_status?: string | null;
   released_at?: string | null;
   release_blocked_reason?: string | null;
+  updated_at: string;
 }
 
 function resolveOrderLevelDiscountAmount(
@@ -1394,7 +1401,7 @@ function resolveOrderLevelDiscountAmount(
   return Math.min(subtotal, Number(flatDiscount.toFixed(decimals)));
 }
 
-interface OrderItemRow {
+export interface OrderItemRow {
   id: number;
   status: string;
   product_id: string;
@@ -1408,9 +1415,19 @@ interface OrderItemRow {
   inventory_variant_id: string | null;
   recipe_snapshot: string | null;
   updated_at: string;
+  product_name?: string | null;
+  product_sku?: string | null;
+  subtotal?: number | null;
+  tax_amount?: number | null;
+  tax_breakdown?: string | null;
+  tax_snapshot?: string | null;
+  tax_type?: string | null;
+  total?: number | null;
+  variant_selection?: unknown;
+  modifier_selection?: unknown;
 }
 
-function cancelOrderItemAndRestoreStock(
+export function cancelOrderItemAndRestoreStock(
   db: ReturnType<typeof getDatabase>,
   currentItem: OrderItemRow,
   actorId: string,
@@ -4859,6 +4876,7 @@ const handleOrderDiscount = asyncHandler(async (req: Request, res: Response) => 
       discount_type,
       discount_value,
       discount_reason,
+      authorization,
       override_pin,
       approver_id,
       user_id,
@@ -4905,7 +4923,8 @@ const handleOrderDiscount = asyncHandler(async (req: Request, res: Response) => 
         );
     }
 
-    // Check if approval is required
+    // Every manual order discount (including removal) requires a single-use
+    // Owner grant. Legacy inline manager PIN fields are not authorization.
     const suppliedApproverIds = [approver_id, manager_id, user_id]
       .filter((val) => val !== undefined && val !== null && String(val).trim() !== '')
       .map((val) => String(val).trim());
@@ -4914,119 +4933,23 @@ const handleOrderDiscount = asyncHandler(async (req: Request, res: Response) => 
     }
     const explicitApproverId = suppliedApproverIds[0];
     let approvedByUserId: string | undefined;
-    let preVerifiedOrderDiscountPinHash: string | undefined;
-    if (discount_value > 0) {
-      const requiresApproval = getSettingValue('discount_requires_approval') === 'true';
-      if (requiresApproval) {
-        if (!override_pin) {
-          return res.status(403).json({
-            ...structuredOperationFailure(
-              req,
-              'fc.backend.order.discount.validation',
-              'not_applied',
-              'Manager PIN required for discounts',
-            ),
-            requiresApproval: true,
-          });
-        }
-        const canonicalIp = normalizeIpForPinRateLimit(clientIp);
-        const rateLimitKey = `pin:${canonicalIp}:discount`;
-        if (isPinRateLimited(rateLimitKey)) {
-          return res
-            .status(429)
-            .json(
-              structuredOperationFailure(
-                req,
-                'fc.backend.order.discount.validation',
-                'not_applied',
-                'Too many PIN attempts. Try again in 15 minutes.',
-              ),
-            );
-        }
-        if (typeof override_pin !== 'string' || !/^\d{4,6}$/.test(override_pin)) {
-          checkPinRateLimit(rateLimitKey);
-          return res
-            .status(403)
-            .json(
-              structuredOperationFailure(
-                req,
-                'fc.backend.order.discount.validation',
-                'not_applied',
-                'Invalid manager PIN',
-              ),
-            );
-        }
-        const candidateUsers = explicitApproverId
-          ? (db
-              .prepare(
-                "SELECT id, role, pin_hash FROM users WHERE id = ? AND is_active = 1 AND role IN ('owner', 'manager') AND pin_hash IS NOT NULL",
-              )
-              .all(explicitApproverId) as PinApproverCandidate[])
-          : (db
-              .prepare(
-                "SELECT id, role, pin_hash FROM users WHERE is_active = 1 AND role IN ('owner', 'manager') AND pin_hash IS NOT NULL",
-              )
-              .all() as PinApproverCandidate[]);
-
-        const verifiedResult = await withPinVerificationLock(rateLimitKey, async () => {
-          if (isPinRateLimited(rateLimitKey)) {
-            return { rateLimited: true };
-          }
-          let user: PinApproverCandidate | undefined;
-          for (const candidate of candidateUsers) {
-            if (
-              hasRole(candidate.role, ROLE_ACCESS.ownerManager) &&
-              hasPermission(candidate.id, 'orders.discount.apply') &&
-              (await verifyPinAsync(candidate.pin_hash, override_pin))
-            ) {
-              user = candidate;
-              break;
-            }
-          }
-          if (!user) {
-            checkPinRateLimit(rateLimitKey);
-            return { user: null };
-          }
-          clearPinRateLimit(rateLimitKey);
-          return { user };
-        });
-
-        if (verifiedResult.rateLimited) {
-          return res
-            .status(429)
-            .json(
-              structuredOperationFailure(
-                req,
-                'fc.backend.order.discount.validation',
-                'not_applied',
-                'Too many PIN attempts. Try again in 15 minutes.',
-              ),
-            );
-        }
-        if (!verifiedResult.user) {
-          return res
-            .status(403)
-            .json(
-              structuredOperationFailure(
-                req,
-                'fc.backend.order.discount.validation',
-                'not_applied',
-                'Invalid manager PIN',
-              ),
-            );
-        }
-        approvedByUserId = verifiedResult.user.id;
-        preVerifiedOrderDiscountPinHash = verifiedResult.user.pin_hash;
-      }
+    const actorId = String((req as Request & { user?: { userId?: string } }).user?.userId || '');
+    const sessionId = String((req as Request & { user?: { jti?: string } }).user?.jti || '');
+    if (!actorId || !sessionId || typeof authorization !== 'string' || !authorization) {
+      return res
+        .status(403)
+        .json(
+          structuredOperationFailure(
+            req,
+            'fc.backend.order.discount.validation',
+            'not_applied',
+            'Valid Owner authorization is required',
+          ),
+        );
     }
 
     let preVerifiedKitchenManager: { id: string; verifiedPinHash: string } | null = null;
-    if (approvedByUserId && preVerifiedOrderDiscountPinHash) {
-      preVerifiedKitchenManager = {
-        id: approvedByUserId,
-        verifiedPinHash: preVerifiedOrderDiscountPinHash,
-      };
-    } else if (override_pin) {
+    if (override_pin) {
       const existingBill = db
         .prepare('SELECT id FROM bills WHERE order_id = ? AND payment_status != ?')
         .get(req.params.id, 'paid') as { id: string | number } | undefined;
@@ -5134,23 +5057,26 @@ const handleOrderDiscount = asyncHandler(async (req: Request, res: Response) => 
     };
     // Wrap discount, tax recalculation, and bill sync in transaction.
     const result = withTxn(() => {
-      if (approvedByUserId && preVerifiedOrderDiscountPinHash) {
-        const approver = db
-          .prepare(
-            "SELECT id, role, pin_hash, is_active FROM users WHERE id = ? AND role IN ('owner', 'manager')",
-          )
-          .get(approvedByUserId) as
-          | { id: string; role: string; pin_hash: string | null; is_active: number }
-          | undefined;
-        if (
-          !approver ||
-          approver.is_active !== 1 ||
-          !hasRole(approver.role, ROLE_ACCESS.ownerManager) ||
-          !hasPermission(approver.id, 'orders.discount.apply') ||
-          approver.pin_hash !== preVerifiedOrderDiscountPinHash
-        ) {
-          throw Object.assign(new Error('Invalid manager PIN'), { statusCode: 403 });
-        }
+      const ownerGrant = validateOwnerPinAuthorization(authorization, {
+        userId: actorId,
+        sessionId,
+        operation: 'order.discount.apply',
+        orderId: String(req.params.id),
+      });
+      if (!ownerGrant) {
+        throw Object.assign(new Error('Valid Owner authorization is required'), { statusCode: 403 });
+      }
+      approvedByUserId = ownerGrant.ownerId;
+      const owner = db
+        .prepare("SELECT id FROM users WHERE id = ? AND role = 'owner' AND is_active = 1")
+        .get(ownerGrant.ownerId);
+      if (!owner || !consumeOwnerPinAuthorization(authorization, {
+        userId: actorId,
+        sessionId,
+        operation: 'order.discount.apply',
+        orderId: String(req.params.id),
+      })) {
+        throw Object.assign(new Error('Valid Owner authorization is required'), { statusCode: 403 });
       }
 
       // Re-fetch and re-validate under transaction lock to prevent races with concurrent edits.
@@ -5479,7 +5405,7 @@ const handleItemDiscount = asyncHandler(async (req: Request, res: Response) => {
         .json({ error: 'Cannot apply discount to a cancelled, voided, or refunded item' });
     }
 
-    const { discount_type, discount_value, override_pin, approver_id, user_id, free_comp } =
+    const { discount_type, discount_value, authorization, override_pin, approver_id, user_id, free_comp } =
       req.body;
     const isFreeComp = free_comp === true;
     const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
@@ -5502,7 +5428,8 @@ const handleItemDiscount = asyncHandler(async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Free/Comp requires a 100% percentage discount' });
     }
 
-    // Check if approval is required
+    // Every manual item discount, including Free/Comp, requires a single-use
+    // Owner grant. Legacy inline manager PIN fields are not authorization.
     const suppliedApproverIds = [approver_id, req.body.manager_id, user_id]
       .filter((val) => val !== undefined && val !== null && String(val).trim() !== '')
       .map((val) => String(val).trim());
@@ -5511,75 +5438,14 @@ const handleItemDiscount = asyncHandler(async (req: Request, res: Response) => {
     }
     const explicitApproverId = suppliedApproverIds[0];
     let approvedByUserId: string | undefined;
-    let preVerifiedItemDiscountPinHash: string | undefined;
-    const requiresApproval = getSettingValue('discount_requires_approval') === 'true';
-    if (requiresApproval) {
-      if (!override_pin) {
-        return res
-          .status(403)
-          .json({ error: 'Manager PIN required for discounts', requiresApproval: true });
-      }
-      const canonicalIp = normalizeIpForPinRateLimit(clientIp);
-      const rateLimitKey = `pin:${canonicalIp}:item-discount`;
-      if (isPinRateLimited(rateLimitKey)) {
-        return res.status(429).json({ error: 'Too many PIN attempts. Try again in 15 minutes.' });
-      }
-      if (typeof override_pin !== 'string' || !/^\d{4,6}$/.test(override_pin)) {
-        checkPinRateLimit(rateLimitKey);
-        return res.status(403).json({ error: 'Invalid manager PIN' });
-      }
-      const candidateUsers = explicitApproverId
-        ? (db
-            .prepare(
-              "SELECT id, role, pin_hash FROM users WHERE id = ? AND is_active = 1 AND role IN ('owner', 'manager') AND pin_hash IS NOT NULL",
-            )
-            .all(explicitApproverId) as PinApproverCandidate[])
-        : (db
-            .prepare(
-              "SELECT id, role, pin_hash FROM users WHERE is_active = 1 AND role IN ('owner', 'manager') AND pin_hash IS NOT NULL",
-            )
-            .all() as PinApproverCandidate[]);
-
-      const verifiedResult = await withPinVerificationLock(rateLimitKey, async () => {
-        if (isPinRateLimited(rateLimitKey)) {
-          return { rateLimited: true };
-        }
-        let user: PinApproverCandidate | undefined;
-        for (const candidate of candidateUsers) {
-          if (
-            hasRole(candidate.role, ROLE_ACCESS.ownerManager) &&
-            hasPermission(candidate.id, 'orders.discount.apply') &&
-            (await verifyPinAsync(candidate.pin_hash, override_pin))
-          ) {
-            user = candidate;
-            break;
-          }
-        }
-        if (!user) {
-          checkPinRateLimit(rateLimitKey);
-          return { user: null };
-        }
-        clearPinRateLimit(rateLimitKey);
-        return { user };
-      });
-
-      if (verifiedResult.rateLimited) {
-        return res.status(429).json({ error: 'Too many PIN attempts. Try again in 15 minutes.' });
-      }
-      if (!verifiedResult.user) {
-        return res.status(403).json({ error: 'Invalid manager PIN' });
-      }
-      approvedByUserId = verifiedResult.user.id;
-      preVerifiedItemDiscountPinHash = verifiedResult.user.pin_hash;
+    const actorId = String((req as Request & { user?: { userId?: string } }).user?.userId || '');
+    const sessionId = String((req as Request & { user?: { jti?: string } }).user?.jti || '');
+    if (!actorId || !sessionId || typeof authorization !== 'string' || !authorization) {
+      return res.status(403).json({ error: 'Valid Owner authorization is required' });
     }
 
     let preVerifiedKitchenManager: { id: string; verifiedPinHash: string } | null = null;
-    if (approvedByUserId && preVerifiedItemDiscountPinHash) {
-      preVerifiedKitchenManager = {
-        id: approvedByUserId,
-        verifiedPinHash: preVerifiedItemDiscountPinHash,
-      };
-    } else if (override_pin) {
+    if (override_pin) {
       const existingBill = db
         .prepare('SELECT id FROM bills WHERE order_id = ? AND payment_status != ?')
         .get(req.params.id, 'paid') as { id: string | number } | undefined;
@@ -5633,23 +5499,22 @@ const handleItemDiscount = asyncHandler(async (req: Request, res: Response) => {
     const decimals = getCurrencyFractionDigits(currency);
 
     const updatedItem = withTxn(() => {
-      if (approvedByUserId && preVerifiedItemDiscountPinHash) {
-        const approver = db
-          .prepare(
-            "SELECT id, role, pin_hash, is_active FROM users WHERE id = ? AND role IN ('owner', 'manager')",
-          )
-          .get(approvedByUserId) as
-          | { id: string; role: string; pin_hash: string | null; is_active: number }
-          | undefined;
-        if (
-          !approver ||
-          approver.is_active !== 1 ||
-          !hasRole(approver.role, ROLE_ACCESS.ownerManager) ||
-          !hasPermission(approver.id, 'orders.discount.apply') ||
-          approver.pin_hash !== preVerifiedItemDiscountPinHash
-        ) {
-          throw Object.assign(new Error('Invalid manager PIN'), { statusCode: 403 });
-        }
+      const authContext = {
+        userId: actorId,
+        sessionId,
+        operation: 'order.item.discount.apply',
+        orderId: String(req.params.id),
+      };
+      const ownerGrant = validateOwnerPinAuthorization(authorization, authContext);
+      if (!ownerGrant) {
+        throw Object.assign(new Error('Valid Owner authorization is required'), { statusCode: 403 });
+      }
+      approvedByUserId = ownerGrant.ownerId;
+      const owner = db
+        .prepare("SELECT id FROM users WHERE id = ? AND role = 'owner' AND is_active = 1")
+        .get(ownerGrant.ownerId);
+      if (!owner || !consumeOwnerPinAuthorization(authorization, authContext)) {
+        throw Object.assign(new Error('Valid Owner authorization is required'), { statusCode: 403 });
       }
 
       // Re-read current order and item under transaction lock to prevent financial state races
@@ -6813,6 +6678,1172 @@ router.patch(
       });
     }
   }),
+);
+
+// Secure whole-order edit: applies differential item and financial updates transactionally.
+router.patch(
+  '/:orderId/edit',
+  orderWriteRateLimit,
+  (req: Request, res: Response) => {
+    let paidEditPreviewResponse: Record<string, unknown> | null = null;
+    try {
+      const orderId = String(req.params.orderId);
+      const actorId = String((req as Request & { user?: { userId?: string } }).user?.userId || '');
+      if (!actorId) return res.status(403).json({ error: 'Authentication required' });
+
+      const idempotencyKey = orderIdempotencyKey(req);
+      if (!idempotencyKey) {
+        return res.status(400).json({ error: 'Idempotency-Key header is required' });
+      }
+
+      const body = req.body || {};
+      const { authorization, items, special_instructions, expected_edit_version } =
+        body as Record<string, unknown>;
+      const previewOnly = body.preview === true;
+      if (body.preview !== undefined && typeof body.preview !== 'boolean') {
+        return res.status(400).json({ error: 'preview must be a boolean' });
+      }
+      if (typeof authorization !== 'string' || authorization.length === 0) {
+        return res.status(400).json({ error: 'Owner authorization is required' });
+      }
+      if (!Array.isArray(items) || items.length > MAX_ORDER_ITEMS) {
+        return res.status(400).json({
+          error:
+            items === undefined
+              ? 'items must be provided'
+              : `A maximum of ${MAX_ORDER_ITEMS} items is allowed per request`,
+        });
+      }
+      if (special_instructions !== undefined) {
+        if (
+          special_instructions !== null &&
+          (typeof special_instructions !== 'string' ||
+            special_instructions.length > 200)
+        ) {
+          return res.status(400).json({ error: 'Invalid order notes' });
+        }
+      }
+      if (
+        expected_edit_version !== undefined &&
+        (typeof expected_edit_version !== 'number' ||
+          !Number.isSafeInteger(expected_edit_version) ||
+          expected_edit_version < 0)
+      ) {
+        return res
+          .status(400)
+          .json({ error: 'expected_edit_version must be a non-negative integer' });
+      }
+
+      const forbiddenKeys = [
+        'discount',
+        'discount_amount',
+        'discount_type',
+        'discount_value',
+        'manual_discount',
+      ];
+      for (const key of forbiddenKeys) {
+        if (key in body) {
+          return res.status(403).json({ error: 'Manual discounts cannot be changed by order editing' });
+        }
+      }
+      for (const item of items) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) {
+          return res.status(400).json({ error: 'Each item must be an object' });
+        }
+        const itemRecord = item as Record<string, unknown>;
+        for (const key of [...forbiddenKeys, 'price_override', 'unit_price']) {
+          if (key in itemRecord) {
+            return res.status(403).json({ error: 'Item prices and discounts cannot be changed by this endpoint' });
+          }
+        }
+      }
+
+      const requestHash = createHash('sha256')
+        .update(JSON.stringify({ operation: 'order.edit', order_id: orderId, body }))
+        .digest('hex');
+      const db = getDatabase();
+      const preReplay = previewOnly
+        ? null
+        : (getStoredOrderReplay(db, actorId, idempotencyKey, requestHash) as
+            | { order: Record<string, unknown>; invoiceNumber: string }
+            | null);
+      if (preReplay) return res.json(preReplay);
+
+      const result = withTxn(() => {
+        const txReplay = previewOnly
+          ? null
+          : (getStoredOrderReplay(db, actorId, idempotencyKey, requestHash) as
+              | { order: Record<string, unknown>; invoiceNumber: string }
+              | null);
+        if (txReplay) return txReplay;
+
+        const currentOrder = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId) as
+          | EditableOrderRow
+          | undefined;
+        if (!currentOrder) throw Object.assign(new Error('Order not found'), { statusCode: 404 });
+        if (['cancelled', 'voided'].includes(currentOrder.status)) {
+          throw Object.assign(
+            new Error('Cannot edit cancelled, voided, or unsupported orders'),
+            { statusCode: 409 },
+          );
+        }
+
+        const bills = db
+          .prepare('SELECT * FROM bills WHERE order_id = ? ORDER BY id')
+          .all(orderId) as {
+          id: number;
+          bill_number: string;
+          split_group_id: string | null;
+          payment_status: string;
+          paid_amount: number | null;
+          balance: number | null;
+          total: number;
+          payment_details: string | null;
+        }[];
+        const paidStatus = bills.length === 1 && bills[0].payment_status === 'paid';
+        const paidEdit = currentOrder.status === 'completed' && paidStatus;
+        const correctionMarker = db
+          .prepare(
+            "SELECT id FROM order_audit_log WHERE order_id = ? AND action = 'paid_order_edit_adjusted' LIMIT 1",
+          )
+          .get(orderId);
+        if (paidEdit && correctionMarker) {
+          throw Object.assign(
+            new Error('This paid invoice has already had its one permitted correction'),
+            { statusCode: 409, code: 'PAID_ORDER_ALREADY_CORRECTED' },
+          );
+        }
+        if (paidEdit) {
+          const bill = bills[0];
+          const payments = (() => {
+            try {
+              const parsed = JSON.parse(bill.payment_details || '[]');
+              return Array.isArray(parsed) ? parsed : [];
+            } catch {
+              return [];
+            }
+          })();
+          const paidAmount = Number(bill.paid_amount || 0);
+          const billTotal = Number(bill.total || 0);
+          const factor = getCurrencyMinorUnitFactor(getTenantCurrency());
+          const hasOneCashPayment =
+            payments.length === 1 &&
+            payments[0]?.method === 'cash' &&
+            Math.round(Number(payments[0]?.amount || 0) * factor) ===
+              Math.round(paidAmount * factor);
+          const refundCount = Number(
+            (
+              db.prepare('SELECT COUNT(*) AS count FROM refunds WHERE bill_id = ?').get(bill.id) as {
+                count: number;
+              }
+            ).count,
+          );
+          if (
+            bills.some((candidate) => candidate.split_group_id) ||
+            !hasOneCashPayment ||
+            refundCount > 0 ||
+            Math.round(paidAmount * factor) !== Math.round(billTotal * factor) ||
+            Math.round(Number(bill.balance || 0) * factor) !== 0
+          ) {
+            throw Object.assign(
+              new Error(
+                'Paid order editing requires one fully paid, single-bill cash payment with no prior refunds',
+              ),
+              { statusCode: 409, code: 'UNSUPPORTED_PAID_ORDER' },
+            );
+          }
+        } else if (
+          currentOrder.status === 'completed' ||
+          bills.some((bill) =>
+            ['paid', 'partial', 'partially_paid', 'refunded', 'partially_refunded'].includes(
+              bill.payment_status,
+            ),
+          )
+        ) {
+          throw Object.assign(
+            new Error('Cannot edit paid or partially paid orders'),
+            { statusCode: 409 },
+          );
+        }
+        if (bills.some((bill) => bill.split_group_id)) {
+          throw Object.assign(
+            new Error('Items cannot be changed after a check has been split'),
+            { statusCode: 409 },
+          );
+        }
+        assertScheduledOrderUnpaidForEdit(db, orderId, currentOrder);
+
+        const versionRow = db
+          .prepare(
+            'SELECT COALESCE(MAX(id), 0) AS version FROM order_audit_log WHERE order_id = ?',
+          )
+          .get(orderId) as { version: number };
+        const editBaseVersion = Number(versionRow.version);
+        if (expected_edit_version !== undefined) {
+          if (Number(expected_edit_version) !== editBaseVersion) {
+            throw Object.assign(
+              new Error('Order was modified by another request; refresh and try again'),
+              { statusCode: 409, code: 'CONFLICTING_EDIT' },
+            );
+          }
+        }
+        if (previewOnly && !paidEdit) {
+          throw Object.assign(
+            new Error('Financial previews are only available for eligible paid orders'),
+            { statusCode: 409 },
+          );
+        }
+
+        const authContext = {
+          userId: actorId,
+          sessionId: String((req as Request & { user?: { jti?: string } }).user?.jti || ''),
+          operation: 'order.edit',
+          orderId,
+        };
+        const validatedAuthorization = validateOwnerPinAuthorization(authorization, authContext);
+        if (!validatedAuthorization) {
+          throw Object.assign(
+            new Error('Valid Owner authorization is required'),
+            { statusCode: 403 },
+          );
+        }
+
+        const activeOldItems = db
+          .prepare('SELECT * FROM order_items WHERE order_id = ?')
+          .all(orderId)
+          .map(parseItemJson) as (OrderItemRow & { id: number })[];
+        const originalById = new Map(
+          activeOldItems
+            .filter((item) => !isTerminalItemStatus(item.status))
+            .map((item) => [String(item.id), item]),
+        );
+        const requestedIds = new Set<string>();
+        const newlyAddedItems: OrderItemInput[] = [];
+        const deferUnreleased = isUnreleasedOrderRow(currentOrder);
+
+        const tenantInfo = {
+          country: getSettingValue('country') || '',
+          business_type: getSettingValue('business_type') || 'restaurant',
+          state_code: getSettingValue('state_code') || '',
+          currency: getTenantCurrency(),
+          taxes_enabled: getSettingValue('taxes_enabled') === 'true',
+        };
+        const decimals = getCurrencyFractionDigits(tenantInfo.currency);
+        const customer = currentOrder.customer_id
+          ? (db
+              .prepare('SELECT * FROM customers WHERE id = ?')
+              .get(currentOrder.customer_id) as TaxCustomerRow)
+          : null;
+
+        for (const rawItem of items) {
+          const item = rawItem as Record<string, unknown>;
+          if (item.id !== undefined) {
+            if (typeof item.id !== 'string' && typeof item.id !== 'number') {
+              throw Object.assign(new Error('Invalid existing item id'), { statusCode: 400 });
+            }
+            const itemId = String(item.id);
+            if (requestedIds.has(itemId)) {
+              throw Object.assign(new Error('Duplicate item ids are not allowed'), {
+                statusCode: 400,
+              });
+            }
+            requestedIds.add(itemId);
+          }
+
+          const existingItem =
+            item.id !== undefined ? originalById.get(String(item.id)) : undefined;
+          if (item.id !== undefined && !existingItem) {
+            throw Object.assign(
+              new Error(`Item ${String(item.id)} not found in this order`),
+              { statusCode: 404 },
+            );
+          }
+
+          const productId =
+            typeof item.product_id === 'string'
+              ? item.product_id
+              : existingItem?.product_id;
+          if (typeof productId !== 'string' || !productId) {
+            throw Object.assign(new Error('Each item requires a valid product_id'), {
+              statusCode: 400,
+            });
+          }
+          const quantity =
+            typeof item.quantity === 'number'
+              ? item.quantity
+              : existingItem
+                ? Number(existingItem.quantity)
+                : undefined;
+          if (typeof quantity !== 'number' || !Number.isFinite(quantity) || quantity <= 0) {
+            throw Object.assign(new Error('Each item requires a positive quantity'), {
+              statusCode: 400,
+            });
+          }
+          const product = db.prepare('SELECT * FROM products WHERE id = ?').get(productId) as
+            | ProductRow
+            | undefined;
+          if (!product) {
+            throw Object.assign(new Error(`Product ${productId} not found`), {
+              statusCode: 404,
+            });
+          }
+          validateProductQuantity(product, quantity);
+
+          const oldParsed = existingItem ? parseItemJson(existingItem) : null;
+          const specialInstructions =
+            item.special_instructions === undefined
+              ? oldParsed?.special_instructions ?? null
+              : item.special_instructions === null
+                ? null
+                : typeof item.special_instructions === 'string'
+                  ? item.special_instructions
+                  : null;
+          validateItemNotes(db, specialInstructions);
+
+          const variantSelection =
+            item.variant_selection !== undefined
+              ? item.variant_selection
+              : oldParsed?.variant_selection;
+          const modifierSelection =
+            item.modifier_selection !== undefined
+              ? item.modifier_selection
+              : oldParsed?.modifier_selection;
+          let addons: any[] | null;
+          if (item.addons === undefined) {
+            addons = oldParsed?.addons ?? null;
+          } else if (item.addons === null) {
+            addons = null;
+          } else if (Array.isArray(item.addons)) {
+            addons = item.addons;
+          } else {
+            throw Object.assign(new Error('addons must be an array'), { statusCode: 400 });
+          }
+          const resolvedAddons = resolveItemAddons(db, productId, addons, quantity, {
+            deferStockDeduction: deferUnreleased,
+          });
+
+          if (!existingItem) {
+            const variant = resolveOrderItemVariant(
+              db,
+              product,
+              {
+                variant_id: item.variant_id as string | null | undefined,
+              },
+              !!currentOrder.online_platform,
+            );
+            newlyAddedItems.push({
+              product_id: productId,
+              quantity,
+              variant_id:
+                item.variant_id !== undefined
+                  ? (item.variant_id as string | null)
+                  : (variant?.id ?? null),
+              variant_selection: variantSelection,
+              modifier_selection: modifierSelection,
+              special_instructions: specialInstructions,
+              addons: resolvedAddons,
+              unit_price:
+                variant
+                  ? variantUnitPrice(variant, !!currentOrder.online_platform)
+                  : Number(product.price),
+            });
+            continue;
+          }
+
+          const oldQuantity = Number(existingItem.quantity);
+          const quantityChanged = quantity !== oldQuantity;
+          const oldVariantId = existingItem.variant_id ? String(existingItem.variant_id) : null;
+          const requestedVariantId =
+            item.variant_id !== undefined
+              ? (item.variant_id as string | null)
+              : oldVariantId;
+          const optionsChanged =
+            existingItem.product_id !== productId ||
+            oldVariantId !== requestedVariantId ||
+            JSON.stringify(oldParsed?.variant_selection ?? null) !==
+              JSON.stringify(variantSelection ?? null) ||
+            JSON.stringify(oldParsed?.modifier_selection ?? null) !==
+              JSON.stringify(modifierSelection ?? null) ||
+            JSON.stringify(
+              (oldParsed?.addons ?? []).map((addon: any) => ({
+                id: addon.id ?? null,
+                quantity: addon.quantity ?? 1,
+              })),
+            ) !==
+              JSON.stringify(
+                resolvedAddons.map((addon) => ({
+                  id: addon.id,
+                  quantity: addon.quantity,
+                })),
+              );
+          const notesChanged =
+            (oldParsed?.special_instructions ?? null) !== (specialInstructions ?? null);
+
+          if (!quantityChanged && !optionsChanged && !notesChanged) {
+            continue;
+          }
+
+          const startedStatus = ['preparing', 'ready', 'served', 'completed'].includes(
+            existingItem.status,
+          );
+          if (startedStatus && optionsChanged) {
+            throw Object.assign(
+              new Error(
+                `Cannot change product or options on started item ${existingItem.id}; reduce quantity or void it instead`,
+              ),
+              { statusCode: 409 },
+            );
+          }
+
+          if (notesChanged && !quantityChanged && !optionsChanged) {
+            db.prepare(
+              'UPDATE order_items SET special_instructions = ?, updated_at = ? WHERE id = ?',
+            ).run(specialInstructions, now(), existingItem.id);
+            recordOrderAudit(db, {
+              orderId,
+              orderItemId: existingItem.id,
+              actorUserId: actorId,
+              action: 'item_edited',
+              details: {
+                kind: 'notes',
+                authorizing_owner_id: validatedAuthorization.ownerId,
+                secure_edit: true,
+              },
+            });
+            continue;
+          }
+
+          if (existingItem.status === 'pending' && quantityChanged) {
+            cancelOrderItemAndRestoreStock(
+              db,
+              existingItem,
+              actorId,
+              'Secure whole-order quantity edit',
+            );
+            const replacement: OrderItemInput = {
+              product_id: productId,
+              quantity,
+              variant_id: requestedVariantId,
+              variant_selection: variantSelection,
+              modifier_selection: modifierSelection,
+              special_instructions: specialInstructions,
+              addons: resolvedAddons,
+              unit_price: Number(existingItem.unit_price),
+            };
+            insertOrderItems(db, orderId, [replacement], {
+              tenantInfo,
+              customer,
+              isOnlineOrder: !!currentOrder.online_platform,
+              actorUserId: actorId,
+              initialStatus: 'pending',
+              preserveUnitPrice: true,
+              canOverridePrice: false,
+              deferStockDeduction: deferUnreleased,
+            });
+            recordOrderAudit(db, {
+              orderId,
+              orderItemId: existingItem.id,
+              actorUserId: actorId,
+              action: 'item_edited',
+              details: {
+                kind: 'quantity',
+                from_quantity: oldQuantity,
+                to_quantity: quantity,
+                superseded: true,
+                authorizing_owner_id: validatedAuthorization.ownerId,
+                secure_edit: true,
+              },
+            });
+            continue;
+          }
+
+          if (existingItem.status === 'pending' && optionsChanged) {
+            cancelOrderItemAndRestoreStock(
+              db,
+              existingItem,
+              actorId,
+              'Secure whole-order option edit',
+            );
+            const replacementVariant = resolveOrderItemVariant(
+              db,
+              product,
+              {
+                variant_id: requestedVariantId,
+              },
+              !!currentOrder.online_platform,
+            );
+            insertOrderItems(db, orderId, [{
+              product_id: productId,
+              quantity,
+              variant_id: replacementVariant?.id ?? requestedVariantId,
+              variant_selection: variantSelection,
+              modifier_selection: modifierSelection,
+              special_instructions: specialInstructions,
+              addons: resolvedAddons,
+              unit_price: replacementVariant
+                ? variantUnitPrice(replacementVariant, !!currentOrder.online_platform)
+                : Number(product.price),
+            }], {
+              tenantInfo,
+              customer,
+              isOnlineOrder: !!currentOrder.online_platform,
+              actorUserId: actorId,
+              initialStatus: 'pending',
+              preserveUnitPrice: false,
+              canOverridePrice: false,
+              deferStockDeduction: deferUnreleased,
+            });
+            recordOrderAudit(db, {
+              orderId,
+              orderItemId: existingItem.id,
+              actorUserId: actorId,
+              action: 'item_edited',
+              details: {
+                kind: 'replacement',
+                superseded: true,
+                authorizing_owner_id: validatedAuthorization.ownerId,
+                secure_edit: true,
+              },
+            });
+            continue;
+          }
+
+          if (startedStatus && quantityChanged) {
+            if (quantity > oldQuantity) {
+              const delta = Number((quantity - oldQuantity).toFixed(6));
+              const extra: OrderItemInput = {
+                product_id: existingItem.product_id,
+                variant_id: existingItem.variant_id,
+                quantity: delta,
+                unit_price: existingItem.unit_price,
+                variant_selection: oldParsed?.variant_selection,
+                modifier_selection: modifierSelection,
+                special_instructions: specialInstructions,
+                addons: (oldParsed?.addons ?? []).map((addon: any) => ({
+                  id: addon.id,
+                  name: addon.name,
+                  price: addon.price,
+                  quantity: addon.quantity,
+                })),
+              };
+              insertOrderItems(db, orderId, [extra], {
+                tenantInfo,
+                customer,
+                isOnlineOrder: !!currentOrder.online_platform,
+                actorUserId: actorId,
+                initialStatus: 'pending',
+                preserveUnitPrice: true,
+                canOverridePrice: false,
+                deferStockDeduction: deferUnreleased,
+              });
+              recordOrderAudit(db, {
+                orderId,
+                orderItemId: existingItem.id,
+                actorUserId: actorId,
+                action: 'item_edited',
+                details: {
+                  kind: 'quantity',
+                  from_quantity: oldQuantity,
+                  to_quantity: quantity,
+                  additional_quantity: delta,
+                  superseded: false,
+                  authorizing_owner_id: validatedAuthorization.ownerId,
+                  secure_edit: true,
+                },
+              });
+              continue;
+            }
+
+            const oldAddons = db
+              .prepare('SELECT * FROM order_item_addons WHERE order_item_id = ? ORDER BY id')
+              .all(existingItem.id) as {
+              id: number;
+              addon_id: string | null;
+              addon_name: string;
+              price: number;
+              quantity: number;
+              inventory_deducted_quantity: number;
+            }[];
+            const heldRatio = quantity / oldQuantity;
+            const heldRecipeSnapshot = parseRecipeSnapshot(existingItem.recipe_snapshot);
+            const scaledRecipeSnapshot = heldRecipeSnapshot
+              ? scaleRecipeSnapshot(heldRecipeSnapshot, heldRatio, decimals)
+              : null;
+            const { ingredientCost, ingredientCostKnown } =
+              extractOrderItemCostFromSnapshot(scaledRecipeSnapshot);
+            const addonPerUnitTotal = oldAddons.reduce(
+              (sum, addon) =>
+                sum + Number(addon.price || 0) * Number(addon.quantity || 1),
+              0,
+            );
+            const itemBaseTotal =
+              (Number(existingItem.unit_price) + addonPerUnitTotal) * quantity;
+            const itemDiscount = resolveEditedItemDiscountAmount(
+              db,
+              existingItem,
+              itemBaseTotal,
+              quantity,
+              oldQuantity,
+              decimals,
+            );
+            const taxResult = calculateItemTax(
+              tenantInfo,
+              product,
+              Math.max(0, itemBaseTotal - itemDiscount),
+              customer,
+            );
+            const itemTotal =
+              Math.max(0, itemBaseTotal - itemDiscount) +
+              (taxResult.tax_type === 'inclusive' ? 0 : taxResult.tax_amount);
+            db.prepare(`
+              UPDATE order_items
+              SET quantity = ?, inventory_deducted_quantity = ?,
+                  recipe_snapshot = ?, ingredient_cost = ?, ingredient_cost_known = ?,
+                  subtotal = ?, tax_amount = ?, tax_breakdown = ?, tax_snapshot = ?,
+                  tax_type = ?, discount_amount = ?, total = ?, special_instructions = ?,
+                  updated_at = ?
+              WHERE id = ?
+            `).run(
+              quantity,
+              Number((Number(existingItem.inventory_deducted_quantity) * heldRatio).toFixed(6)),
+              scaledRecipeSnapshot ? JSON.stringify(scaledRecipeSnapshot) : existingItem.recipe_snapshot,
+              ingredientCost,
+              ingredientCostKnown,
+              Math.max(0, itemBaseTotal - itemDiscount),
+              taxResult.tax_amount,
+              JSON.stringify(taxResult.tax_breakdown),
+              taxResult.tax_snapshot ? JSON.stringify(taxResult.tax_snapshot) : null,
+              taxResult.tax_type,
+              itemDiscount,
+              itemTotal,
+              specialInstructions,
+              now(),
+              existingItem.id,
+            );
+            for (const addon of oldAddons) {
+              db.prepare(
+                'UPDATE order_item_addons SET inventory_deducted_quantity = ? WHERE id = ?',
+              ).run(
+                Number((Number(addon.inventory_deducted_quantity || 0) * heldRatio).toFixed(6)),
+                addon.id,
+              );
+            }
+            recordOrderAudit(db, {
+              orderId,
+              orderItemId: existingItem.id,
+              actorUserId: actorId,
+              action: 'item_edited',
+              details: {
+                kind: 'quantity',
+                from_quantity: oldQuantity,
+                to_quantity: quantity,
+                wasted_quantity: Number((oldQuantity - quantity).toFixed(6)),
+                superseded: false,
+                authorizing_owner_id: validatedAuthorization.ownerId,
+                secure_edit: true,
+              },
+            });
+          }
+        }
+
+        for (const oldItem of originalById.values()) {
+          if (requestedIds.has(String(oldItem.id))) continue;
+          if (oldItem.status === 'pending') {
+            cancelOrderItemAndRestoreStock(
+              db,
+              oldItem,
+              actorId,
+              'Secure whole-order edit',
+            );
+            recordOrderAudit(db, {
+              orderId,
+              orderItemId: oldItem.id,
+              actorUserId: actorId,
+              action: 'item_cancelled',
+              details: {
+                authorizing_owner_id: validatedAuthorization.ownerId,
+                secure_edit: true,
+              },
+            });
+          } else {
+            db.prepare(`
+              INSERT INTO order_items (
+                order_id, product_id, product_name, product_sku, unit_price, quantity,
+                subtotal, tax_amount, tax_breakdown, tax_snapshot, tax_type, discount_amount, total,
+                variant_selection, modifier_selection, requires_kitchen, status, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'void_adjustment', ?, ?)
+            `).run(
+              orderId,
+              oldItem.product_id,
+              `Void: ${oldItem.product_name}`,
+              (oldItem as any).product_sku,
+              -oldItem.unit_price,
+              oldItem.quantity,
+              -Number(oldItem.subtotal || 0),
+              -(oldItem.tax_amount || 0),
+              invertTaxBreakdown(oldItem.tax_breakdown),
+              invertTaxSnapshot(oldItem.tax_snapshot),
+              oldItem.tax_type,
+              -(oldItem.discount_amount || 0),
+              -Number(oldItem.total || 0),
+              (oldItem as any).variant_selection,
+              (oldItem as any).modifier_selection,
+              now(),
+              now(),
+            );
+            db.prepare(
+              "UPDATE order_items SET status = 'voided', voided_at = ?, updated_at = ? WHERE id = ?",
+            ).run(now(), now(), oldItem.id);
+            recordOrderAudit(db, {
+              orderId,
+              orderItemId: oldItem.id,
+              actorUserId: actorId,
+              action: 'item_voided',
+              details: {
+                approved_by: validatedAuthorization.ownerId,
+                authorizing_owner_id: validatedAuthorization.ownerId,
+                secure_edit: true,
+              },
+            });
+          }
+        }
+
+        if (newlyAddedItems.length > 0) {
+          insertOrderItems(db, orderId, newlyAddedItems, {
+            tenantInfo,
+            customer,
+            isOnlineOrder: !!currentOrder.online_platform,
+            actorUserId: actorId,
+            initialStatus: 'pending',
+            preserveUnitPrice: false,
+            canOverridePrice: false,
+            deferStockDeduction: deferUnreleased,
+          });
+        }
+
+        if (special_instructions !== undefined) {
+          validateOrderNotes(
+            db,
+            special_instructions === null ? null : String(special_instructions),
+          );
+          db.prepare('UPDATE orders SET special_instructions = ?, updated_at = ? WHERE id = ?').run(
+            special_instructions === null ? null : String(special_instructions),
+            now(),
+            orderId,
+          );
+        }
+
+        const totals = calculateOrderTotals(db, orderId);
+        const newDiscountAmount = resolveOrderLevelDiscountAmount(
+          currentOrder,
+          totals.subtotal,
+          decimals,
+        );
+        const engineCharges = resolveEngineCharges(
+          currentOrder,
+          totals.subtotal,
+          newDiscountAmount,
+        );
+        const { taxRollup, total, roundOff } = recomputeOrderTotals({
+          tenantInfo,
+          chargeContext: currentOrder,
+          customer,
+          totals,
+          discountAmount: newDiscountAmount,
+          taxScaling: 'when-discounted',
+          appliedCharges: engineCharges ? engineCharges.appliedCharges : null,
+          chargeColumnOverrides: engineCharges?.chargeColumnOverrides,
+        });
+        const serviceCharge = engineCharges
+          ? engineCharges.columns.service_charge
+          : currentOrder.service_charge || 0;
+        const packagingCharge = engineCharges
+          ? engineCharges.columns.packaging_charge
+          : currentOrder.packaging_charge || 0;
+        const chargesJson = engineCharges
+          ? engineCharges.chargesJson
+          : (currentOrder.charges_breakdown ?? null);
+
+        db.prepare(`
+          UPDATE orders
+          SET subtotal = ?, tax_amount = ?, tax_breakdown = ?, tax_snapshot = ?,
+              discount_amount = ?, total = ?, service_charge = ?, packaging_charge = ?,
+              charges_breakdown = ?, round_off = ?, updated_at = ?
+          WHERE id = ?
+        `).run(
+          totals.subtotal,
+          taxRollup.taxAmount,
+          JSON.stringify(taxRollup.breakdowns),
+          taxRollup.snapshotJson,
+          newDiscountAmount,
+          total,
+          serviceCharge,
+          packagingCharge,
+          chargesJson,
+          roundOff,
+          now(),
+          orderId,
+        );
+        syncUnpaidBillsForOrder(
+          db,
+          orderId,
+          {
+            subtotal: totals.subtotal,
+            taxAmount: taxRollup.taxAmount,
+            taxBreakdown: JSON.stringify(taxRollup.breakdowns),
+            taxSnapshot: taxRollup.snapshotJson,
+            discountAmount: newDiscountAmount,
+            deliveryCharge: currentOrder.delivery_charge || 0,
+            packagingCharge,
+            serviceCharge,
+            chargesBreakdown: chargesJson,
+            total,
+          },
+          tenantInfo.country,
+        );
+
+        let paidAdjustment:
+          | {
+              type: 'collect' | 'refund' | 'none';
+              amountMinor: number;
+              amount: number;
+              total: number;
+              fingerprint: string;
+            }
+          | null = null;
+        if (paidEdit) {
+          const bill = bills[0];
+          const currency = tenantInfo.currency;
+          const minorFactor = getCurrencyMinorUnitFactor(currency);
+          const { total: updatedBillTotal } = applyPayableRounding(
+            total,
+            getActiveCountryPack(tenantInfo.country),
+            currency,
+          );
+          const originalTotalMinor = Math.round(Number(bill.total) * minorFactor);
+          const updatedTotalMinor = Math.round(updatedBillTotal * minorFactor);
+          const differenceMinor = updatedTotalMinor - originalTotalMinor;
+          const adjustmentType =
+            differenceMinor > 0 ? 'collect' : differenceMinor < 0 ? 'refund' : 'none';
+          const amountMinor = Math.abs(differenceMinor);
+          const editPayloadHash = createHash('sha256')
+            .update(JSON.stringify({ items, special_instructions }))
+            .digest('hex');
+          const fingerprint = createHash('sha256')
+            .update(
+              JSON.stringify({
+                orderId,
+                orderUpdatedAt: currentOrder.updated_at,
+                editBaseVersion,
+                billId: bill.id,
+                billNumber: bill.bill_number,
+                billTotal: originalTotalMinor,
+                paidAmount: Math.round(Number(bill.paid_amount || 0) * minorFactor),
+                balance: Math.round(Number(bill.balance || 0) * minorFactor),
+                paymentDetails: bill.payment_details,
+                updatedTotal: updatedTotalMinor,
+                editPayloadHash,
+              }),
+            )
+            .digest('hex');
+          paidAdjustment = {
+            type: adjustmentType,
+            amountMinor,
+            amount: amountMinor / minorFactor,
+            total: updatedBillTotal,
+            fingerprint,
+          };
+
+          if (amountMinor > 0 && !getOpenSession(db, actorId)) {
+            throw Object.assign(
+              new Error('An open cash session is required for a paid-order cash adjustment'),
+              { statusCode: 409, code: 'cash_session_required' },
+            );
+          }
+
+          if (previewOnly) {
+            paidEditPreviewResponse = {
+              preview: true,
+              orderId,
+              invoiceNumber: bill.bill_number,
+              originalTotal: Number(bill.total),
+              updatedTotal: updatedBillTotal,
+              adjustment: {
+                type: adjustmentType,
+                amount: amountMinor / minorFactor,
+                amountMinor,
+                currency,
+              },
+              previewFingerprint: fingerprint,
+            };
+            throw Object.assign(new Error('Paid order preview complete'), {
+              paidOrderPreviewComplete: true,
+            });
+          }
+
+          const confirmation = body.financial_confirmation as
+            | {
+                confirmed?: unknown;
+                type?: unknown;
+                amountMinor?: unknown;
+                previewFingerprint?: unknown;
+              }
+            | undefined;
+          if (
+            !confirmation ||
+            confirmation.confirmed !== true ||
+            confirmation.type !== adjustmentType ||
+            confirmation.amountMinor !== amountMinor ||
+            confirmation.previewFingerprint !== fingerprint
+          ) {
+            throw Object.assign(
+              new Error('Paid-order confirmation is missing, stale, or does not match the preview'),
+              { statusCode: 409, code: 'PAID_ORDER_PREVIEW_STALE' },
+            );
+          }
+        } else if (body.financial_confirmation !== undefined) {
+          throw Object.assign(
+            new Error('Financial confirmation is only valid for eligible paid orders'),
+            { statusCode: 400 },
+          );
+        }
+
+        const consumed = consumeOwnerPinAuthorization(authorization, authContext);
+        if (!consumed) {
+          throw Object.assign(
+            new Error('Valid Owner authorization is required'),
+            { statusCode: 403 },
+          );
+        }
+
+        let paidRefundId: number | null = null;
+        let adjustmentCashSessionId: number | null = null;
+        if (paidEdit && paidAdjustment) {
+          const bill = bills[0];
+          const changedAt = now();
+          const paymentDetails = (() => {
+            try {
+              const parsed = JSON.parse(bill.payment_details || '[]');
+              return Array.isArray(parsed) ? parsed : [];
+            } catch {
+              return [];
+            }
+          })();
+          let paidAmount = Number(bill.paid_amount || 0);
+
+          if (paidAdjustment.type === 'collect') {
+            const cashSession = getOpenSession(db, actorId);
+            if (!cashSession) {
+              throw Object.assign(
+                new Error('An open cash session is required for a paid-order cash adjustment'),
+                { statusCode: 409, code: 'cash_session_required' },
+              );
+            }
+            adjustmentCashSessionId = cashSession.id;
+            paymentDetails.push({
+              method: 'cash',
+              amount: paidAdjustment.amount,
+              timestamp: changedAt,
+              cash_session_id: cashSession.id,
+              paid_order_adjustment: true,
+            });
+            paidAmount += paidAdjustment.amount;
+            recordAudit({
+              action: 'bill.payment_recorded',
+              entityId: bill.id,
+              entityName: bill.bill_number,
+              amount: paidAdjustment.amount,
+              details: {
+                order_id: orderId,
+                methods: [{ method: 'cash', amount: paidAdjustment.amount }],
+                payment_status: 'paid',
+                paid_order_adjustment: true,
+                cash_session_id: cashSession.id,
+              },
+              eventData: {
+                order_id: String(orderId),
+                amount: paidAdjustment.amount,
+                payment_status: 'paid',
+              },
+              db,
+            });
+          } else if (paidAdjustment.type === 'refund') {
+            const owner = db
+              .prepare(
+                'SELECT id, pin_hash FROM users WHERE id = ? AND role = ? AND is_active = 1 AND pin_hash IS NOT NULL',
+              )
+              .get(consumed.ownerId, 'owner') as
+              | { id: string; pin_hash: string }
+              | undefined;
+            if (!owner) {
+              throw Object.assign(new Error('The authorizing Owner is no longer active'), {
+                statusCode: 403,
+              });
+            }
+            const cashSession = getOpenSession(db, actorId);
+            if (!cashSession) {
+              throw Object.assign(
+                new Error('An open cash session is required for a paid-order cash adjustment'),
+                { statusCode: 409, code: 'cash_session_required' },
+              );
+            }
+            adjustmentCashSessionId = cashSession.id;
+            const refundRequestHash = createHash('sha256')
+              .update(
+                JSON.stringify({
+                  orderId,
+                  billId: bill.id,
+                  amountMinor: paidAdjustment.amountMinor,
+                  idempotencyKey,
+                }),
+              )
+              .digest('hex');
+            const refundResult = createRefund(db, {
+              billId: bill.id,
+              amountCents: paidAdjustment.amountMinor,
+              method: 'cash',
+              reason: 'Paid order total adjustment',
+              shiftId: String(cashSession.id),
+              approverId: owner.id,
+              createdByUserId: actorId,
+              clientIp: req.ip || '127.0.0.1',
+              checkPinRateLimit: () => false,
+              isPinRateLimited: () => false,
+              clearPinRateLimit: () => undefined,
+              idempotencyKey: `paid-edit-${createHash('sha256').update(idempotencyKey).digest('hex')}`,
+              requestHash: refundRequestHash,
+              preVerifiedApprover: {
+                id: owner.id,
+                verifiedPinHash: owner.pin_hash,
+                lateRefund: true,
+              },
+            });
+            paidRefundId = Number(refundResult.refund?.id) || null;
+          }
+
+          const billTaxBreakdown = JSON.stringify(taxRollup.breakdowns);
+          const billUpdate = db.prepare(`
+            UPDATE bills
+            SET subtotal = ?, tax_amount = ?, tax_breakdown = ?, tax_snapshot = ?,
+                discount_amount = ?, delivery_charge = ?, packaging_charge = ?,
+                service_charge = ?, charges_breakdown = ?, round_off = ?, total = ?,
+                paid_amount = ?, balance = 0, payment_status = 'paid', payment_details = ?,
+                updated_at = ?
+            WHERE id = ?
+          `);
+          billUpdate.run(
+            totals.subtotal,
+            taxRollup.taxAmount,
+            billTaxBreakdown,
+            taxRollup.snapshotJson,
+            newDiscountAmount,
+            currentOrder.delivery_charge || 0,
+            packagingCharge,
+            serviceCharge,
+            chargesJson,
+            applyPayableRounding(
+              total,
+              getActiveCountryPack(tenantInfo.country),
+              tenantInfo.currency,
+            ).adjustment,
+            paidAdjustment.total,
+            paidAmount,
+            JSON.stringify(paymentDetails),
+            changedAt,
+            bill.id,
+          );
+          recordOrderAudit(db, {
+            orderId,
+            actorUserId: actorId,
+            action: 'paid_order_edit_adjusted',
+            details: {
+              bill_id: bill.id,
+              invoice_number: bill.bill_number,
+              adjustment_type: paidAdjustment.type,
+              amount_minor: paidAdjustment.amountMinor,
+              authorizing_owner_id: consumed.ownerId,
+              initiating_cashier_id: actorId,
+              cash_session_id: getOpenSession(db, actorId)?.id ?? null,
+            },
+          });
+        }
+
+        recordOrderAudit(db, {
+          orderId,
+          actorUserId: actorId,
+          action: 'order_edited',
+          details: {
+            initiating_cashier_id: actorId,
+            authorizing_owner_id: consumed.ownerId,
+            secure_edit: true,
+            item_count: newlyAddedItems.length,
+          },
+        });
+        reconcileActiveOrderStatusFromItems(db, orderId, actorId);
+
+        const updatedOrder = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId) as Record<
+          string,
+          unknown
+        >;
+        const updatedItems = attachEffectiveAddons(
+          db,
+          db
+            .prepare('SELECT * FROM order_items WHERE order_id = ?')
+            .all(orderId)
+            .map(parseItemJson) as { id: number }[],
+        );
+        const invoiceNumber =
+          bills.length > 0
+            ? String(bills.find((bill) => bill.payment_status === 'unpaid')?.bill_number ||
+                bills[0].bill_number)
+            : null;
+        const response = {
+          order: { ...updatedOrder, items: updatedItems },
+          ...(invoiceNumber ? { invoiceNumber } : {}),
+          ...(paidAdjustment
+            ? {
+                financialAdjustment: {
+                  type: paidAdjustment.type,
+                  amount: paidAdjustment.amount,
+                  amountMinor: paidAdjustment.amountMinor,
+                  currency: tenantInfo.currency,
+                  updatedTotal: paidAdjustment.total,
+                  refundId: paidRefundId,
+                  cashSessionId: adjustmentCashSessionId,
+                },
+              }
+            : {}),
+        };
+        db.prepare(
+          'INSERT INTO order_idempotency (user_id, idempotency_key, request_hash, response_json, created_at) VALUES (?, ?, ?, ?, ?)',
+        ).run(actorId, idempotencyKey, requestHash, JSON.stringify(response), now());
+        return response;
+      });
+
+      if (isUnreleasedOrderRow(result.order as { release_status?: unknown })) {
+        notifyOrderUpdated();
+      } else {
+        notifyKdsUpdate();
+      }
+      res.json(result);
+    } catch (err) {
+      const error = err as {
+        statusCode?: number;
+        message?: string;
+        code?: string;
+        diagnosticCode?: string;
+        paidOrderPreviewComplete?: boolean;
+      };
+      if (error.paidOrderPreviewComplete && paidEditPreviewResponse) {
+        return res.json(paidEditPreviewResponse);
+      }
+      res.status(error.statusCode || 500).json({
+        error: error.statusCode ? error.message : 'Internal server error',
+        ...(error.code ? { code: error.code } : {}),
+        ...(error.diagnosticCode ? { code: error.diagnosticCode } : {}),
+      });
+    }
+  },
 );
 
 // Owner-only edit of a live order line: change its quantity or swap it for another product.

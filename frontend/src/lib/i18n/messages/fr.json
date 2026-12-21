@@ -3115,6 +3115,7 @@
       "dashboard": "Afficher le tableau de bord du propriétaire",
       "ordersReadCreate": "Afficher et créer des commandes",
       "ordersStatus": "Mettre à jour l’état des commandes",
+      "orderCancelOwnerApproved": "Annuler des commandes avec l’autorisation du propriétaire",
       "ordersCustomerDiscounts": "Modifier les clients et les remises des commandes",
       "orderItemCancel": "Annuler les articles de commande en attente",
       "orderItemVoid": "Annuler les articles de commande en cours (le code PIN d’un responsable peut être requis)",

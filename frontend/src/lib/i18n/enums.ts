@@ -71,6 +71,7 @@ export const PERMISSION_LABEL_KEYS = {
   'orders.read': 'ordersReadCreate',
   'orders.create': 'ordersReadCreate',
   'orders.status.update': 'ordersStatus',
+  'orders.cancel.owner-approved': 'orderCancelOwnerApproved',
   'orders.customer.update': 'ordersCustomerDiscounts',
   'orders.discount.apply': 'ordersCustomerDiscounts',
   'orders.item.cancel': 'orderItemCancel',

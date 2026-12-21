@@ -1688,9 +1688,7 @@ export default function POSPage() {
       setBlockedScheduledCount(snapshot.blockedCount);
     };
     void loadScheduledOrders();
-    const interval = setInterval(() => {
-      void loadScheduledOrders();
-    }, 10000);
+    const interval = setInterval(loadScheduledOrders, 10000);
     const onFocus = () => {
       void loadScheduledOrders();
     };
@@ -1908,7 +1906,9 @@ export default function POSPage() {
       }
     };
     fetchData();
+    window.addEventListener('flo:order-updated', fetchData);
     return () => {
+      window.removeEventListener('flo:order-updated', fetchData);
       cancelled = true;
     };
     // oxlint-disable-next-line react-hooks/exhaustive-deps
@@ -2132,12 +2132,12 @@ export default function POSPage() {
       }
     };
     void loadCounts();
-    const interval = setInterval(() => {
-      void loadCounts();
-    }, 15000);
+    const interval = setInterval(loadCounts, 15000);
+    window.addEventListener('flo:order-updated', loadCounts);
     return () => {
       cancelled = true;
       clearInterval(interval);
+      window.removeEventListener('flo:order-updated', loadCounts);
     };
   }, [multiCounterEnabled]);
 

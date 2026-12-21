@@ -95,6 +95,7 @@ import { isScheduledOrderEditLocked } from '@/lib/order-payment-state';
 import { ApproverSelect } from '@/components/ApproverSelect';
 import { useManagerApprovers } from '@/hooks/useManagerApprovers';
 import { dispatchDemoOnboardingSignal } from '@/lib/onboarding';
+import { OwnerPinAuthorizationModal } from '@/components/auth/OwnerPinAuthorizationModal';
 
 interface Props {
   bill: Bill;
@@ -383,6 +384,11 @@ export default function PaymentModal({
   const [discountPin, setDiscountPin] = useState('');
   const [discountApproverId, setDiscountApproverId] = useState<string | null>(null);
   const [applyingDiscount, setApplyingDiscount] = useState(false);
+  const [discountAuthorizationOpen, setDiscountAuthorizationOpen] = useState(false);
+  const [pendingDiscountValue, setPendingDiscountValue] = useState<number | undefined>(undefined);
+  const [discountAuthorizationOperation, setDiscountAuthorizationOperation] = useState(
+    'order.discount.apply',
+  );
   const [freeCompSelected, setFreeCompSelected] = useState(false);
   const [freeCompPin, setFreeCompPin] = useState('');
   const [freeCompApproverId, setFreeCompApproverId] = useState<string | null>(null);
@@ -1428,7 +1434,7 @@ export default function PaymentModal({
   const currencyFmt = useFormatCurrency();
   const fmtNum = useFormatNumber();
 
-  const handleApplyDiscount = async (customVal?: number) => {
+  const handleApplyDiscount = async (customVal?: number, authorization?: string) => {
     if (
       justPaid ||
       billReadOnly ||
@@ -1453,19 +1459,11 @@ export default function PaymentModal({
       toast.error(t('discountInvalid'));
       return;
     }
-    const effectiveDiscountApproverId = discountApproverId ?? managerApprovers.selectedApproverId;
-    // Check if PIN is required
-    if (discountRequiresApproval && val > 0) {
-      if (
-        !discountPin ||
-        managerApprovers.loading ||
-        managerApprovers.loadFailed ||
-        managerApprovers.approvers.length === 0 ||
-        !effectiveDiscountApproverId
-      ) {
-        toast.error(t('managerPinRequired'));
-        return;
-      }
+    if (!authorization) {
+      setDiscountAuthorizationOperation('order.discount.apply');
+      setPendingDiscountValue(customVal);
+      setDiscountAuthorizationOpen(true);
+      return;
     }
     if (val > 0 && !isDiscountTypeAllowed(discountMode, discountType)) {
       toast.error(t('discountInvalid'));
@@ -1483,11 +1481,7 @@ export default function PaymentModal({
           discount_type: discountType,
           discount_value: storedDiscountValue,
           discount_reason: val > 0 ? discountReason || undefined : undefined,
-          override_pin: discountRequiresApproval && val > 0 ? discountPin : undefined,
-          approver_id:
-            discountRequiresApproval && val > 0 && discountPin
-              ? effectiveDiscountApproverId || undefined
-              : undefined,
+          authorization,
         },
         { headers: operationHeaders(operationId) },
       );
@@ -2082,7 +2076,7 @@ export default function PaymentModal({
     }
   };
 
-  const handlePay = async () => {
+  const handlePay = async (discountAuthorization?: string) => {
     const hasLockedAttempt = Boolean(
       pendingAttemptRef.current && pendingAttemptRef.current.billId === bill.id,
     );
@@ -2105,16 +2099,10 @@ export default function PaymentModal({
       // key. Resubmitting the live draft here is the hazard this guards.
       const unresolved = pendingAttemptRef.current;
       if (freeCompSelected) {
-        const effectiveApproverId = freeCompApproverId ?? managerApprovers.selectedApproverId;
-        if (
-          discountRequiresApproval &&
-          (!freeCompPin ||
-            managerApprovers.loading ||
-            managerApprovers.loadFailed ||
-            managerApprovers.approvers.length === 0 ||
-            !effectiveApproverId)
-        ) {
-          toast.error(t('managerPinRequired'));
+        if (!discountAuthorization) {
+          setDiscountAuthorizationOperation('order.item.discount.apply');
+          setPendingDiscountValue(undefined);
+          setDiscountAuthorizationOpen(true);
           return;
         }
         setProcessing(true);
@@ -2122,8 +2110,7 @@ export default function PaymentModal({
         const headers = operationHeaders(operationId);
         try {
           await applyFreeCompToOrder(bill.order_id, {
-            override_pin: discountRequiresApproval ? freeCompPin : undefined,
-            approver_id: discountRequiresApproval ? effectiveApproverId || undefined : undefined,
+            authorization: discountAuthorization,
             headers,
           });
           const { data } = await api.get(`/bills/order/${bill.order_id}`, { headers });
@@ -4138,7 +4125,7 @@ export default function PaymentModal({
                 statusBanner={stationStatusBanner}
               >
                 <Button
-                  onClick={handlePay}
+                  onClick={() => handlePay()}
                   data-tour="pos-pay"
                   disabled={payCtaDisabled}
                   className={`h-11 w-full shrink-0 rounded-xl text-base font-semibold transition-colors sm:h-12 [@media(max-height:660px)]:h-11 ${CHECKOUT_PRIMARY_CTA_CLASS}`}
@@ -4151,6 +4138,21 @@ export default function PaymentModal({
           </div>
         </div>
       </div>
+      <OwnerPinAuthorizationModal
+        open={discountAuthorizationOpen}
+        operation={discountAuthorizationOperation}
+        orderId={bill.order_id}
+        title="Authorize discount"
+        onClose={() => setDiscountAuthorizationOpen(false)}
+        onAuthorized={(authorization) => {
+          setDiscountAuthorizationOpen(false);
+          if (discountAuthorizationOperation === 'order.item.discount.apply') {
+            void handlePay(authorization);
+          } else {
+            void handleApplyDiscount(pendingDiscountValue, authorization);
+          }
+        }}
+      />
       {chargeApprovalId && (
         <Dialog
           open

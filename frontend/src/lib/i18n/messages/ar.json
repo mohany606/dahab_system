@@ -3115,6 +3115,7 @@
       "dashboard": "عرض لوحة تحكم المالك",
       "ordersReadCreate": "عرض الطلبات وإنشاؤها",
       "ordersStatus": "تحديث حالة الطلب",
+      "orderCancelOwnerApproved": "إلغاء طلب بموافقة المالك",
       "ordersCustomerDiscounts": "تغيير العملاء والخصومات",
       "orderItemCancel": "إلغاء بنود الطلبات المعلقة",
       "orderItemVoid": "إلغاء بنود الطلبات قيد التنفيذ (قد يتطلب الأمر إدخال رقم التعريف الشخصي للمدير)",

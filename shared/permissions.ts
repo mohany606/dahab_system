@@ -68,6 +68,13 @@ export const PERMISSION_DEFINITIONS = [
     risk: 'standard',
   },
   {
+    id: 'orders.cancel.owner-approved',
+    area: 'orders',
+    defaultRoles: OWNER_MANAGER_CASHIER,
+    configurable: true,
+    risk: 'destructive',
+  },
+  {
     id: 'orders.customer.update',
     area: 'orders',
     defaultRoles: OWNER_MANAGER,

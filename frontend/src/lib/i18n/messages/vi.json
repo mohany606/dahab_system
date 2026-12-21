@@ -3115,6 +3115,7 @@
       "dashboard": "Xem bảng điều khiển dành cho chủ cửa hàng",
       "ordersReadCreate": "Xem và tạo đơn hàng",
       "ordersStatus": "Cập nhật trạng thái đơn hàng",
+      "orderCancelOwnerApproved": "Hủy đơn hàng với sự chấp thuận của chủ cửa hàng",
       "ordersCustomerDiscounts": "Thay đổi khách hàng và giảm giá của đơn",
       "orderItemCancel": "Hủy món trong đơn đang chờ",
       "orderItemVoid": "Hủy món đang thực hiện (có thể cần mã PIN quản lý)",

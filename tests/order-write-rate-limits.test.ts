@@ -11,6 +11,7 @@ Module._load = function (request: string, parent: unknown, isMain: boolean) {
   return originalLoad.apply(this, arguments as any);
 };
 
+process.env.FLO_AUTH_RATE_LIMIT_MAX = '100';
 process.env.JWT_SECRET = 'test-secret-order-write-rate-limits';
 
 const bcrypt = require('bcryptjs');
@@ -59,7 +60,7 @@ function seedUser(db: any, id: string, role: string, pin?: string) {
     now(),
   );
   return {
-    Authorization: `Bearer ${jwt.sign({ userId: id, email, role }, getJWTSecret(), { expiresIn: '1h' })}`,
+    Authorization: `Bearer ${jwt.sign({ userId: id, email, role, jti: id + '-session' }, getJWTSecret(), { expiresIn: '1h' })}`,
   };
 }
 
@@ -155,6 +156,7 @@ async function main() {
       res.status(401).json({ error: 'Invalid token' });
     }
   });
+  app.use('/api/owner-pin', require('../main/routes/owner-pin').ownerPinRoutes);
   app.use('/api/orders', orderRoutes);
   app.use('/api/bills', billRoutes);
 
@@ -514,36 +516,60 @@ async function main() {
       "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('discount_requires_approval', 'true', ?)",
     ).run(now());
 
+    seedUser(db, 'owner-rl', 'owner', '1234');
+    const approveDiscount = async (url: string, pin: string, orderId: number) => {
+      const bill = url.startsWith('/api/bills/');
+      const operation = bill
+        ? 'bill.discount.apply'
+        : url.includes('/items/')
+          ? 'order.item.discount.apply'
+          : 'order.discount.apply';
+      const result = await api(baseUrl, '/api/owner-pin/authorize', {
+        method: 'POST',
+        headers: managerAuth,
+        body: { pin, operation, orderId },
+      });
+      if (result.status !== 200) return result;
+      const authorization = result.data.authorization;
+      return api(baseUrl, url, {
+        method: bill ? 'POST' : 'PATCH',
+        headers: managerAuth,
+        body: bill
+          ? { type: 'percentage', value: 5, authorization }
+          : { discount_type: 'percentage', discount_value: 5, authorization },
+      });
+    };
+
     // ── 7a. Order discount: 6 valid approvals succeed without lockout ────────
     resetPinRateLimitForTests();
     const discOrder = seedPendingOrderWithItem(db, 'DISC-ORD');
     for (let i = 0; i < 6; i++) {
-      const res = await api(baseUrl, `/api/orders/${discOrder.orderId}/discount`, {
-        method: 'PATCH',
-        headers: managerAuth,
-        body: { discount_type: 'percentage', discount_value: 5, override_pin: '1234' },
-      });
+      const res = await approveDiscount(
+        `/api/orders/${discOrder.orderId}/discount`,
+        '1234',
+        discOrder.orderId,
+      );
       assertEqualOrThrow(res.status, 200, `valid order discount approval #${i + 1} succeeds (200)`);
     }
 
     // 5 invalid attempts exhaust the failure budget
     for (let i = 0; i < 5; i++) {
-      const res = await api(baseUrl, `/api/orders/${discOrder.orderId}/discount`, {
-        method: 'PATCH',
-        headers: managerAuth,
-        body: { discount_type: 'percentage', discount_value: 5, override_pin: '9999' },
-      });
+      const res = await approveDiscount(
+        `/api/orders/${discOrder.orderId}/discount`,
+        '9999',
+        discOrder.orderId,
+      );
       assertEqualOrThrow(
         res.status,
-        403,
-        `invalid PIN order discount attempt #${i + 1} returns 403`,
+        i === 4 ? 429 : 403,
+        `invalid PIN order discount attempt #${i + 1} is denied`,
       );
     }
-    const orderDiscLocked = await api(baseUrl, `/api/orders/${discOrder.orderId}/discount`, {
-      method: 'PATCH',
-      headers: managerAuth,
-      body: { discount_type: 'percentage', discount_value: 5, override_pin: '1234' },
-    });
+    const orderDiscLocked = await approveDiscount(
+      `/api/orders/${discOrder.orderId}/discount`,
+      '1234',
+      discOrder.orderId,
+    );
     assertEqualOrThrow(
       orderDiscLocked.status,
       429,
@@ -553,70 +579,66 @@ async function main() {
     // Below limit, a valid approval clears the failure count
     resetPinRateLimitForTests();
     for (let i = 0; i < 2; i++) {
-      const res = await api(baseUrl, `/api/orders/${discOrder.orderId}/discount`, {
-        method: 'PATCH',
-        headers: managerAuth,
-        body: { discount_type: 'percentage', discount_value: 5, override_pin: '9999' },
-      });
-      assertEqualOrThrow(res.status, 403, `pre-reset invalid PIN attempt #${i + 1} returns 403`);
+      const res = await approveDiscount(
+        `/api/orders/${discOrder.orderId}/discount`,
+        '9999',
+        discOrder.orderId,
+      );
+      assertEqualOrThrow(res.status, 403, `pre-reset invalid PIN attempt #${i + 1} is denied`);
     }
-    const validReset = await api(baseUrl, `/api/orders/${discOrder.orderId}/discount`, {
-      method: 'PATCH',
-      headers: managerAuth,
-      body: { discount_type: 'percentage', discount_value: 5, override_pin: '1234' },
-    });
+    const validReset = await approveDiscount(
+      `/api/orders/${discOrder.orderId}/discount`,
+      '1234',
+      discOrder.orderId,
+    );
     assertEqualOrThrow(validReset.status, 200, 'valid approval clears the failure bucket');
     // Now 5 more failures are required before lockout
     for (let i = 0; i < 5; i++) {
-      const res = await api(baseUrl, `/api/orders/${discOrder.orderId}/discount`, {
-        method: 'PATCH',
-        headers: managerAuth,
-        body: { discount_type: 'percentage', discount_value: 5, override_pin: '9999' },
-      });
-      assertEqualOrThrow(res.status, 403, `post-reset invalid attempt #${i + 1} returns 403`);
+      const res = await approveDiscount(
+        `/api/orders/${discOrder.orderId}/discount`,
+        '9999',
+        discOrder.orderId,
+      );
+      assertEqualOrThrow(
+        res.status,
+        i === 4 ? 429 : 403,
+        `post-reset invalid attempt #${i + 1} is denied`,
+      );
     }
-    const postResetLocked = await api(baseUrl, `/api/orders/${discOrder.orderId}/discount`, {
-      method: 'PATCH',
-      headers: managerAuth,
-      body: { discount_type: 'percentage', discount_value: 5, override_pin: '1234' },
-    });
+    const postResetLocked = await approveDiscount(
+      `/api/orders/${discOrder.orderId}/discount`,
+      '1234',
+      discOrder.orderId,
+    );
     assertEqualOrThrow(postResetLocked.status, 429, 'lockout triggers after 5 full new failures');
 
     // ── 7b. Item discount: failure-only rate limiting ────────────────────────
     resetPinRateLimitForTests();
     const itemDiscOrder = seedPendingOrderWithItem(db, 'ITEM-DISC');
     for (let i = 0; i < 6; i++) {
-      const res = await api(
-        baseUrl,
+      const res = await approveDiscount(
         `/api/orders/${itemDiscOrder.orderId}/items/${itemDiscOrder.itemId}/discount`,
-        {
-          method: 'PATCH',
-          headers: managerAuth,
-          body: { discount_type: 'percentage', discount_value: 5, override_pin: '1234' },
-        },
+        '1234',
+        itemDiscOrder.orderId,
       );
       assertEqualOrThrow(res.status, 200, `valid item discount #${i + 1} succeeds (200)`);
     }
     for (let i = 0; i < 5; i++) {
-      const res = await api(
-        baseUrl,
+      const res = await approveDiscount(
         `/api/orders/${itemDiscOrder.orderId}/items/${itemDiscOrder.itemId}/discount`,
-        {
-          method: 'PATCH',
-          headers: managerAuth,
-          body: { discount_type: 'percentage', discount_value: 5, override_pin: '9999' },
-        },
+        '9999',
+        itemDiscOrder.orderId,
       );
-      assertEqualOrThrow(res.status, 403, `invalid item discount PIN #${i + 1} returns 403`);
+      assertEqualOrThrow(
+        res.status,
+        i === 4 ? 429 : 403,
+        `invalid item discount PIN #${i + 1} is denied`,
+      );
     }
-    const itemDiscLocked = await api(
-      baseUrl,
+    const itemDiscLocked = await approveDiscount(
       `/api/orders/${itemDiscOrder.orderId}/items/${itemDiscOrder.itemId}/discount`,
-      {
-        method: 'PATCH',
-        headers: managerAuth,
-        body: { discount_type: 'percentage', discount_value: 5, override_pin: '1234' },
-      },
+      '1234',
+      itemDiscOrder.orderId,
     );
     assertEqualOrThrow(
       itemDiscLocked.status,
@@ -679,26 +701,30 @@ async function main() {
     ).id;
 
     for (let i = 0; i < 6; i++) {
-      const res = await api(baseUrl, `/api/bills/${billId}/applyDiscount`, {
-        method: 'POST',
-        headers: managerAuth,
-        body: { type: 'percentage', value: 5, override_pin: '1234' },
-      });
+      const res = await approveDiscount(
+        `/api/bills/${billId}/applyDiscount`,
+        '1234',
+        billOrder.orderId,
+      );
       assertEqualOrThrow(res.status, 200, `valid bill discount #${i + 1} succeeds (200)`);
     }
     for (let i = 0; i < 5; i++) {
-      const res = await api(baseUrl, `/api/bills/${billId}/applyDiscount`, {
-        method: 'POST',
-        headers: managerAuth,
-        body: { type: 'percentage', value: 5, override_pin: '9999' },
-      });
-      assertEqualOrThrow(res.status, 403, `invalid bill discount PIN #${i + 1} returns 403`);
+      const res = await approveDiscount(
+        `/api/bills/${billId}/applyDiscount`,
+        '9999',
+        billOrder.orderId,
+      );
+      assertEqualOrThrow(
+        res.status,
+        i === 4 ? 429 : 403,
+        `invalid bill discount PIN #${i + 1} is denied`,
+      );
     }
-    const billDiscLocked = await api(baseUrl, `/api/bills/${billId}/applyDiscount`, {
-      method: 'POST',
-      headers: managerAuth,
-      body: { type: 'percentage', value: 5, override_pin: '1234' },
-    });
+    const billDiscLocked = await approveDiscount(
+      `/api/bills/${billId}/applyDiscount`,
+      '1234',
+      billOrder.orderId,
+    );
     assertEqualOrThrow(
       billDiscLocked.status,
       429,

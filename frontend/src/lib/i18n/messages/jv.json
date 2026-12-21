@@ -3115,6 +3115,7 @@
       "dashboard": "Ndeleng dasbor panduwe",
       "ordersReadCreate": "Ndeleng lan nggawe pesenan",
       "ordersStatus": "Nganyari kahanan pesenan",
+      "orderCancelOwnerApproved": "Batalake pesenan kanthi idin saka sing duwe",
       "ordersCustomerDiscounts": "Ngowahi pelanggan lan diskon pesenan",
       "orderItemCancel": "Mbatalake item pesenan sing katundha",
       "orderItemVoid": "Mbusak item pesenan sing lagi diolah (PIN manajer mbokmenawa dibutuhake)",

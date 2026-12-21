@@ -24,7 +24,10 @@ async function main() {
   const db = initTestDb();
   db.prepare("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('telemetry_enabled', 'false', ?)").run(now());
   assertEqual(JSON.stringify(allocateSignedMinorUnits(-2, [1, 3])), JSON.stringify([-1, -1]), 'negative round-off uses signed largest-remainder allocation');
-  const { authHeader } = seedOwnerUser(db);
+  const { authHeader, userId } = seedOwnerUser(db);
+  const discountGrant = (orderId: number) => require('../main/services/owner-pin-authorization').createOwnerPinAuthorization(
+    { userId, sessionId: 'owner-test-session', operation: 'bill.discount.apply', orderId: String(orderId) }, userId,
+  ).token;
   seedCategory(db, 'split-cat', 'Split menu');
   seedProduct(db, 'split-coffee', 'split-cat', 'Coffee', 100);
   seedProduct(db, 'split-toast', 'split-cat', 'Toast', 90);
@@ -1201,7 +1204,7 @@ async function main() {
     const mixedBillRes = await api(baseUrl, '/api/bills/generate', { method: 'POST', body: { order_id: mixedOrderRes.data.order.id }, headers: authHeader });
     const mixedDiscountRes = await api(baseUrl, `/api/bills/${mixedBillRes.data.bill.id}/applyDiscount`, {
       method: 'POST',
-      body: { type: 'percentage', value: 20 },
+      body: { authorization: discountGrant(mixedBillRes.data.bill.order_id), type: 'percentage', value: 20 },
       headers: authHeader,
     });
     assertEqual(mixedDiscountRes.status, 200, 'discounting an unsplit mixed-tax bill succeeds');
@@ -1272,7 +1275,7 @@ async function main() {
     db.prepare("UPDATE settings SET value = '100' WHERE key = 'discount_max_percentage'").run();
     const roundingDiscountRes = await api(baseUrl, `/api/bills/${roundingBillRes.data.bill.id}/applyDiscount`, {
       method: 'POST',
-      body: { type: 'percentage', value: 66.67 },
+      body: { authorization: discountGrant(roundingBillRes.data.bill.order_id), type: 'percentage', value: 66.67 },
       headers: authHeader,
     });
     if (maxDiscount) db.prepare("UPDATE settings SET value = ? WHERE key = 'discount_max_percentage'").run(maxDiscount.value);

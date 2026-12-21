@@ -3115,6 +3115,7 @@
       "dashboard": "Shiko panelin e pronarit",
       "ordersReadCreate": "Shikoni dhe krijoni porosi",
       "ordersStatus": "Përditëso statusin e porosisë",
+      "orderCancelOwnerApproved": "Anulo porositë me miratimin e pronarit",
       "ordersCustomerDiscounts": "Ndryshoni porositë e klientëve dhe zbritjet",
       "orderItemCancel": "Anulo artikujt e porosisë në pritje",
       "orderItemVoid": "Anuloni artikujt e porosisë në përpunim (mund të kërkohet PIN i menaxherit)",

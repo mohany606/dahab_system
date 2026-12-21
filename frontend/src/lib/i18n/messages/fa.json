@@ -3115,6 +3115,7 @@
       "dashboard": "مشاهده داشبورد مالک",
       "ordersReadCreate": "مشاهده و ایجاد سفارش‌ها",
       "ordersStatus": "به‌روزرسانی وضعیت سفارش‌ها",
+      "orderCancelOwnerApproved": "لغو سفارش‌ها با تأیید مالک",
       "ordersCustomerDiscounts": "تغییر مشتری و تخفیف سفارش‌ها",
       "orderItemCancel": "لغو اقلام در انتظار سفارش",
       "orderItemVoid": "باطل‌کردن اقلام در حال آماده‌سازی (ممکن است رمز مدیر لازم باشد)",

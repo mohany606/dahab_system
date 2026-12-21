@@ -3115,6 +3115,7 @@
       "dashboard": "Ver el panel del propietario",
       "ordersReadCreate": "Ver y crear pedidos",
       "ordersStatus": "Actualizar el estado de los pedidos",
+      "orderCancelOwnerApproved": "Cancelar pedidos con autorización del propietario",
       "ordersCustomerDiscounts": "Cambiar clientes y descuentos de pedidos",
       "orderItemCancel": "Cancelar artículos pendientes",
       "orderItemVoid": "Anular artículos en preparación (puede requerir PIN del encargado)",
