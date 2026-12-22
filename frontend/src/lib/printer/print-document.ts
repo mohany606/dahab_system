@@ -60,6 +60,25 @@ export interface BillBusinessOptions {
   isReprint?: boolean;
 }
 
+export function resolveDeliveryContact(
+  order: Order | null | undefined,
+  fallbackCustomer?: { address?: unknown; phone?: unknown } | null,
+): {
+  address: string;
+  phone: string;
+} {
+  return {
+    address:
+      String(order?.delivery_address ?? '').trim() ||
+      String(order?.customer?.address ?? '').trim() ||
+      String(fallbackCustomer?.address ?? '').trim(),
+    phone:
+      String(order?.delivery_phone ?? '').trim() ||
+      String(order?.customer?.phone ?? '').trim() ||
+      String(fallbackCustomer?.phone ?? '').trim(),
+  };
+}
+
 /** Mask phone number for receipt display — shows only last 4 digits. */
 export function maskPhoneOnReceipt(phone: string): string {
   if (!phone || phone.length < 4) return phone;
@@ -170,14 +189,27 @@ function parsePaymentDetails(raw: Bill['payment_details']): PaymentSnapshot[] {
 export function buildBillPrintData(bill: Bill, opts: BillBusinessOptions = {}): PrintData {
   const order = bill.order;
   const billCustomer = (
-    bill as Bill & { customer?: { name?: unknown; phone?: unknown; country_code?: unknown } }
+    bill as Bill & {
+      customer?: { name?: unknown; phone?: unknown; country_code?: unknown; address?: unknown };
+    }
   ).customer;
   const customer =
-    opts.useBillCustomer === true ? (billCustomer ?? order?.customer) : order?.customer;
+    opts.useBillCustomer === true
+      ? (billCustomer ?? order?.customer)
+      : (order?.customer ?? billCustomer);
   const customerPhone = String(customer?.phone ?? '');
   const customerCountryCode = String(customer?.country_code ?? '');
-  const rasterCustomerPhone =
-    customerCountryCode && customerPhone && !customerPhone.startsWith(customerCountryCode)
+  const deliveryContact =
+    order?.type === 'delivery' ? resolveDeliveryContact(order, billCustomer) : null;
+  if (deliveryContact && (!deliveryContact.address || !deliveryContact.phone)) {
+    throw new Error(
+      'Cannot print delivery receipt: delivery address and phone number are required.',
+    );
+  }
+  const receiptCustomerPhone = deliveryContact?.phone ?? customerPhone;
+  const rasterCustomerPhone = deliveryContact
+    ? deliveryContact.phone
+    : customerCountryCode && customerPhone && !customerPhone.startsWith(customerCountryCode)
       ? `${customerCountryCode} ${customerPhone}`
       : customerPhone;
   const items = (order?.items ?? []).filter((item) => !isExcludedFromBillReceipt(item?.status));
@@ -192,7 +224,7 @@ export function buildBillPrintData(bill: Bill, opts: BillBusinessOptions = {}): 
       tableName: String(order?.table?.name ?? ''),
       onlinePlatform: String(order?.online_platform ?? ''),
       externalOrderId: String(order?.external_order_id ?? ''),
-      deliveryAddress: String(order?.delivery_address ?? ''),
+      deliveryAddress: deliveryContact?.address ?? String(order?.delivery_address ?? ''),
       items: items.map((item) => ({
         productName: formatItemHeading(String(item?.product_name ?? ''), item?.variant_selection),
         quantity: Number(item?.quantity) || 0,
@@ -243,7 +275,9 @@ export function buildBillPrintData(bill: Bill, opts: BillBusinessOptions = {}): 
       footerNote: String(opts.footerNote ?? ''),
       customerName: String(customer?.name ?? ''),
       customerPhone:
-        opts.maskCustomerPhone === true ? maskPhoneOnReceipt(rasterCustomerPhone) : customerPhone,
+        opts.maskCustomerPhone === true
+          ? maskPhoneOnReceipt(rasterCustomerPhone)
+          : receiptCustomerPhone,
       showLogo: opts.showLogo === true,
       receiptLogo: opts.receiptLogo,
       receiptLogoRaster: opts.receiptLogoRaster,
@@ -257,11 +291,13 @@ export function buildBillPrintData(bill: Bill, opts: BillBusinessOptions = {}): 
         ? { showLargeOrderNumber: opts.showLargeOrderNumber === true }
         : {}),
       showCustomerName: opts.showCustomerName !== false,
-      showCustomerPhone: shouldShowCustomerNumber({
-        showOnReceipts: opts.showCustomerPhone !== false,
-        alwaysForDeliveryOrders: opts.deliveryShowCustomerPhoneAlways !== false,
-        orderType: String(order?.type ?? ''),
-      }),
+      showCustomerPhone:
+        deliveryContact !== null ||
+        shouldShowCustomerNumber({
+          showOnReceipts: opts.showCustomerPhone !== false,
+          alwaysForDeliveryOrders: opts.deliveryShowCustomerPhoneAlways !== false,
+          orderType: String(order?.type ?? ''),
+        }),
     },
   };
 }

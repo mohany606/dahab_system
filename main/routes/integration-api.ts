@@ -241,6 +241,7 @@ export const INTEGRATION_ROUTES: readonly Route[] = [
       special_instructions: text,
       external_order_id: text,
       delivery_address: text,
+      delivery_phone: text,
       delivery_note: text,
       scheduled_for: { type: 'string', format: 'date-time' },
       drive_through: {

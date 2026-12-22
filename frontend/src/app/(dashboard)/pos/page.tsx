@@ -108,6 +108,7 @@ import {
   clearOrderAttempt,
   doesAttemptMatchStore,
   fingerprintsMatchAcrossScheduleToggle,
+  getDeliveryOrderContactFields,
   getPrepaidOrderAttemptStorageKey,
   getScheduleRejectionCode,
   isDefinitiveScheduleRejection,
@@ -116,6 +117,7 @@ import {
   parseStoredAttemptScheduledFor,
   persistOrderAttempt,
   readOrderAttempt,
+  resolveEffectiveDeliveryContact,
   resolveCartScheduledForAfterSettingRead,
   resolveRetryScheduledFor,
   buildCartFingerprintFromState,
@@ -1950,8 +1952,7 @@ export default function POSPage() {
         cartState.orderType === 'online' ? cartState.onlinePlatform || undefined : undefined,
       external_order_id:
         cartState.orderType === 'online' ? cartState.externalOrderId || undefined : undefined,
-      delivery_address:
-        cartState.orderType === 'delivery' ? cartState.deliveryAddress || undefined : undefined,
+      ...getDeliveryOrderContactFields(cartState),
       expected_payment_method:
         cartState.orderType === 'delivery'
           ? cartState.expectedPaymentMethod || undefined
@@ -2286,6 +2287,17 @@ export default function POSPage() {
       setShowCustomerPrompt(true);
       return false;
     }
+    if (cart.orderType === 'delivery') {
+      const { address, phone } = resolveEffectiveDeliveryContact(cart);
+      if (!address) {
+        toast.error('Delivery address is required');
+        return false;
+      }
+      if (!phone) {
+        toast.error('Delivery phone number is required');
+        return false;
+      }
+    }
     if (
       !pendingOrder &&
       isRestaurant &&
@@ -2499,8 +2511,7 @@ export default function POSPage() {
             cart.orderType === 'online' ? cart.onlinePlatform || undefined : undefined,
           external_order_id:
             cart.orderType === 'online' ? cart.externalOrderId || undefined : undefined,
-          delivery_address:
-            cart.orderType === 'delivery' ? cart.deliveryAddress || undefined : undefined,
+          ...getDeliveryOrderContactFields(cart),
           expected_payment_method:
             cart.orderType === 'delivery' ? cart.expectedPaymentMethod || undefined : undefined,
           expected_payment_method_id:
@@ -3268,8 +3279,7 @@ export default function POSPage() {
               cart.orderType === 'online' ? cart.onlinePlatform || undefined : undefined,
             external_order_id:
               cart.orderType === 'online' ? cart.externalOrderId || undefined : undefined,
-            delivery_address:
-              cart.orderType === 'delivery' ? cart.deliveryAddress || undefined : undefined,
+            ...getDeliveryOrderContactFields(cart),
             expected_payment_method:
               cart.orderType === 'delivery' ? cart.expectedPaymentMethod || undefined : undefined,
             expected_payment_method_id:

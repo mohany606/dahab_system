@@ -8,6 +8,7 @@ import {
   resolveTenantCurrency,
 } from '../countries';
 import { resolveTaxComponents } from '../services/tax-components';
+import { resolveOrderDeliveryContact, resolveReceiptCustomerPhone } from '../lib/delivery-contact';
 import { partnerLinesOf, pushWrappedDetails } from './document-detail-lines';
 import { printLabel, isGeneratedPrintLanguage } from '../print/print-labels.generated';
 import type { PrintConceptId } from '../../shared/print/concepts';
@@ -134,6 +135,7 @@ export function buildBillPrintData(
   const safeLine = (value: unknown): string =>
     safePrinterText(String(value ?? '').replace(/[\r\n\t]+/g, ' '));
   const safeMultiline = (value: unknown): string => safeMultilinePrinterText(String(value ?? ''));
+  const resolvedContact = resolveOrderDeliveryContact(order, bill?.customer);
   return {
     isReprint,
     order: {
@@ -142,7 +144,7 @@ export function buildBillPrintData(
       tableName: safeLine(order?.table?.name),
       onlinePlatform: safeLine(order?.online_platform),
       externalOrderId: safeLine(order?.external_order_id),
-      deliveryAddress: safeMultiline(order?.delivery_address),
+      deliveryAddress: safeMultiline(resolvedContact.address),
       partnerLines: partnerLinesOf(order, safeLine),
       items: items.map((item: any) => ({
         productName: safeLine(
@@ -204,7 +206,7 @@ export function buildBillPrintData(
       instagramHandle: safeLine(business?.instagram_handle),
       footerNote: safeMultiline(business?.footer_note),
       customerName: safeLine(business?.customer_name),
-      customerPhone: safeLine(business?.customer_phone),
+      customerPhone: safeLine(resolveReceiptCustomerPhone(business, order, bill)),
       showName: business?.show_name !== false,
       showAddress: business?.show_address !== false,
       showPhone: business?.show_phone !== false,
@@ -1303,7 +1305,7 @@ export function renderClassicReceiptViaDocument(
   const semanticBusiness = opts.maskCustomerPhone
     ? {
         ...(business || {}),
-        customer_phone: maskPhoneOnReceipt(String(business?.customer_phone ?? '')),
+        customer_phone: maskPhoneOnReceipt(resolveReceiptCustomerPhone(business, order, bill)),
       }
     : business;
   const printData = buildBillPrintData(order, bill, semanticBusiness, opts.isReprint);

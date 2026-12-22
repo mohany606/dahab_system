@@ -10815,6 +10815,7 @@ export const MIGRATIONS: { version: number; name: string; up: () => void }[] = [
   ...extra.migrations141To147(() => db),
   ...extra.migration148(() => db),
   ...extra.migration149(() => db),
+  ...extra.migration150(() => db),
 ];
 
 /** Hosted-checkout attempts, deduped provider events, and owner-configured Manual-confirm methods. */
@@ -11470,6 +11471,7 @@ function createSchema(): void {
       type TEXT DEFAULT 'takeaway',
       delivery_address TEXT DEFAULT NULL,
       expected_payment_method TEXT DEFAULT NULL,
+      delivery_phone TEXT DEFAULT NULL,
       delivery_note TEXT DEFAULT NULL,
       guest_count INTEGER,
       special_instructions TEXT,

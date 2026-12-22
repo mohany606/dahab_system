@@ -1154,7 +1154,9 @@ export const usePrinterStore = create<PrinterState>()(
           // Same rule as the backend route: the delivery override, or the
           // receipt setting when the override is off.
           const slipContact =
-            billDeliveryShowCustomerPhoneAlways || billShowCustomerPhone
+            order.type === 'delivery' ||
+            billDeliveryShowCustomerPhoneAlways ||
+            billShowCustomerPhone
               ? contact
               : { ...contact, phone: '' };
           const slipItems = (orderForPrint.items ?? []).map((item) => ({

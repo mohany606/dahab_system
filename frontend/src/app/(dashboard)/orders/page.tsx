@@ -1648,11 +1648,25 @@ export default function OrdersPage() {
 
   const handlePrintDeliverySlip = async (order: Order) => {
     const customer = order.customer;
-    const phone = customer?.phone
+    const orderPhone = String(order.delivery_phone ?? '').trim();
+    const customerPhone = customer?.phone
       ? customer.country_code && !customer.phone.startsWith(customer.country_code)
         ? `${customer.country_code} ${customer.phone}`
         : customer.phone
       : '';
+    const phone = orderPhone || customerPhone;
+    const address =
+      String(order.delivery_address ?? '').trim() || String(customer?.address ?? '').trim();
+    if (!address) {
+      toast.error(
+        'Delivery address is required. Enter an order address or link a customer with a saved address.',
+      );
+      return;
+    }
+    if (!phone) {
+      toast.error('Delivery phone number is required. Link a customer with a saved phone number.');
+      return;
+    }
     setPrintingSlipOrderId(order.id);
     try {
       const warnings = await printDeliverySlip(order, {
@@ -1660,7 +1674,7 @@ export default function OrdersPage() {
         phone,
         // The order's own address wins; pre-column orders take the fallback,
         // so that is the common case rather than the rare one.
-        address: order.delivery_address || customer?.address || '',
+        address,
       });
       showPrintWarningsToast(warnings);
       toast.success(tOrders('printDeliverySlip'));

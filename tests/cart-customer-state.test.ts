@@ -29,6 +29,10 @@ moduleApi._resolveFilename = function (
 };
 
 const { useCartStore } = require('../frontend/src/store/cart');
+const {
+  getDeliveryOrderContactFields,
+  resolveEffectiveDeliveryContact,
+} = require('../frontend/src/lib/order-attempt');
 const cart = () => useCartStore.getState();
 
 const customerA = {
@@ -40,6 +44,7 @@ const customerA = {
   total_orders: 1,
   total_spent: 25,
   created_at: '',
+  address: '10 Main Street',
 };
 
 cart().clearCart();
@@ -86,7 +91,85 @@ const customerB = {
   total_orders: 2,
   total_spent: 40,
   created_at: '',
+  address: '20 Oak Road',
 };
+
+cart().clearCart();
+cart().setOrderType('delivery');
+cart().setCustomer(customerA);
+assert.equal(cart().customerId, 'cust-a', 'selecting an existing customer links the cart');
+assert.equal(cart().deliveryAddress, '10 Main Street', 'selection fills the delivery address');
+assert.equal(cart().deliveryPhone, customerA.phone, 'selection fills the delivery phone');
+assert.equal(cart().deliveryDetailsOverrideEnabled, false, 'profile contact starts read-only');
+
+cart().setDeliveryDetailsOverrideEnabled(true);
+assert.equal(
+  cart().deliveryAddress,
+  customerA.address,
+  'enabling edits starts with profile address',
+);
+assert.equal(cart().deliveryPhone, customerA.phone, 'enabling edits starts with profile phone');
+cart().setDeliveryAddress('Temporary address');
+cart().setDeliveryPhone('Temporary phone');
+assert.deepEqual(getDeliveryOrderContactFields(cart()), {
+  delivery_address: 'Temporary address',
+  delivery_phone: 'Temporary phone',
+});
+assert.equal(customerA.address, '10 Main Street', 'editing does not mutate the profile address');
+assert.equal(customerA.phone, '+15550001111', 'editing does not mutate the profile phone');
+
+cart().setDeliveryDetailsOverrideEnabled(false);
+assert.deepEqual(resolveEffectiveDeliveryContact(cart()), {
+  address: customerA.address,
+  phone: customerA.phone,
+});
+assert.deepEqual(getDeliveryOrderContactFields(cart()), {});
+
+cart().clearCart();
+cart().setCustomer(customerA);
+cart().setOrderType('delivery');
+assert.equal(
+  cart().deliveryAddress,
+  '10 Main Street',
+  'selecting a delivery type after a customer fills its address',
+);
+assert.equal(
+  cart().deliveryPhone,
+  customerA.phone,
+  'selecting a delivery type after a customer fills its phone',
+);
+
+cart().clearCart();
+cart().setOrderType('delivery');
+cart().loadItems([], null, 'cust-a', 1);
+cart().hydrateCustomer('cust-a', customerA);
+assert.equal(
+  cart().deliveryAddress,
+  '10 Main Street',
+  'hydrating a linked delivery customer fills the active address',
+);
+assert.equal(
+  cart().deliveryPhone,
+  customerA.phone,
+  'hydrating a linked delivery customer fills the active phone',
+);
+
+cart().setDeliveryAddress('One-time address');
+cart().setDeliveryPhone('One-time phone');
+cart().setCustomer({ ...customerA, name: 'Updated Alice' });
+assert.equal(
+  cart().deliveryAddress,
+  'One-time address',
+  'updating the same selected profile keeps the order address override',
+);
+assert.equal(
+  cart().deliveryPhone,
+  'One-time phone',
+  'updating the same selected profile keeps the order phone override',
+);
+cart().setCustomer(null);
+assert.equal(cart().deliveryAddress, 'One-time address', 'clearing a customer keeps overrides');
+assert.equal(cart().deliveryPhone, 'One-time phone', 'clearing a customer keeps phone override');
 
 cart().clearCart();
 cart().loadItems([], 'tbl-hydrate', 'cust-a', 1, '', 'ho-hydrate');

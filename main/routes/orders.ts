@@ -841,7 +841,7 @@ router.get(
           SELECT 1 FROM customers AS search_customer
           WHERE search_customer.id = orders.customer_id
             AND (${customerSearch.join(' OR ')})
-        )
+        )${isPhoneSearch ? '\n        OR (orders.delivery_phone IS NOT NULL AND orders_search_digits_contains(orders.delivery_phone, ?))' : ''}
       )`;
 
         const isPrintableAscii = /^[\x20-\x7E]+$/.test(search) && !/[iI]$/.test(search);
@@ -866,8 +866,9 @@ router.get(
                    OR (phone IS NOT NULL AND orders_search_digits_contains(phone, ?))
                    OR orders_search_contains(name, ?)
               )
+              OR (orders.delivery_phone IS NOT NULL AND orders_search_digits_contains(orders.delivery_phone, ?))
             )`;
-            candidateParams.push(ftsSearch, phoneDigits, phoneDigits, search);
+            candidateParams.push(ftsSearch, phoneDigits, phoneDigits, search, phoneDigits);
           } else {
             candidateClause = `(
               orders.id IN (SELECT rowid FROM orders_search_fts WHERE orders_search_fts MATCH ?)
@@ -882,11 +883,11 @@ router.get(
 
           wheres.push(`(${candidateClause} AND ${udfClause})`);
           params.push(...candidateParams, search, search);
-          if (isPhoneSearch) params.push(phoneDigits, phoneDigits);
+          if (isPhoneSearch) params.push(phoneDigits, phoneDigits, phoneDigits);
         } else {
           wheres.push(udfClause);
           params.push(search, search);
-          if (isPhoneSearch) params.push(phoneDigits, phoneDigits);
+          if (isPhoneSearch) params.push(phoneDigits, phoneDigits, phoneDigits);
         }
       }
       // Filter by UTC day or date range across indexed created_at column.
@@ -1347,7 +1348,10 @@ function insertOrderItems(
 
 interface EditableOrderRow extends EngineChargeOrderRow {
   status: string;
+  type?: string;
   customer_id: string | null;
+  delivery_address?: string | null;
+  delivery_phone?: string | null;
   online_platform: string | null;
   subtotal: number;
   discount_amount: number | null;
@@ -1408,6 +1412,27 @@ interface OrderItemRow {
   inventory_variant_id: string | null;
   recipe_snapshot: string | null;
   updated_at: string;
+}
+
+function resolveDeliveryDetails(
+  order: {
+    type?: unknown;
+    delivery_address?: unknown;
+    delivery_phone?: unknown;
+  },
+  customer?: unknown,
+): { delivery_address?: string | null; delivery_phone?: string | null } {
+  if (order.type !== 'delivery') return {};
+  const customerAddress =
+    customer && typeof customer === 'object' && 'address' in customer ? customer.address : null;
+  const customerPhone =
+    customer && typeof customer === 'object' && 'phone' in customer ? customer.phone : null;
+  return {
+    delivery_address:
+      String(order.delivery_address ?? '').trim() || String(customerAddress ?? '').trim() || null,
+    delivery_phone:
+      String(order.delivery_phone ?? '').trim() || String(customerPhone ?? '').trim() || null,
+  };
 }
 
 function cancelOrderItemAndRestoreStock(
@@ -1611,6 +1636,7 @@ function batchHydrateOrders(db: ReturnType<typeof getDatabase>, orders: any[]) {
     const bill = bills.find((row) => row.payment_status !== 'paid') || bills[0] || null;
     return {
       ...order,
+      ...resolveDeliveryDetails(order, customer),
       items: itemList,
       table,
       customer,
@@ -1993,6 +2019,7 @@ router.post(
         online_platform,
         external_order_id,
         delivery_address,
+        delivery_phone,
         expected_payment_method,
         expected_payment_method_id,
         delivery_note,
@@ -2182,6 +2209,20 @@ router.post(
       const deliveryAddress =
         typeof delivery_address === 'string' ? delivery_address.trim() || null : null;
       if (
+        type === 'delivery' &&
+        delivery_phone !== undefined &&
+        delivery_phone !== null &&
+        typeof delivery_phone !== 'string'
+      ) {
+        return res
+          .status(400)
+          .json(orderRefusal(req, 'delivery_phone must be a string', 'invalid_delivery_phone'));
+      }
+      const deliveryPhone =
+        type === 'delivery' && typeof delivery_phone === 'string'
+          ? delivery_phone.trim() || null
+          : null;
+      if (
         delivery_note !== undefined &&
         delivery_note !== null &&
         typeof delivery_note !== 'string'
@@ -2192,6 +2233,9 @@ router.post(
       }
       // Courier-only details: other order types never store them.
       const isDelivery = type === 'delivery';
+      const isPartnerDelivery =
+        isDelivery &&
+        (req as Request & { internalInvocation?: boolean }).internalInvocation === true;
       const deliveryNote =
         isDelivery && typeof delivery_note === 'string' ? delivery_note.trim() || null : null;
       const onlinePlatform =
@@ -2263,7 +2307,7 @@ router.post(
       try {
         validateDeliveryAddress(db, deliveryAddress);
         validateDeliveryNote(db, deliveryNote);
-        if (isDelivery) {
+        if (isDelivery && !isPartnerDelivery) {
           // An explicit configured-method identity wins over the string contract:
           // a method literally named "Pending" or "Unknown" would otherwise be
           // read back as the sentinel. Its canonical name is stored with the ID.
@@ -2471,13 +2515,15 @@ router.post(
         }
         const orderTableId = tableRow?.id ?? null;
 
-        let validCustomer: { id: string } | undefined;
+        let validCustomer: { id: string; address: string | null; phone: string | null } | undefined;
         if (normalizedCustomerId) {
           validCustomer = db
             .prepare(
-              'SELECT id FROM customers WHERE id = ? AND is_active = 1 AND anonymized_at IS NULL',
+              'SELECT id, address, phone FROM customers WHERE id = ? AND is_active = 1 AND anonymized_at IS NULL',
             )
-            .get(normalizedCustomerId) as { id: string } | undefined;
+            .get(normalizedCustomerId) as
+            | { id: string; address: string | null; phone: string | null }
+            | undefined;
           if (!validCustomer) {
             throw Object.assign(new Error('Selected customer is no longer available'), {
               statusCode: 409,
@@ -2502,16 +2548,35 @@ router.post(
           reservedCustomerId = validReservedCustomer ? validReservedCustomer.id : null;
         }
         const orderCustomerId = validCustomer?.id ?? reservedCustomerId ?? null;
+        if (isDelivery) {
+          const { delivery_address: resolvedAddress, delivery_phone: resolvedPhone } =
+            resolveDeliveryDetails(
+              { type, delivery_address: deliveryAddress, delivery_phone: deliveryPhone },
+              validCustomer,
+            );
+          if (!resolvedAddress) {
+            throw Object.assign(new Error('Delivery address is required'), {
+              statusCode: 400,
+              code: 'delivery_address_required',
+            });
+          }
+          if (!resolvedPhone) {
+            throw Object.assign(new Error('Delivery phone number is required'), {
+              statusCode: 400,
+              code: 'delivery_phone_required',
+            });
+          }
+        }
 
         const orderResult = db
           .prepare(`
-        INSERT INTO orders (order_number, table_id, customer_id, user_id, type, delivery_address, expected_payment_method, expected_payment_method_id, delivery_note, guest_count, special_instructions,
+        INSERT INTO orders (order_number, table_id, customer_id, user_id, type, delivery_address, delivery_phone, expected_payment_method, expected_payment_method_id, delivery_note, guest_count, special_instructions,
           packaging_charge, delivery_charge, packaging_tax_category_id, delivery_tax_category_id,
           service_charge, service_charge_tax_category_id, online_platform, external_order_id,
           scheduled_for, release_status, released_at, release_blocked_reason,
           checkout_stage, dispatch_policy,
           status, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, 'pending', ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, 'pending', ?, ?)
       `)
           .run(
             orderNumber,
@@ -2520,6 +2585,7 @@ router.post(
             authenticatedUserId,
             type,
             deliveryAddress,
+            deliveryPhone,
             expectedPaymentMethod,
             expectedPaymentMethodId,
             deliveryNote,
@@ -2970,6 +3036,18 @@ router.post(
           width: 256,
         });
       }
+      const createCustomer = result.order.customer_id
+        ? (db
+            .prepare('SELECT address, phone FROM customers WHERE id = ?')
+            .get(result.order.customer_id) as
+            | { address: string | null; phone: string | null }
+            | undefined)
+        : null;
+      const responseOrder = {
+        ...result.order,
+        ...resolveDeliveryDetails(result.order, createCustomer),
+        items: result.orderItems,
+      };
 
       if (idempotencyKey && requestHash && qrPayload) {
         try {
@@ -2977,7 +3055,7 @@ router.post(
             'UPDATE order_idempotency SET response_json = ? WHERE user_id = ? AND idempotency_key = ?',
           ).run(
             JSON.stringify({
-              order: Object.assign({}, result.order, { items: result.orderItems }),
+              order: responseOrder,
               qr_payload: qrPayload,
               qr_data_url: qrDataUrl,
             }),
@@ -2990,7 +3068,7 @@ router.post(
       }
 
       res.status(result.idempotentReplay ? 200 : 201).json({
-        order: Object.assign({}, result.order, { items: result.orderItems }),
+        order: responseOrder,
         ...(qrPayload ? { qr_payload: qrPayload, qr_data_url: qrDataUrl } : {}),
       });
     } catch (error: any) {
@@ -4254,6 +4332,86 @@ router.patch(
 );
 
 router.patch(
+  '/:id/delivery-details',
+  orderWriteRateLimit,
+  requirePermission('orders.customer.update'),
+  (req: Request, res: Response) => {
+    try {
+      const db = getDatabase();
+      const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(req.params.id) as
+        | {
+            id: number;
+            type: string;
+            customer_id: string | null;
+            delivery_address: string | null;
+            delivery_phone: string | null;
+          }
+        | undefined;
+      if (!order) {
+        return res.status(404).json({ error: 'Order not found' });
+      }
+      if (order.type !== 'delivery') {
+        return res
+          .status(400)
+          .json({ error: 'Delivery details are only available for delivery orders' });
+      }
+      if (
+        req.body?.delivery_address !== undefined &&
+        req.body.delivery_address !== null &&
+        typeof req.body.delivery_address !== 'string'
+      ) {
+        return res.status(400).json({ error: 'delivery_address must be a string' });
+      }
+      if (
+        req.body?.delivery_phone !== undefined &&
+        req.body.delivery_phone !== null &&
+        typeof req.body.delivery_phone !== 'string'
+      ) {
+        return res.status(400).json({ error: 'delivery_phone must be a string' });
+      }
+      const customer = order.customer_id
+        ? (db
+            .prepare('SELECT address, phone FROM customers WHERE id = ?')
+            .get(order.customer_id) as { address: string | null; phone: string | null } | undefined)
+        : undefined;
+      const addressOverride =
+        req.body?.delivery_address === undefined
+          ? order.delivery_address
+          : typeof req.body.delivery_address === 'string'
+            ? req.body.delivery_address.trim() || null
+            : null;
+      const phoneOverride =
+        req.body?.delivery_phone === undefined
+          ? order.delivery_phone
+          : typeof req.body.delivery_phone === 'string'
+            ? req.body.delivery_phone.trim() || null
+            : null;
+      const { delivery_address: resolvedAddress, delivery_phone: resolvedPhone } =
+        resolveDeliveryDetails(
+          { type: order.type, delivery_address: addressOverride, delivery_phone: phoneOverride },
+          customer,
+        );
+      if (!resolvedAddress) {
+        return res.status(400).json({ error: 'Delivery address is required' });
+      }
+      if (!resolvedPhone) {
+        return res.status(400).json({ error: 'Delivery phone number is required' });
+      }
+      db.prepare(
+        'UPDATE orders SET delivery_address = ?, delivery_phone = ?, updated_at = ? WHERE id = ?',
+      ).run(addressOverride || null, phoneOverride || null, now(), order.id);
+      const updatedOrder = db.prepare('SELECT * FROM orders WHERE id = ?').get(order.id);
+      const [hydrated] = batchHydrateOrders(db, [updatedOrder]);
+      return res.json({ order: hydrated });
+    } catch (error: any) {
+      return res.status(error?.statusCode || 500).json({
+        error: error?.message || 'Could not update delivery details',
+      });
+    }
+  },
+);
+
+router.patch(
   '/:id/customer',
   orderWriteRateLimit,
   requirePermission('orders.customer.update'),
@@ -4329,6 +4487,22 @@ router.patch(
           : null;
         if (customer_id && !customer) {
           throw Object.assign(new Error('Customer not found'), { statusCode: 404 });
+        }
+        if (currentOrder.type === 'delivery') {
+          const { delivery_address: resolvedAddress, delivery_phone: resolvedPhone } =
+            resolveDeliveryDetails(currentOrder, customer);
+          if (!resolvedAddress) {
+            throw Object.assign(new Error('Delivery address is required'), {
+              statusCode: 400,
+              code: 'delivery_address_required',
+            });
+          }
+          if (!resolvedPhone) {
+            throw Object.assign(new Error('Delivery phone number is required'), {
+              statusCode: 400,
+              code: 'delivery_phone_required',
+            });
+          }
         }
 
         const tenantInfo = {
@@ -4570,7 +4744,13 @@ router.patch(
 
       notifyOrderUpdated();
 
-      res.json({ order: { ...updatedOrder, customer } });
+      res.json({
+        order: {
+          ...updatedOrder,
+          ...resolveDeliveryDetails(updatedOrder, customer),
+          customer,
+        },
+      });
     } catch (error: unknown) {
       res.locals.postHogError = error;
       const err = error as { statusCode?: number; message?: string; code?: string };

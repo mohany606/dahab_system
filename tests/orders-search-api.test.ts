@@ -672,6 +672,38 @@ async function main() {
     ]) {
       assertOrThrow(!unpaidNumbers.includes(number), `${number} is excluded from unpaid orders`);
     }
+
+    // Unlinked delivery order searched by order-level delivery_phone (both digits and punctuated).
+    db.prepare(
+      `INSERT INTO orders (order_number, type, status, customer_id, delivery_address, delivery_phone, total, created_at)
+       VALUES (?, 'delivery', 'pending', NULL, ?, ?, 145, '2026-04-12 00:00:00')`,
+    ).run('ORD-DELIVERY-PHONE-ONLY', '77 Oak Lane', '+1 (555) 890-4321');
+
+    for (const query of ['8904321', '(555) 890-4321']) {
+      const deliveryPhoneRes = await api(
+        baseUrl,
+        `/api/orders?search=${encodeURIComponent(query)}`,
+        { headers: owner.authHeader },
+      );
+      assertEqualOrThrow(deliveryPhoneRes.status, 200, `delivery phone search ${query} succeeds`);
+      const matched = deliveryPhoneRes.data.orders.find(
+        (order: any) => order.order_number === 'ORD-DELIVERY-PHONE-ONLY',
+      );
+      assertOrThrow(
+        Boolean(matched),
+        `delivery phone search ${query} returns unlinked delivery order`,
+      );
+      assertEqualOrThrow(
+        matched.delivery_address,
+        '77 Oak Lane',
+        'delivery order returns delivery_address',
+      );
+      assertEqualOrThrow(
+        matched.delivery_phone,
+        '+1 (555) 890-4321',
+        'delivery order returns delivery_phone',
+      );
+    }
   } finally {
     server.close();
     closeDatabase();

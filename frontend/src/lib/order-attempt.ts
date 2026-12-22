@@ -111,16 +111,49 @@ export function clearPostpaidPaymentAttempt(
   }
 }
 
-export interface CartStateForFingerprint {
+interface DeliveryContactState {
+  orderType: string;
+  deliveryAddress?: string | null;
+  deliveryPhone?: string | null;
+  deliveryDetailsOverrideEnabled?: boolean;
+  customer?: { address?: string | null; phone?: string | null } | null;
+}
+
+export function getDeliveryOrderContactFields(cartState: DeliveryContactState): {
+  delivery_address?: string;
+  delivery_phone?: string;
+} {
+  if (cartState.orderType !== 'delivery') return {};
+  const includeOneTimeDetails =
+    !cartState.customer || cartState.deliveryDetailsOverrideEnabled === true;
+  if (!includeOneTimeDetails) return {};
+  const address = cartState.deliveryAddress?.trim();
+  const phone = cartState.deliveryPhone?.trim();
+  return {
+    ...(address ? { delivery_address: address } : {}),
+    ...(phone ? { delivery_phone: phone } : {}),
+  };
+}
+
+export function resolveEffectiveDeliveryContact(cartState: DeliveryContactState): {
+  address: string;
+  phone: string;
+} {
+  const overrides = getDeliveryOrderContactFields(cartState);
+  return {
+    address: overrides.delivery_address || cartState.customer?.address?.trim() || '',
+    phone: overrides.delivery_phone || cartState.customer?.phone?.trim() || '',
+  };
+}
+
+export interface CartStateForFingerprint extends DeliveryContactState {
   tableId: string | null;
   customerId: number | string | null;
-  orderType: string;
   guestCount: number;
   orderNotes?: string | null;
   scheduledFor?: string | null;
   onlinePlatform?: string | null;
   externalOrderId?: string | null;
-  deliveryAddress?: string | null;
   expectedPaymentMethod?: string | null;
   expectedPaymentMethodId?: number | string | null;
   deliveryNote?: string | null;
@@ -145,8 +178,7 @@ export function buildCartFingerprintFromState(
         : undefined,
     online_platform: cartState.orderType === 'online' ? cartState.onlinePlatform : undefined,
     external_order_id: cartState.orderType === 'online' ? cartState.externalOrderId : undefined,
-    delivery_address:
-      cartState.orderType === 'delivery' ? cartState.deliveryAddress || undefined : undefined,
+    ...getDeliveryOrderContactFields(cartState),
     expected_payment_method:
       cartState.orderType === 'delivery' ? cartState.expectedPaymentMethod || undefined : undefined,
     expected_payment_method_id:

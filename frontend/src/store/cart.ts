@@ -21,6 +21,8 @@ interface CartState {
   customerSource: 'explicit' | 'reservation' | null;
   guestCount: number;
   deliveryAddress: string;
+  deliveryPhone: string;
+  deliveryDetailsOverrideEnabled: boolean;
   driveThrough: DriveThroughDraft;
   /** '' is unknown; 'pending', 'cash', 'card', or a custom method name otherwise. */
   expectedPaymentMethod: string;
@@ -74,6 +76,8 @@ interface CartState {
   setReservationCustomer: (customer: Customer | null) => void;
   setGuestCount: (count: number) => void;
   setDeliveryAddress: (address: string) => void;
+  setDeliveryPhone: (phone: string) => void;
+  setDeliveryDetailsOverrideEnabled: (enabled: boolean) => void;
   setExpectedPaymentMethod: (method: string, methodId?: number | null) => void;
   setDeliveryNote: (note: string) => void;
   setOnlinePlatform: (platform: string) => void;
@@ -103,6 +107,8 @@ export const useCartStore = create<CartState>((set, get) => ({
   customerSource: null,
   guestCount: 1,
   deliveryAddress: '',
+  deliveryPhone: '',
+  deliveryDetailsOverrideEnabled: false,
   driveThrough: { ...EMPTY_DRIVE_THROUGH },
   expectedPaymentMethod: '',
   expectedPaymentMethodId: null,
@@ -298,6 +304,8 @@ export const useCartStore = create<CartState>((set, get) => ({
       orderType: 'dine_in',
       driveThrough: { ...EMPTY_DRIVE_THROUGH },
       deliveryAddress: '',
+      deliveryPhone: '',
+      deliveryDetailsOverrideEnabled: false,
       expectedPaymentMethod: '',
       expectedPaymentMethodId: null,
       deliveryNote: '',
@@ -330,6 +338,7 @@ export const useCartStore = create<CartState>((set, get) => ({
           ? state.customer
           : null,
       customerSource: customerId == null ? null : 'explicit',
+      deliveryDetailsOverrideEnabled: false,
       guestCount,
       orderNotes: orderNotes || '',
       scheduledFor: '',
@@ -343,7 +352,12 @@ export const useCartStore = create<CartState>((set, get) => ({
     set((state) => ({
       orderType: type,
       driveThrough: type === 'drive_through' ? state.driveThrough : { ...EMPTY_DRIVE_THROUGH },
-      deliveryAddress: type !== 'delivery' ? '' : state.deliveryAddress,
+      deliveryAddress:
+        type !== 'delivery' ? '' : state.deliveryAddress.trim() || state.customer?.address || '',
+      deliveryPhone:
+        type !== 'delivery' ? '' : state.deliveryPhone.trim() || state.customer?.phone || '',
+      deliveryDetailsOverrideEnabled:
+        type === 'delivery' ? state.deliveryDetailsOverrideEnabled : false,
       expectedPaymentMethod: type !== 'delivery' ? '' : state.expectedPaymentMethod,
       expectedPaymentMethodId: type !== 'delivery' ? null : state.expectedPaymentMethodId,
       deliveryNote: type !== 'delivery' ? '' : state.deliveryNote,
@@ -367,10 +381,22 @@ export const useCartStore = create<CartState>((set, get) => ({
       customerSource: id == null ? null : 'explicit',
     })),
   setCustomer: (customer) =>
-    set({
-      customer,
-      customerId: customer?.id ?? null,
-      customerSource: customer ? 'explicit' : null,
+    set((state) => {
+      const selectedCustomerChanged =
+        customer && (!state.customer || String(state.customer.id) !== String(customer.id));
+      return {
+        customer,
+        customerId: customer?.id ?? null,
+        customerSource: customer ? 'explicit' : null,
+        deliveryDetailsOverrideEnabled:
+          selectedCustomerChanged || !customer ? false : state.deliveryDetailsOverrideEnabled,
+        ...(state.orderType === 'delivery' && selectedCustomerChanged
+          ? {
+              deliveryAddress: customer.address ?? '',
+              deliveryPhone: customer.phone ?? '',
+            }
+          : {}),
+      };
     }),
   hydrateCustomer: (expectedCustomerId, customer) =>
     set((state) => {
@@ -382,18 +408,49 @@ export const useCartStore = create<CartState>((set, get) => ({
       ) {
         return state;
       }
-      return { customer };
+      return {
+        customer,
+        ...(state.orderType === 'delivery'
+          ? {
+              deliveryAddress: state.deliveryAddress.trim() || customer.address || '',
+              deliveryPhone: state.deliveryPhone.trim() || customer.phone || '',
+            }
+          : {}),
+      };
     }),
   setReservationCustomer: (customer) =>
-    set({
-      customer,
-      customerId: customer?.id ?? null,
-      customerSource: customer ? 'reservation' : null,
+    set((state) => {
+      const selectedCustomerChanged =
+        customer && (!state.customer || String(state.customer.id) !== String(customer.id));
+      return {
+        customer,
+        customerId: customer?.id ?? null,
+        customerSource: customer ? 'reservation' : null,
+        deliveryDetailsOverrideEnabled:
+          selectedCustomerChanged || !customer ? false : state.deliveryDetailsOverrideEnabled,
+        ...(state.orderType === 'delivery' && selectedCustomerChanged
+          ? {
+              deliveryAddress: customer.address ?? '',
+              deliveryPhone: customer.phone ?? '',
+            }
+          : {}),
+      };
     }),
   setGuestCount: (count) => set({ guestCount: count }),
   setDriveThrough: (patch) =>
     set((state) => ({ driveThrough: { ...state.driveThrough, ...patch } })),
   setDeliveryAddress: (address) => set({ deliveryAddress: address }),
+  setDeliveryPhone: (phone) => set({ deliveryPhone: phone }),
+  setDeliveryDetailsOverrideEnabled: (enabled) =>
+    set((state) => ({
+      deliveryDetailsOverrideEnabled: enabled,
+      ...(enabled && state.customer
+        ? {
+            deliveryAddress: state.customer.address ?? '',
+            deliveryPhone: state.customer.phone ?? '',
+          }
+        : {}),
+    })),
   setExpectedPaymentMethod: (method, methodId) =>
     set({ expectedPaymentMethod: method, expectedPaymentMethodId: methodId ?? null }),
   setDeliveryNote: (note) => set({ deliveryNote: note }),

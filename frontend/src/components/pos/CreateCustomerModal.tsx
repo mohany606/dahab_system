@@ -20,6 +20,7 @@ import { disambiguateCustomerInput } from '@/lib/customer-disambiguation';
 interface Props {
   initialSearch?: string;
   initialField?: 'phone' | 'name';
+  requireDeliveryContact?: boolean;
   onClose: () => void;
   onCreated: (customer: Customer) => void;
 }
@@ -27,6 +28,7 @@ interface Props {
 export default function CreateCustomerModal({
   initialSearch = '',
   initialField,
+  requireDeliveryContact = false,
   onClose,
   onCreated,
 }: Props) {
@@ -69,6 +71,15 @@ export default function CreateCustomerModal({
   const handleSave = async () => {
     if (!name.trim()) {
       toast.error(t('nameRequired'));
+      return;
+    }
+
+    if (requireDeliveryContact && !phone.trim()) {
+      toast.error(`${t('phone')}: ${t('required')}`);
+      return;
+    }
+    if (requireDeliveryContact && !address.trim()) {
+      toast.error(`${t('customerAddress')}: ${t('required')}`);
       return;
     }
 
@@ -145,6 +156,7 @@ export default function CreateCustomerModal({
             <div className="flex justify-between items-center mb-1">
               <label className="block text-xs font-medium text-muted-foreground">
                 {t('customerName')}
+                <span className="ms-0.5 text-destructive">*</span>
               </label>
               <button
                 type="button"
@@ -159,6 +171,7 @@ export default function CreateCustomerModal({
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
+              required
               className="w-full px-3 py-2 text-sm border border-border rounded-lg focus:ring-2 focus:ring-brand focus:border-brand outline-none"
               autoFocus={!isPhoneInitial}
             />
@@ -166,12 +179,14 @@ export default function CreateCustomerModal({
           <div>
             <label className="block text-xs font-medium text-muted-foreground mb-1">
               {t('phone')}
+              {requireDeliveryContact && <span className="ms-0.5 text-destructive">*</span>}
             </label>
             <input
               type="tel"
               inputMode="tel"
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
+              required={requireDeliveryContact}
               placeholder={dialCode}
               className="w-full px-3 py-2 text-sm border border-border rounded-lg focus:ring-2 focus:ring-brand focus:border-brand outline-none"
               dir="ltr"
@@ -184,12 +199,14 @@ export default function CreateCustomerModal({
               className="block text-xs font-medium text-muted-foreground mb-1"
             >
               {t('customerAddress')}
+              {requireDeliveryContact && <span className="ms-0.5 text-destructive">*</span>}
             </label>
             <input
               id="customer-address"
               type="text"
               value={address}
               onChange={(e) => setAddress(e.target.value)}
+              required={requireDeliveryContact}
               className="w-full min-h-11 px-3 py-2 text-sm border border-border rounded-lg focus:ring-2 focus:ring-brand focus:border-brand outline-none"
             />
           </div>

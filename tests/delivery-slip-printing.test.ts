@@ -318,7 +318,9 @@ test('delivery exception: a receipt still masks the number in both override stat
     order: {
       ...RECEIPT_ORDER,
       type: 'delivery',
-      customer: { name: 'Asha Kumar', phone: FULL_PHONE },
+      delivery_address: FULL_ADDRESS,
+      delivery_phone: FULL_PHONE,
+      customer: { name: 'Asha Kumar', phone: '+91 98888 11111', address: 'Saved profile road' },
     },
   };
   const tenant: any = {
@@ -339,38 +341,28 @@ test('delivery exception: a receipt still masks the number in both override stat
       [],
     );
     const text = escPosToText(Buffer.from(bytes));
-    const shouldShow = shouldShowCustomerNumber({
-      showOnReceipts: false,
-      alwaysForDeliveryOrders,
-      orderType: 'delivery',
-    });
-    if (shouldShow) {
-      // Visible, and masked: decision 2 keeps the last-four mask on receipts.
-      // Visibility and the mask are independent, which is the point of this
-      assert.ok(
-        text.includes(MASKED_PHONE),
-        `override=${alwaysForDeliveryOrders}: the delivery receipt shows the masked number`,
-      );
-      assert.ok(
-        !text.includes(FULL_PHONE),
-        `override=${alwaysForDeliveryOrders}: the receipt never prints the full number`,
-      );
-    } else {
-      assert.ok(
-        !text.includes(MASKED_PHONE),
-        `override=${alwaysForDeliveryOrders}: the delivery receipt withholds the number entirely`,
-      );
-      assert.ok(
-        !text.includes(FULL_PHONE),
-        `override=${alwaysForDeliveryOrders}: and never the full one`,
-      );
-    }
+    assert.ok(
+      text.includes(MASKED_PHONE),
+      `override=${alwaysForDeliveryOrders}: the delivery receipt shows the resolved masked number`,
+    );
+    assert.ok(
+      !text.includes(FULL_PHONE) && !text.includes('+91 98888 11111'),
+      `override=${alwaysForDeliveryOrders}: the receipt never prints an unmasked profile or order number`,
+    );
   }
   for (const alwaysForDeliveryOrders of [true, false]) {
+    const nonDeliveryBill = {
+      ...RECEIPT_BILL,
+      order: {
+        ...RECEIPT_ORDER,
+        type: 'dine_in',
+        customer: { name: 'Asha Kumar', phone: FULL_PHONE },
+      },
+    };
     const text = escPosToText(
       Buffer.from(
         fe.receiptEncoder.buildClassicReceiptBytes(
-          { ...bill, order: { ...bill.order, type: 'dine_in' } } as any,
+          nonDeliveryBill as any,
           tenant,
           {
             paperWidth: 80,
@@ -390,6 +382,101 @@ test('delivery exception: a receipt still masks the number in both override stat
       `override=${alwaysForDeliveryOrders}: and never the full one`,
     );
   }
+});
+
+test('delivery receipt: order contact wins, profile contact is the fallback, and missing contact is refused', () => {
+  const savedOrder = {
+    ...RECEIPT_ORDER,
+    type: 'delivery',
+    delivery_address: '',
+    delivery_phone: '',
+    customer: { name: 'Asha Kumar', phone: '+91 98888 11111', address: 'Saved Profile Road' },
+  };
+  const savedBill = { ...RECEIPT_BILL, order: savedOrder };
+  const savedPrintData = fe.printDocument.buildBillPrintData(savedBill);
+  assert.equal(savedPrintData.order.deliveryAddress, 'Saved Profile Road');
+  assert.equal(savedPrintData.business.customerPhone, '+91 98888 11111');
+  const savedText = escPosToText(
+    Buffer.from(
+      fe.receiptEncoder.buildClassicReceiptBytes(
+        savedBill as any,
+        { business_name: 'Cafe', currency: 'INR', country: 'IN' } as any,
+        { paperWidth: 80 },
+        [],
+      ),
+    ),
+  );
+  assert.ok(savedText.includes('Saved Profile Road'));
+  assert.ok(savedText.includes(fe.printDocument.maskPhoneOnReceipt('+91 98888 11111')));
+  const savedTaxText = escPosToText(
+    Buffer.from(
+      fe.taxBillEncoder.buildTaxBillBytes(savedBill, {
+        business_name: 'Cafe',
+        currency: 'INR',
+        country: 'IN',
+      } as any),
+    ),
+  );
+  assert.ok(savedTaxText.replace(/\s+/g, ' ').includes('Saved Profile Road'));
+  assert.ok(savedTaxText.includes(fe.printDocument.maskPhoneOnReceipt('+91 98888 11111')));
+
+  const overrideOrder = {
+    ...savedOrder,
+    delivery_address: 'Order-Only Road',
+    delivery_phone: FULL_PHONE,
+  };
+  const overrideBill = { ...RECEIPT_BILL, order: overrideOrder };
+  const overridePrintData = fe.printDocument.buildBillPrintData(overrideBill);
+  assert.equal(overridePrintData.order.deliveryAddress, 'Order-Only Road');
+  assert.equal(overridePrintData.business.customerPhone, FULL_PHONE);
+
+  const text = escPosToText(
+    Buffer.from(
+      fe.receiptEncoder.buildClassicReceiptBytes(
+        overrideBill as any,
+        { business_name: 'Cafe', currency: 'INR', country: 'IN' } as any,
+        { paperWidth: 80 },
+        [],
+      ),
+    ),
+  );
+  assert.ok(text.includes('Order-Only Road'));
+  assert.ok(text.includes(MASKED_PHONE));
+  assert.ok(!text.includes('Saved Profile Road'));
+  assert.ok(!text.includes('+91 98888 11111'));
+  const overrideTaxText = escPosToText(
+    Buffer.from(
+      fe.taxBillEncoder.buildTaxBillBytes(overrideBill, {
+        business_name: 'Cafe',
+        currency: 'INR',
+        country: 'IN',
+      } as any),
+    ),
+  );
+  assert.ok(overrideTaxText.replace(/\s+/g, ' ').includes('Order-Only Road'));
+  assert.ok(overrideTaxText.includes(MASKED_PHONE));
+  assert.ok(!overrideTaxText.includes('Saved Profile Road'));
+
+  const missingBill = {
+    ...RECEIPT_BILL,
+    order: {
+      ...savedOrder,
+      customer: { name: 'Asha Kumar', phone: '', address: '' },
+    },
+  };
+  assert.throws(
+    () => fe.printDocument.buildBillPrintData(missingBill),
+    /delivery address and phone number are required/,
+  );
+  assert.throws(
+    () =>
+      fe.taxBillEncoder.buildTaxBillBytes(missingBill, {
+        business_name: 'Cafe',
+        currency: 'INR',
+        country: 'IN',
+      } as any),
+    /delivery address and phone number are required/,
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -921,7 +1008,7 @@ test('delivery slip: an order-recorded address reaches the slip, and an order wi
   );
   assert.match(
     handler,
-    /address: order\.delivery_address \|\| customer\?\.address \|\| ''/,
+    /const address = String\(order\.delivery_address \?\? ''\)\.trim\(\) \|\|/,
     'the slip action prefers the order-recorded address and falls back to the customer record',
   );
 });
@@ -2829,6 +2916,8 @@ test('delivery slip: the delivery note and expected method stay off the kitchen 
   const order = {
     ...RECEIPT_ORDER,
     type: 'delivery',
+    delivery_address: FULL_ADDRESS,
+    delivery_phone: FULL_PHONE,
     special_instructions: '',
     delivery_note: DELIVERY_NOTE,
     expected_payment_method: 'card',
@@ -2930,4 +3019,85 @@ test('delivery slip: the local paths carry the delivery note and the fetched exp
     ),
     'the expected method arrives with the backend payment summary',
   );
+});
+
+test('delivery receipt: bill.customer fallback supplies saved address and masked phone when order.customer is absent', () => {
+  const billOnlyCustomer = {
+    name: 'Asha Kumar',
+    phone: '+91 98888 11111',
+    address: 'Saved Customer Street 42',
+  };
+  const bill: any = {
+    ...RECEIPT_BILL,
+    customer: billOnlyCustomer,
+    order: {
+      ...RECEIPT_ORDER,
+      type: 'delivery',
+      delivery_address: null,
+      delivery_phone: null,
+      customer: null,
+    },
+  };
+  const tenant: any = { business_name: 'Cafe', currency: 'INR', country: 'IN' };
+
+  const printData = fe.printDocument.buildBillPrintData(bill);
+  assert.equal(printData.order.deliveryAddress, 'Saved Customer Street 42');
+  assert.equal(printData.business.customerName, 'Asha Kumar');
+  assert.equal(printData.business.customerPhone, '+91 98888 11111');
+
+  const classicText = escPosToText(
+    Buffer.from(fe.receiptEncoder.buildClassicReceiptBytes(bill, tenant, { paperWidth: 80 }, [])),
+  );
+  assert.ok(classicText.includes('Asha Kumar'), 'classic receipt prints bill.customer name');
+  assert.ok(
+    classicText.includes('Saved Customer Street 42'),
+    'classic receipt prints bill.customer saved address',
+  );
+  assert.ok(
+    classicText.includes(fe.printDocument.maskPhoneOnReceipt('+91 98888 11111')),
+    'classic receipt prints masked bill.customer phone',
+  );
+
+  const taxText = escPosToText(Buffer.from(fe.taxBillEncoder.buildTaxBillBytes(bill, tenant)));
+  assert.ok(taxText.includes('Asha Kumar'), 'tax bill prints bill.customer name');
+  assert.ok(
+    taxText.replace(/\s+/g, ' ').includes('Saved Customer Street 42'),
+    'tax bill prints bill.customer saved address',
+  );
+  assert.ok(
+    taxText.includes(fe.printDocument.maskPhoneOnReceipt('+91 98888 11111')),
+    'tax bill prints masked bill.customer phone',
+  );
+
+  const backendText = escPosToText(
+    formatReceipt(
+      bill.order,
+      bill,
+      { ...RECEIPT_BUSINESS, customer_name: 'Asha Kumar', customer_phone: '' },
+      'classic',
+      42,
+      false,
+      false,
+      undefined,
+      [],
+    ),
+  );
+  assert.ok(
+    backendText.replace(/\s+/g, ' ').includes('Saved Customer Street 42'),
+    'backend classic receipt falls back to bill.customer address',
+  );
+  assert.ok(
+    backendText.includes('+91 98888 11111'),
+    'backend classic receipt falls back to bill.customer phone',
+  );
+
+  const nonDeliveryBill: any = {
+    ...RECEIPT_BILL,
+    customer: billOnlyCustomer,
+    order: { ...RECEIPT_ORDER, type: 'takeaway', delivery_address: null, customer: null },
+  };
+  const nonDeliveryData = fe.printDocument.buildBillPrintData(nonDeliveryBill);
+  assert.equal(nonDeliveryData.business.customerName, 'Asha Kumar');
+  assert.equal(nonDeliveryData.business.customerPhone, '+91 98888 11111');
+  assert.equal(nonDeliveryData.order.deliveryAddress, '');
 });

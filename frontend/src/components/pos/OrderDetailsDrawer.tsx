@@ -7,6 +7,7 @@ import {
   Minus,
   Package,
   Plus,
+  Phone,
   StickyNote,
   Truck,
   Users,
@@ -144,6 +145,28 @@ export function OrderDetailsDrawer({
 
           {cart.orderType === 'delivery' && (
             <>
+              {cart.customer && (
+                <div className="space-y-1">
+                  <button
+                    type="button"
+                    aria-pressed={cart.deliveryDetailsOverrideEnabled}
+                    data-testid="pos-delivery-details-override-toggle"
+                    onClick={() =>
+                      cart.setDeliveryDetailsOverrideEnabled(!cart.deliveryDetailsOverrideEnabled)
+                    }
+                    className="min-h-8 rounded-md text-xs font-medium text-brand hover:underline"
+                  >
+                    {cart.deliveryDetailsOverrideEnabled
+                      ? 'Use saved details'
+                      : 'Edit for this order only'}
+                  </button>
+                  {cart.deliveryDetailsOverrideEnabled && (
+                    <p className="text-xs text-muted-foreground">
+                      Changes apply only to this order and will not update the customer profile.
+                    </p>
+                  )}
+                </div>
+              )}
               <div className="space-y-1.5">
                 <label
                   htmlFor="pos-delivery-address-drawer-input"
@@ -156,10 +179,39 @@ export function OrderDetailsDrawer({
                   id="pos-delivery-address-drawer-input"
                   data-testid="pos-delivery-address-input"
                   type="text"
-                  value={cart.deliveryAddress}
+                  value={
+                    cart.customer && !cart.deliveryDetailsOverrideEnabled
+                      ? (cart.customer.address ?? '')
+                      : cart.deliveryAddress
+                  }
                   onChange={(e) => cart.setDeliveryAddress(e.target.value)}
+                  readOnly={Boolean(cart.customer) && !cart.deliveryDetailsOverrideEnabled}
                   placeholder={t('deliveryAddress')}
-                  className="w-full min-h-10 px-3 py-2 text-sm border border-border bg-card rounded-lg focus:ring-2 focus:ring-brand focus:border-brand outline-none"
+                  className="w-full min-h-10 px-3 py-2 text-sm border border-border bg-card rounded-lg focus:ring-2 focus:ring-brand focus:border-brand outline-none read-only:bg-muted/50"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="pos-delivery-phone-drawer-input"
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground"
+                >
+                  <Phone size={14} className="shrink-0 text-muted-foreground" />
+                  <span>Phone</span>
+                </label>
+                <input
+                  id="pos-delivery-phone-drawer-input"
+                  data-testid="pos-delivery-phone-input"
+                  type="tel"
+                  value={
+                    cart.customer && !cart.deliveryDetailsOverrideEnabled
+                      ? (cart.customer.phone ?? '')
+                      : cart.deliveryPhone
+                  }
+                  onChange={(e) => cart.setDeliveryPhone(e.target.value)}
+                  readOnly={Boolean(cart.customer) && !cart.deliveryDetailsOverrideEnabled}
+                  placeholder={cart.customer?.phone || 'Phone'}
+                  className="w-full min-h-10 px-3 py-2 text-sm border border-border bg-card rounded-lg focus:ring-2 focus:ring-brand focus:border-brand outline-none read-only:bg-muted/50"
                 />
               </div>
 
