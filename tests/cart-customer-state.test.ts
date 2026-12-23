@@ -30,7 +30,10 @@ moduleApi._resolveFilename = function (
 
 const { useCartStore } = require('../frontend/src/store/cart');
 const {
+  buildCartFingerprintFromState,
+  getDeliveryOrderChargeField,
   getDeliveryOrderContactFields,
+  parseDeliveryChargeInput,
   resolveEffectiveDeliveryContact,
 } = require('../frontend/src/lib/order-attempt');
 const cart = () => useCartStore.getState();
@@ -205,6 +208,34 @@ cart().loadItems([], 'tbl-swap-2', 'cust-b', 1, '', 'ho-swap-2');
 cart().hydrateCustomer('cust-a', customerA);
 assert.equal(cart().customerId, 'cust-b', 'stale lookup does not clobber swapped held customerId');
 assert.equal(cart().customer, null, 'stale lookup does not attach mismatched customer object');
+
+cart().clearCart();
+
+// Per-order delivery fee state, parsing, payload gating, and cart fingerprint invalidation.
+assert.deepEqual(parseDeliveryChargeInput(''), { value: 0, valid: true });
+assert.deepEqual(parseDeliveryChargeInput('15.50'), { value: 15.5, valid: true });
+assert.deepEqual(parseDeliveryChargeInput('-5'), { value: 0, valid: false });
+assert.deepEqual(parseDeliveryChargeInput('abc'), { value: 0, valid: false });
+assert.deepEqual(getDeliveryOrderChargeField({ orderType: 'delivery', deliveryCharge: '12.5' }), {
+  delivery_charge: 12.5,
+});
+assert.deepEqual(
+  getDeliveryOrderChargeField({ orderType: 'takeaway', deliveryCharge: '12.5' }),
+  {},
+);
+assert.deepEqual(getDeliveryOrderChargeField({ orderType: 'delivery', deliveryCharge: '0' }), {});
+
+cart().setOrderType('delivery');
+cart().setDeliveryCharge('18.25');
+assert.equal(cart().deliveryCharge, '18.25', 'deliveryCharge persists on delivery cart');
+const fpA = buildCartFingerprintFromState(cart());
+cart().setDeliveryCharge('20.00');
+const fpB = buildCartFingerprintFromState(cart());
+assert.notEqual(fpA, fpB, 'changing deliveryCharge changes the order attempt fingerprint');
+cart().setOrderType('delivery');
+assert.equal(cart().deliveryCharge, '20.00', 're-selecting delivery keeps deliveryCharge');
+cart().setOrderType('takeaway');
+assert.equal(cart().deliveryCharge, '', 'switching away from delivery clears deliveryCharge');
 
 cart().clearCart();
 console.log('✓ cart customer state consistency checks passed');

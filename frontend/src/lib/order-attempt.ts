@@ -1,5 +1,7 @@
 import type { AppendAttemptStorage } from './append-attempt';
 import { orderTypeFields } from './drive-through';
+import { getDeliveryOrderChargeField, parseDeliveryChargeInput } from './delivery-charge';
+export { getDeliveryOrderChargeField, parseDeliveryChargeInput };
 import { ORDER_CREATE_DISPLAY_CODES } from '../../../shared/order-create-display-codes';
 import {
   cartItemToOrderItem,
@@ -115,6 +117,7 @@ interface DeliveryContactState {
   orderType: string;
   deliveryAddress?: string | null;
   deliveryPhone?: string | null;
+  deliveryCharge?: string | number | null;
   deliveryDetailsOverrideEnabled?: boolean;
   customer?: { address?: string | null; phone?: string | null } | null;
 }
@@ -179,6 +182,7 @@ export function buildCartFingerprintFromState(
     online_platform: cartState.orderType === 'online' ? cartState.onlinePlatform : undefined,
     external_order_id: cartState.orderType === 'online' ? cartState.externalOrderId : undefined,
     ...getDeliveryOrderContactFields(cartState),
+    ...getDeliveryOrderChargeField(cartState),
     expected_payment_method:
       cartState.orderType === 'delivery' ? cartState.expectedPaymentMethod || undefined : undefined,
     expected_payment_method_id:

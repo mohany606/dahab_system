@@ -44,6 +44,8 @@ import { cartLineUnitPrice, cartVariantUnitPrice } from '@/lib/cart-price';
 import { tenantCan } from '@/lib/permissions';
 import { CartPriceOverrideModal } from '@/components/pos/CartPriceOverrideModal';
 import { OrderDetailsDrawer } from '@/components/pos/OrderDetailsDrawer';
+import { DeliveryChargeInput } from '@/components/pos/DeliveryChargeInput';
+import { parseDeliveryChargeInput } from '@/lib/delivery-charge';
 import { CHECKOUT_PRIMARY_CTA_CLASS } from './checkout-ui';
 import { calculateAppliedCharges } from '@/lib/charges';
 import { chargesForOrderType, useChargesStore } from '@/store/charges';
@@ -483,10 +485,13 @@ export default function CartPanel({
     optedInIds: cart.optedInChargeIds,
     currencyDecimals: getCurrencyFractionDigits(currentTenant?.currency || ''),
   });
-  const chargeTotal = appliedCharges.reduce(
-    (sum, charge) => sum + (charge.waived ? 0 : charge.amount),
-    0,
-  );
+  const deliveryChargeAmount =
+    !existingOrder && cart.orderType === 'delivery'
+      ? parseDeliveryChargeInput(cart.deliveryCharge).value
+      : 0;
+  const chargeTotal =
+    appliedCharges.reduce((sum, charge) => sum + (charge.waived ? 0 : charge.amount), 0) +
+    deliveryChargeAmount;
   // A charge the merchant left off by default is never applied until the cashier
   // adds it, so it has to be listed here or there is no way to add it.
   const addableCharges = applicableCharges.filter(
@@ -1192,8 +1197,13 @@ export default function CartPanel({
             </span>
           </span>
         </div>
-        {(appliedCharges.length > 0 || addableCharges.length > 0) && (
+        {((!existingOrder && cart.orderType === 'delivery') ||
+          appliedCharges.length > 0 ||
+          addableCharges.length > 0) && (
           <div className="space-y-1 text-[11px] leading-tight" data-testid="cart-charges">
+            {!existingOrder && cart.orderType === 'delivery' && (
+              <DeliveryChargeInput value={cart.deliveryCharge} onChange={cart.setDeliveryCharge} />
+            )}
             {appliedCharges.map((charge) => {
               const definition = applicableCharges.find((c) => c.id === charge.id);
               const isOptional = definition?.is_optional ?? false;
@@ -1256,7 +1266,7 @@ export default function CartPanel({
                 </button>
               </div>
             ))}
-            {appliedCharges.length > 0 && (
+            {(appliedCharges.length > 0 || deliveryChargeAmount > 0) && (
               <div className="flex justify-between text-[11px] leading-tight font-medium">
                 <span>{t('chargesTotal')}</span>
                 <span>{fmt(chargeTotal)}</span>

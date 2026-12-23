@@ -28,6 +28,7 @@ import {
 } from '@/components/ui/sheet';
 import type { CustomPaymentMethod } from '@/lib/payment-methods';
 import { suggestFutureScheduleWallClock } from '@/lib/scheduled-time';
+import { parseDeliveryChargeInput } from '@/lib/delivery-charge';
 import { useCartStore } from '@/store/cart';
 
 interface OrderDetailsDrawerProps {
@@ -59,7 +60,9 @@ export function OrderDetailsDrawer({
   const t = useTranslations('pos');
   const tCommon = useTranslations('common');
   const tOrders = useTranslations('orders');
+  const tReceipt = useTranslations('receipt');
   const tDashboard = useTranslations('dashboard');
+  const parsedDeliveryCharge = parseDeliveryChargeInput(cart.deliveryCharge);
 
   const Icon = orderTypeIcons[cart.orderType];
   const orderTypeLabel =
@@ -212,6 +215,33 @@ export function OrderDetailsDrawer({
                   readOnly={Boolean(cart.customer) && !cart.deliveryDetailsOverrideEnabled}
                   placeholder={cart.customer?.phone || 'Phone'}
                   className="w-full min-h-10 px-3 py-2 text-sm border border-border bg-card rounded-lg focus:ring-2 focus:ring-brand focus:border-brand outline-none read-only:bg-muted/50"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="pos-delivery-charge-drawer-input"
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground"
+                >
+                  <Truck size={14} className="shrink-0 text-muted-foreground" />
+                  <span>{tReceipt('deliveryCharge')}</span>
+                </label>
+                <input
+                  id="pos-delivery-charge-drawer-input"
+                  data-testid="pos-delivery-charge-input"
+                  type="number"
+                  inputMode="decimal"
+                  min="0"
+                  step="any"
+                  value={cart.deliveryCharge}
+                  onChange={(e) => cart.setDeliveryCharge(e.target.value)}
+                  placeholder="0"
+                  aria-invalid={!parsedDeliveryCharge.valid}
+                  className={`w-full min-h-10 px-3 py-2 text-sm tabular-nums border bg-card rounded-lg focus:ring-2 outline-none ${
+                    parsedDeliveryCharge.valid
+                      ? 'border-border focus:ring-brand focus:border-brand'
+                      : 'border-destructive text-destructive focus:ring-destructive'
+                  }`}
                 />
               </div>
 

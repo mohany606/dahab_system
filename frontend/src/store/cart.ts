@@ -22,6 +22,7 @@ interface CartState {
   guestCount: number;
   deliveryAddress: string;
   deliveryPhone: string;
+  deliveryCharge: string;
   deliveryDetailsOverrideEnabled: boolean;
   driveThrough: DriveThroughDraft;
   /** '' is unknown; 'pending', 'cash', 'card', or a custom method name otherwise. */
@@ -77,6 +78,7 @@ interface CartState {
   setGuestCount: (count: number) => void;
   setDeliveryAddress: (address: string) => void;
   setDeliveryPhone: (phone: string) => void;
+  setDeliveryCharge: (charge: string) => void;
   setDeliveryDetailsOverrideEnabled: (enabled: boolean) => void;
   setExpectedPaymentMethod: (method: string, methodId?: number | null) => void;
   setDeliveryNote: (note: string) => void;
@@ -108,6 +110,7 @@ export const useCartStore = create<CartState>((set, get) => ({
   guestCount: 1,
   deliveryAddress: '',
   deliveryPhone: '',
+  deliveryCharge: '',
   deliveryDetailsOverrideEnabled: false,
   driveThrough: { ...EMPTY_DRIVE_THROUGH },
   expectedPaymentMethod: '',
@@ -305,6 +308,7 @@ export const useCartStore = create<CartState>((set, get) => ({
       driveThrough: { ...EMPTY_DRIVE_THROUGH },
       deliveryAddress: '',
       deliveryPhone: '',
+      deliveryCharge: '',
       deliveryDetailsOverrideEnabled: false,
       expectedPaymentMethod: '',
       expectedPaymentMethodId: null,
@@ -338,6 +342,7 @@ export const useCartStore = create<CartState>((set, get) => ({
           ? state.customer
           : null,
       customerSource: customerId == null ? null : 'explicit',
+      deliveryCharge: '',
       deliveryDetailsOverrideEnabled: false,
       guestCount,
       orderNotes: orderNotes || '',
@@ -356,6 +361,7 @@ export const useCartStore = create<CartState>((set, get) => ({
         type !== 'delivery' ? '' : state.deliveryAddress.trim() || state.customer?.address || '',
       deliveryPhone:
         type !== 'delivery' ? '' : state.deliveryPhone.trim() || state.customer?.phone || '',
+      deliveryCharge: type !== 'delivery' ? '' : state.deliveryCharge,
       deliveryDetailsOverrideEnabled:
         type === 'delivery' ? state.deliveryDetailsOverrideEnabled : false,
       expectedPaymentMethod: type !== 'delivery' ? '' : state.expectedPaymentMethod,
@@ -441,6 +447,7 @@ export const useCartStore = create<CartState>((set, get) => ({
     set((state) => ({ driveThrough: { ...state.driveThrough, ...patch } })),
   setDeliveryAddress: (address) => set({ deliveryAddress: address }),
   setDeliveryPhone: (phone) => set({ deliveryPhone: phone }),
+  setDeliveryCharge: (charge) => set({ deliveryCharge: charge }),
   setDeliveryDetailsOverrideEnabled: (enabled) =>
     set((state) => ({
       deliveryDetailsOverrideEnabled: enabled,

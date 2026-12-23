@@ -25,6 +25,7 @@ import {
 } from '../db';
 import type { OrderCreateDisplayCode } from '../lib/order-create-display-codes';
 import { orderCreateDisplayCodeFromError } from '../lib/order-create-display-codes';
+import { validateDeliveryChargeForOrder } from '../lib/charge-validation';
 import { asyncHandler } from '../middleware/async-handler';
 import {
   calculateDocumentTaxes,
@@ -2139,7 +2140,13 @@ router.post(
       let serviceCharge: number;
       try {
         pkgCharge = normalizeChargeAmount(packaging_charge, 'packaging');
-        delCharge = normalizeChargeAmount(delivery_charge, 'delivery');
+        const currencyForCharge = getTenantCurrency();
+        delCharge = validateDeliveryChargeForOrder(
+          normalizeChargeAmount(delivery_charge, 'delivery'),
+          type,
+          getCurrencyFractionDigits(currencyForCharge),
+          getCurrencyMinorUnitFactor(currencyForCharge),
+        );
         serviceCharge = normalizeChargeAmount(service_charge, 'service_charge');
       } catch (error: unknown) {
         res.locals.postHogError = error;
@@ -5491,7 +5498,7 @@ const handleOrderDiscount = asyncHandler(async (req: Request, res: Response) => 
         db.prepare(`
           UPDATE bills SET subtotal = ?, discount_amount = ?, discount_type = ?, discount_value = ?,
             discount_reason = ?, tax_amount = ?, tax_breakdown = ?, tax_snapshot = ?, total = ?, balance = ?,
-            service_charge = ?, packaging_charge = ?, charges_breakdown = ?, round_off = ?,
+            delivery_charge = ?, service_charge = ?, packaging_charge = ?, charges_breakdown = ?, round_off = ?,
             updated_at = ?
           WHERE id = ?
         `).run(
@@ -5505,6 +5512,7 @@ const handleOrderDiscount = asyncHandler(async (req: Request, res: Response) => 
           taxRollup.snapshotJson,
           billTotal,
           newBillBalance,
+          currentOrder.delivery_charge || 0,
           syncedServiceCharge,
           syncedPackagingCharge,
           syncedChargesJson,
