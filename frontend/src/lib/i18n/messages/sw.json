@@ -3115,6 +3115,7 @@
       "dashboard": "Tazama dashibodi ya mmiliki",
       "ordersReadCreate": "Tazama na uunde oda",
       "ordersStatus": "Sasisha hali ya oda",
+      "orderCancelOwnerApproved": "Ghairi maagizo kwa idhini ya mmiliki",
       "ordersCustomerDiscounts": "Badilisha wateja wa oda na mapunguzo",
       "orderItemCancel": "Ghairi bidhaa za oda zinazosubiri",
       "orderItemVoid": "Batilisha bidhaa za oda zinazoendelea (PIN ya meneja inaweza kuhitajika)",

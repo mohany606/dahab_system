@@ -521,11 +521,128 @@ async function verifySubmissionTokenCleanup() {
   console.log('  ✓ submission token cleanup never leaves table navigation stuck after early exits');
 }
 
-verifySubmissionTokenCleanup()
+async function verifyOwnerOrderActions() {
+  const { initialOwnerOrderActionFlow, ownerOrderActionFlowReducer } =
+    require('../frontend/src/lib/owner-order-action-flow') as typeof import('../frontend/src/lib/owner-order-action-flow');
+
+  const editPin = ownerOrderActionFlowReducer(initialOwnerOrderActionFlow, {
+    type: 'open',
+    operation: 'edit',
+  });
+  assert.deepEqual(editPin, { step: 'pin', operation: 'edit' });
+  assert.deepEqual(
+    ownerOrderActionFlowReducer(editPin, { type: 'authorized', authorization: '' }),
+    editPin,
+    'a failed PIN attempt without a grant keeps the operation modal closed',
+  );
+  const editOperation = ownerOrderActionFlowReducer(editPin, {
+    type: 'authorized',
+    authorization: 'single-use-grant',
+  });
+  assert.deepEqual(editOperation, {
+    step: 'operation',
+    operation: 'edit',
+    authorization: 'single-use-grant',
+    invoiceNumber: '',
+  });
+  assert.equal(
+    ownerOrderActionFlowReducer(editOperation, { type: 'pin-closed' }),
+    editOperation,
+    'the PIN modal close callback after successful authorization does not discard the operation',
+  );
+  const invoiceEntered = ownerOrderActionFlowReducer(editOperation, {
+    type: 'invoice-changed',
+    value: 'INV-42',
+  });
+  assert.equal(invoiceEntered.step, 'operation');
+  if (invoiceEntered.step === 'operation') {
+    assert.equal(invoiceEntered.invoiceNumber, 'INV-42');
+  }
+  assert.deepEqual(
+    ownerOrderActionFlowReducer(invoiceEntered, { type: 'operation-closed' }),
+    initialOwnerOrderActionFlow,
+    'closing the operation clears the invoice and authorization',
+  );
+
+  const cancelPin = ownerOrderActionFlowReducer(initialOwnerOrderActionFlow, {
+    type: 'open',
+    operation: 'cancel',
+  });
+  assert.deepEqual(cancelPin, { step: 'pin', operation: 'cancel' });
+  assert.deepEqual(
+    ownerOrderActionFlowReducer(cancelPin, { type: 'pin-closed' }),
+    initialOwnerOrderActionFlow,
+    'cancelling the PIN dialog clears its pending operation',
+  );
+  const cancelOperation = ownerOrderActionFlowReducer(cancelPin, {
+    type: 'authorized',
+    authorization: 'cancel-grant',
+  });
+  assert.equal(cancelOperation.step, 'operation');
+  if (cancelOperation.step === 'operation') {
+    assert.equal(cancelOperation.operation, 'cancel');
+  }
+
+  const fs = require('node:fs') as typeof import('node:fs');
+  const path = require('node:path') as typeof import('node:path');
+  const actionsSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'frontend/src/components/pos/OwnerOrderActions.tsx'),
+    'utf8',
+  );
+  const statusBarSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'frontend/src/components/layout/StatusBar.tsx'),
+    'utf8',
+  );
+  const pinModalSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'frontend/src/components/auth/OwnerPinAuthorizationModal.tsx'),
+    'utf8',
+  );
+  const cancellationSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'frontend/src/components/pos/OwnerOrderCancellation.tsx'),
+    'utf8',
+  );
+  const englishMessages = require('../frontend/src/lib/i18n/messages/en.json');
+  const arabicMessages = require('../frontend/src/lib/i18n/messages/ar.json');
+
+  assert.equal(
+    englishMessages.orders.editItemTitle.replace('{name}', englishMessages.audit.entity.order),
+    'Edit Order',
+  );
+  assert.equal(englishMessages.orders.cancel, 'Cancel Order');
+  assert.equal(
+    arabicMessages.orders.editItemTitle.replace('{name}', arabicMessages.audit.entity.order),
+    'تعديل الطلب',
+  );
+  assert.equal(arabicMessages.orders.cancel, 'إلغاء الطلب');
+  assert.match(actionsSource, /edit: 'order\.edit'/);
+  assert.match(actionsSource, /cancel: 'order\.cancel'/);
+  assert.match(actionsSource, /data-testid="owner-order-edit-button"/);
+  assert.match(actionsSource, /onClick=\{\(\) => openAction\('edit'\)\}/);
+  assert.match(actionsSource, /data-testid="owner-order-cancel-button"/);
+  assert.match(actionsSource, /setCancellationOpen\(true\)/);
+  assert.match(actionsSource, /<OwnerOrderCancellation/);
+  assert.match(actionsSource, /open=\{flow\.step === 'pin'\}/);
+  assert.match(actionsSource, /open=\{flow\.step === 'operation'\}/);
+  assert.match(actionsSource, /tPrint\('invoiceNumber'\)/);
+  assert.doesNotMatch(actionsSource, /tCommon\('notAvailable'\)/);
+  assert.match(cancellationSource, /operation="order\.cancel"/);
+  assert.match(cancellationSource, /data-testid="secure-order-cancel-confirm"/);
+  assert.match(
+    statusBarSource,
+    /pathname === '\/pos' && currentTenant\?\.role === 'cashier' && <OwnerOrderActions \/>/,
+  );
+  assert.match(
+    pinModalSource,
+    /catch \(requestError\) \{[\s\S]*?return;[\s\S]*?onAuthorized\(\s*authorization,/,
+  );
+  console.log('  ✓ localized button labels and Owner PIN action/modal wiring are covered');
+}
+
+Promise.all([verifySubmissionTokenCleanup(), verifyOwnerOrderActions()])
   .then(() => {
     console.log('All POS home view tests passed.');
   })
   .catch((err) => {
     console.error(err);
-    process.exit(1);
+    process.exitCode = 1;
   });

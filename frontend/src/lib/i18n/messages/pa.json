@@ -3115,6 +3115,7 @@
       "dashboard": "ਮਾਲਕ ਡੈਸ਼ਬੋਰਡ ਦੇਖੋ",
       "ordersReadCreate": "ਆਰਡਰ ਦੇਖੋ ਅਤੇ ਬਣਾਓ",
       "ordersStatus": "ਆਰਡਰ ਸਥਿਤੀ ਅੱਪਡੇਟ ਕਰੋ",
+      "orderCancelOwnerApproved": "ਮਾਲਕ ਦੀ ਪ੍ਰਵਾਨਗੀ ਨਾਲ ਆਰਡਰ ਰੱਦ ਕਰੋ",
       "ordersCustomerDiscounts": "ਆਰਡਰ ਗਾਹਕ ਅਤੇ ਛੋਟਾਂ ਬਦਲੋ",
       "orderItemCancel": "ਬਕਾਇਆ ਆਰਡਰ ਆਈਟਮਾਂ ਰੱਦ ਕਰੋ",
       "orderItemVoid": "ਚੱਲ ਰਹੀਆਂ ਆਰਡਰ ਆਈਟਮਾਂ ਰੱਦ (ਵੌਇਡ) ਕਰੋ (ਮੈਨੇਜਰ ਪਿੰਨ ਲੋੜੀਂਦਾ ਹੋ ਸਕਦਾ ਹੈ)",

@@ -53,6 +53,7 @@ import {
 } from '@/lib/discount-settings';
 import { ApproverSelect } from '@/components/ApproverSelect';
 import { useManagerApprovers } from '@/hooks/useManagerApprovers';
+import { OwnerPinAuthorizationModal } from '@/components/auth/OwnerPinAuthorizationModal';
 
 interface LoyaltySettings {
   loyalty_enabled: boolean;
@@ -71,6 +72,7 @@ export interface PrepaidDiscount {
   reason?: string;
   override_pin?: string;
   approver_id?: string;
+  authorization?: string;
   free_comp?: boolean;
 }
 
@@ -238,6 +240,9 @@ export default function PrepaidCheckoutModal({
   const [discountRequiresApproval, setDiscountRequiresApproval] = useState(false);
   const [discountPin, setDiscountPin] = useState('');
   const [discountApproverId, setDiscountApproverId] = useState<string | null>(null);
+  const [discountAuthorizationOpen, setDiscountAuthorizationOpen] = useState(false);
+  const [discountAuthorizationOperation, setDiscountAuthorizationOperation] =
+    useState('order.discount.apply');
   const freeCompDiscountDraft = useRef<{
     type: DiscountType;
     value: string;
@@ -782,7 +787,7 @@ export default function PrepaidCheckoutModal({
     return [];
   })();
 
-  const handleConfirm = (paymentRows = payments) => {
+  const handleConfirm = (paymentRows = payments, discountAuthorization?: string) => {
     if (inFlightRef.current || locked) return;
     if (hasInvalidFixedDiscount) {
       toast.error(unitAdapter.maxDecimals === 0 ? t('fixedDiscountMinimum') : t('discountInvalid'));
@@ -848,18 +853,14 @@ export default function PrepaidCheckoutModal({
         return;
       }
     }
-    const effectiveDiscountApproverId = discountApproverId ?? managerApprovers.selectedApproverId;
-    if ((freeCompSelected || preview.discountAmount > 0) && discountNeedsApprovalPin) {
-      if (
-        !discountPin ||
-        managerApprovers.loading ||
-        managerApprovers.loadFailed ||
-        managerApprovers.approvers.length === 0 ||
-        !effectiveDiscountApproverId
-      ) {
-        toast.error(t('managerPinRequired'));
-        return;
-      }
+    const discountNeedsOwnerAuthorization =
+      (freeCompSelected || preview.discountAmount > 0) && !committedInitialDiscountUnchanged;
+    if (discountNeedsOwnerAuthorization && !discountAuthorization) {
+      setDiscountAuthorizationOperation(
+        freeCompSelected ? 'order.item.discount.apply' : 'order.discount.apply',
+      );
+      setDiscountAuthorizationOpen(true);
+      return;
     }
     if (
       !freeCompSelected &&
@@ -890,22 +891,14 @@ export default function PrepaidCheckoutModal({
           value: 100,
           reason: 'Free/Comp',
           free_comp: true,
-          override_pin: discountNeedsApprovalPin && discountPin ? discountPin : undefined,
-          approver_id:
-            discountNeedsApprovalPin && discountPin
-              ? effectiveDiscountApproverId || undefined
-              : undefined,
+          authorization: discountAuthorization,
         }
       : preview.discountAmount > 0
         ? {
             type: discountType,
             value: previewDiscount?.value ?? 0,
             reason: discountReason || undefined,
-            override_pin: discountNeedsApprovalPin && discountPin ? discountPin : undefined,
-            approver_id:
-              discountNeedsApprovalPin && discountPin
-                ? effectiveDiscountApproverId || undefined
-                : undefined,
+            authorization: discountAuthorization,
           }
         : null;
 
@@ -1018,7 +1011,7 @@ export default function PrepaidCheckoutModal({
         ? t('calculatingTax')
         : t('confirmPaymentAmount', { amount: currencyFmt(remaining) });
 
-  const handlePrimarySubmit = () => {
+  const handlePrimarySubmit = (discountAuthorization?: string) => {
     if (inFlightRef.current || failure?.terminal) return;
     if (recovery && !recovery.statusChecked && onCheckRecovery) {
       inFlightRef.current = true;
@@ -1039,7 +1032,7 @@ export default function PrepaidCheckoutModal({
           setProcessing(false);
         });
     } else {
-      handleConfirm();
+      handleConfirm(undefined, discountAuthorization);
     }
   };
 
@@ -2280,7 +2273,7 @@ export default function PrepaidCheckoutModal({
               statusBanner={stationStatusBanner}
             >
               <Button
-                onClick={handlePrimarySubmit}
+                onClick={() => handlePrimarySubmit()}
                 data-tour="pos-pay"
                 disabled={confirmDisabled}
                 className={`h-11 w-full shrink-0 rounded-xl text-base font-semibold transition-colors sm:h-12 [@media(max-height:660px)]:h-11 ${CHECKOUT_PRIMARY_CTA_CLASS}`}
@@ -2292,6 +2285,16 @@ export default function PrepaidCheckoutModal({
           </div>
         </div>
       </div>
+      <OwnerPinAuthorizationModal
+        open={discountAuthorizationOpen}
+        operation={discountAuthorizationOperation}
+        title="Authorize discount"
+        onClose={() => setDiscountAuthorizationOpen(false)}
+        onAuthorized={(authorization) => {
+          setDiscountAuthorizationOpen(false);
+          handlePrimarySubmit(authorization);
+        }}
+      />
     </div>
   );
 }

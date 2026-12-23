@@ -91,6 +91,7 @@ import { PriceOverrideModal } from '@/components/orders/PriceOverrideModal';
 import { useOrdersLayoutPreference } from '@/hooks/useOrdersLayout';
 import { useManagerApprovers } from '@/hooks/useManagerApprovers';
 import { ApproverSelect } from '@/components/ApproverSelect';
+import { OwnerPinAuthorizationModal } from '@/components/auth/OwnerPinAuthorizationModal';
 
 type OrdersKey = keyof AppConfig['Messages']['orders'];
 
@@ -334,6 +335,7 @@ export default function OrdersPage() {
   const [discountRequiresApproval, setDiscountRequiresApproval] = useState(false);
   const [discountPin, setDiscountPin] = useState('');
   const [discountApproverId, setDiscountApproverId] = useState<string | null>(null);
+  const [discountAuthorizationOpen, setDiscountAuthorizationOpen] = useState(false);
 
   // Manager approver list for privileged write approvals
   const managerApprovers = useManagerApprovers();
@@ -1832,7 +1834,7 @@ export default function OrdersPage() {
     }
   };
 
-  const handleApplyDiscount = async () => {
+  const handleApplyDiscount = async (authorization?: string) => {
     if (!discountModal) return;
 
     if (
@@ -1844,20 +1846,9 @@ export default function OrdersPage() {
       return;
     }
 
-    const effectiveApproverId = discountApproverId ?? managerApprovers.selectedApproverId;
-
-    // Check if PIN is required
-    if (discountRequiresApproval && normalizedDiscountValue > 0) {
-      if (
-        !discountPin ||
-        managerApprovers.loading ||
-        managerApprovers.loadFailed ||
-        managerApprovers.approvers.length === 0 ||
-        !effectiveApproverId
-      ) {
-        toast.error(tOrders('managerPinRequired'));
-        return;
-      }
+    if (!authorization) {
+      setDiscountAuthorizationOpen(true);
+      return;
     }
     if (normalizedDiscountValue > 0 && !isDiscountTypeAllowed(discountMode, discountModal.type)) {
       toast.error(tOrders('discountFailed'));
@@ -1872,12 +1863,7 @@ export default function OrdersPage() {
           discount_type: discountModal.type,
           discount_value: normalizedDiscountValue,
           discount_reason: discountModal.reason || undefined,
-          override_pin:
-            discountRequiresApproval && normalizedDiscountValue > 0 ? discountPin : undefined,
-          approver_id:
-            discountRequiresApproval && normalizedDiscountValue > 0
-              ? effectiveApproverId || undefined
-              : undefined,
+          authorization,
         },
         { headers: operationHeaders(operationId) },
       );
@@ -3021,6 +3007,18 @@ export default function OrdersPage() {
         </div>
       )}
 
+      <OwnerPinAuthorizationModal
+        open={discountAuthorizationOpen}
+        operation="order.discount.apply"
+        orderId={discountModal?.order.id}
+        title="Authorize discount"
+        onClose={() => setDiscountAuthorizationOpen(false)}
+        onAuthorized={(authorization) => {
+          setDiscountAuthorizationOpen(false);
+          void handleApplyDiscount(authorization);
+        }}
+      />
+
       {/* Discount Modal */}
       {discountModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
@@ -3193,16 +3191,8 @@ export default function OrdersPage() {
               </Button>
               <Button
                 size="sm"
-                onClick={handleApplyDiscount}
-                disabled={
-                  discountModal.value <= 0 ||
-                  (discountRequiresApproval &&
-                    (!discountPin ||
-                      managerApprovers.loading ||
-                      managerApprovers.loadFailed ||
-                      managerApprovers.approvers.length === 0 ||
-                      !(discountApproverId ?? managerApprovers.selectedApproverId)))
-                }
+                onClick={() => void handleApplyDiscount()}
+                disabled={discountModal.value <= 0}
                 className="bg-purple-600 hover:bg-purple-700 text-white"
               >
                 <Percent size={14} className="me-1.5" />

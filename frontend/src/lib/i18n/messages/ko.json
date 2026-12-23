@@ -3115,6 +3115,7 @@
       "dashboard": "사장님 대시보드 보기",
       "ordersReadCreate": "주문 보기 및 생성",
       "ordersStatus": "주문 상태 변경",
+      "orderCancelOwnerApproved": "소유자 승인으로 주문 취소",
       "ordersCustomerDiscounts": "주문 고객 및 할인 변경",
       "orderItemCancel": "대기 중인 주문 항목 취소",
       "orderItemVoid": "진행 중인 주문 항목 삭제(관리자 PIN 필요할 수 있음)",

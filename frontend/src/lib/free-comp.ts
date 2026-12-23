@@ -9,6 +9,7 @@ export interface PrepaidDiscountRequest {
   reason?: string;
   override_pin?: string;
   approver_id?: string;
+  authorization?: string;
   free_comp?: boolean;
 }
 
@@ -30,6 +31,7 @@ export async function applyFreeCompToOrder(
   options: {
     override_pin?: string;
     approver_id?: string;
+    authorization?: string;
     headers?: Record<string, string>;
   } = {},
 ): Promise<void> {
@@ -50,6 +52,7 @@ export async function applyFreeCompToOrder(
         free_comp: true,
         override_pin: options.override_pin,
         approver_id: options.approver_id,
+        authorization: options.authorization,
       },
       config,
     );
@@ -65,6 +68,7 @@ export async function applyPrepaidDiscount(
     await applyFreeCompToOrder(orderId, {
       override_pin: discount.override_pin,
       approver_id: discount.approver_id,
+      authorization: discount.authorization,
       headers,
     });
     return;
@@ -78,6 +82,7 @@ export async function applyPrepaidDiscount(
       discount_reason: discount?.reason,
       override_pin: discount?.override_pin,
       approver_id: discount?.approver_id,
+      authorization: discount?.authorization,
     },
     { headers },
   );

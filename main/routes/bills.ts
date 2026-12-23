@@ -29,6 +29,10 @@ import * as whatsapp from '../services/whatsapp';
 import { hasPermission, requirePermission } from '../services/authorization';
 import { ROLE_ACCESS, hasRole } from '../../shared/role-permissions';
 import {
+  consumeOwnerPinAuthorization,
+  validateOwnerPinAuthorization,
+} from '../services/owner-pin-authorization';
+import {
   assertScheduledOrderUnpaidForEdit,
   hasRecordedOrderPayment,
   isScheduledOrderRow,
@@ -4199,7 +4203,8 @@ router.post(
   asyncHandler(async (req: Request, res: Response) => {
     let operationCommitted = false;
     try {
-      const { type, value, reason, override_pin, approver_id, user_id, manager_id } = req.body;
+      const { type, value, reason, authorization, override_pin, approver_id, user_id, manager_id } =
+        req.body;
       const suppliedApproverIds = [approver_id, manager_id, user_id]
         .filter((val) => val !== undefined && val !== null && String(val).trim() !== '')
         .map((val) => String(val).trim());
@@ -4317,88 +4322,17 @@ router.post(
           );
       }
 
-      // Check if approval is required
+      // Every manual bill discount, including removal, requires a single-use
+      // Owner grant. Legacy inline manager PIN fields are not authorization.
       let approvedByUserId: string | undefined;
-      let preVerifiedPinHash: string | undefined;
-      const requiresApproval = getSettingValue('discount_requires_approval') === 'true';
-      if (requiresApproval && value > 0) {
-        const { override_pin } = req.body;
-        if (!override_pin) {
-          return res
-            .status(403)
-            .json({ error: 'Manager PIN required for discounts', requiresApproval: true });
-        }
-        const canonicalIp = normalizeIpForPinRateLimit(clientIp);
-        const rateLimitKey = `pin:${canonicalIp}:bill-discount`;
-        if (isPinRateLimited(rateLimitKey)) {
-          return res.status(429).json({ error: 'Too many PIN attempts. Try again in 15 minutes.' });
-        }
-        if (typeof override_pin !== 'string' || !/^\d{4,6}$/.test(override_pin)) {
-          checkPinRateLimit(rateLimitKey);
-          return res.status(403).json({ error: 'Invalid manager PIN' });
-        }
-        const managerId = explicitApproverId;
-        type ManagerCandidate = { id: string; role: string; pin_hash: string | null };
-        const verifiedResult = await withPinVerificationLock(rateLimitKey, async () => {
-          if (isPinRateLimited(rateLimitKey)) {
-            return { rateLimited: true };
-          }
-          let user: ManagerCandidate | null = null;
-          if (managerId) {
-            const candidate = db
-              .prepare(
-                "SELECT id, role, pin_hash FROM users WHERE id = ? AND role IN ('owner', 'manager') AND pin_hash IS NOT NULL AND is_active = 1",
-              )
-              .get(managerId) as ManagerCandidate | undefined;
-            if (
-              candidate &&
-              hasRole(candidate.role, ROLE_ACCESS.ownerManager) &&
-              hasPermission(candidate.id, 'bills.discount.apply') &&
-              candidate.pin_hash &&
-              (await verifyPinAsync(candidate.pin_hash, override_pin))
-            ) {
-              user = candidate;
-            }
-          } else {
-            const managers = db
-              .prepare(
-                "SELECT id, role, pin_hash FROM users WHERE role IN ('owner', 'manager') AND pin_hash IS NOT NULL AND is_active = 1",
-              )
-              .all() as ManagerCandidate[];
-            for (const u of managers) {
-              if (
-                hasRole(u.role, ROLE_ACCESS.ownerManager) &&
-                hasPermission(u.id, 'bills.discount.apply') &&
-                u.pin_hash &&
-                (await verifyPinAsync(u.pin_hash, override_pin))
-              ) {
-                user = u;
-                break;
-              }
-            }
-          }
-          if (!user) {
-            checkPinRateLimit(rateLimitKey);
-            return { user: null };
-          }
-          clearPinRateLimit(rateLimitKey);
-          return { user };
-        });
-
-        if (verifiedResult.rateLimited) {
-          return res.status(429).json({ error: 'Too many PIN attempts. Try again in 15 minutes.' });
-        }
-        if (!verifiedResult.user) {
-          return res.status(403).json({ error: 'Invalid manager PIN' });
-        }
-        approvedByUserId = verifiedResult.user.id;
-        preVerifiedPinHash = verifiedResult.user.pin_hash ?? undefined;
+      const actorId = String((req as Request & { user?: { userId?: string } }).user?.userId || '');
+      const sessionId = String((req as Request & { user?: { jti?: string } }).user?.jti || '');
+      if (!actorId || !sessionId || typeof authorization !== 'string' || !authorization) {
+        return res.status(403).json({ error: 'Valid Owner authorization is required' });
       }
 
       let preVerifiedKitchenManager: { id: string; verifiedPinHash: string } | null = null;
-      if (approvedByUserId && preVerifiedPinHash) {
-        preVerifiedKitchenManager = { id: approvedByUserId, verifiedPinHash: preVerifiedPinHash };
-      } else if (override_pin) {
+      if (override_pin) {
         const initialKitchenStatus = checkKitchenDeliveryStatus(
           db,
           bill.order_id,
@@ -4498,23 +4432,26 @@ router.post(
       const pack = getActiveCountryPack(tenantInfo.country);
 
       const updatedBill = withTxn(() => {
-        if (approvedByUserId && preVerifiedPinHash) {
-          const approver = db
-            .prepare(
-              "SELECT id, role, pin_hash, is_active FROM users WHERE id = ? AND role IN ('owner', 'manager')",
-            )
-            .get(approvedByUserId) as
-            | { id: string; role: string; pin_hash: string | null; is_active: number }
-            | undefined;
-          if (
-            !approver ||
-            approver.is_active !== 1 ||
-            !hasRole(approver.role, ROLE_ACCESS.ownerManager) ||
-            !hasPermission(approver.id, 'bills.discount.apply') ||
-            approver.pin_hash !== preVerifiedPinHash
-          ) {
-            throw Object.assign(new Error('Invalid manager PIN'), { statusCode: 403 });
-          }
+        const authContext = {
+          userId: actorId,
+          sessionId,
+          operation: 'bill.discount.apply',
+          orderId: String(bill.order_id),
+        };
+        const ownerGrant = validateOwnerPinAuthorization(authorization, authContext);
+        if (!ownerGrant) {
+          throw Object.assign(new Error('Valid Owner authorization is required'), {
+            statusCode: 403,
+          });
+        }
+        approvedByUserId = ownerGrant.ownerId;
+        const owner = db
+          .prepare("SELECT id FROM users WHERE id = ? AND role = 'owner' AND is_active = 1")
+          .get(ownerGrant.ownerId);
+        if (!owner || !consumeOwnerPinAuthorization(authorization, authContext)) {
+          throw Object.assign(new Error('Valid Owner authorization is required'), {
+            statusCode: 403,
+          });
         }
 
         // Re-read current bill and order under transaction lock to prevent financial state races

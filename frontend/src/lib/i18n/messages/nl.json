@@ -3115,6 +3115,7 @@
       "dashboard": "Bekijk het eigenarendashboard",
       "ordersReadCreate": "Bekijk en maak bestellingen",
       "ordersStatus": "Bestelstatus bijwerken",
+      "orderCancelOwnerApproved": "Bestellingen annuleren met toestemming van de eigenaar",
       "ordersCustomerDiscounts": "Wijzig bestelling klanten en kortingen",
       "orderItemCancel": "Annuleer lopende bestellingsitems",
       "orderItemVoid": "Bestellingen die in behandeling zijn, annuleren (manager-PIN kan vereist zijn)",

@@ -3115,6 +3115,7 @@
       "dashboard": "Duba shafin gudanarwa na mai shago",
       "ordersReadCreate": "Duba kuma ƙirƙiri ododi",
       "ordersStatus": "Sabunta matsayin oda",
+      "orderCancelOwnerApproved": "Soke oda da amincewar mai shi",
       "ordersCustomerDiscounts": "Sauya abokan ciniki da rangwamen oda",
       "orderItemCancel": "Soke kayayyakin oda masu jira",
       "orderItemVoid": "Soke kayayyakin oda da ake kan yi (ana iya buƙatar PIN na manaja)",

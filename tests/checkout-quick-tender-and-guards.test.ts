@@ -2076,6 +2076,12 @@ async function testReviewFixRegressions() {
       const discountPromise = applyDiscountBtn.props.onClick();
       tree = closeGuardHarness.renderAndSettle(PaymentModal, guardProps);
 
+      const approval = collectElements(tree, (el) => el.props?.open && typeof el.props?.onAuthorized === 'function')[0];
+      assert.ok(approval, 'Discount requires Owner authorization before patching');
+      assert.equal(resolveDiscountPatch, undefined, 'No discount patch before authorization');
+      approval.props.onAuthorized('test-discount-grant');
+      await flushMicrotasks();
+      tree = closeGuardHarness.renderAndSettle(PaymentModal, guardProps);
       const closeBtnDuringPatch = collectElements(
         tree,
         (el) => el.type === 'button' && el.props?.['aria-label'] === 'close',
@@ -2095,6 +2101,7 @@ async function testReviewFixRegressions() {
 
       resolveDiscountPatch({ data: { bill: { ...bill, total: 36, balance: 36 } } });
       await discountPromise;
+      await flushMicrotasks();
       tree = closeGuardHarness.renderAndSettle(PaymentModal, guardProps);
       const closeBtnAfterPatch = collectElements(
         tree,
@@ -3052,6 +3059,11 @@ async function testPrincipalUxErgonomicsAndCompletionParity() {
           typeof el.props?.onClick === 'function' && String(el.props?.children) === 'applyDiscount',
       )[0];
       await applyDiscBtn.props.onClick();
+      tree = renderPm();
+      const pinApproval = collectElements(tree, (el) => el.props?.open && typeof el.props?.onAuthorized === 'function')[0];
+      assert.ok(pinApproval, 'Discount requires Owner authorization');
+      pinApproval.props.onAuthorized('test-discount-grant');
+      await flushMicrotasks();
       tree = renderPm();
       assert.ok(
         !renderToStaticMarkup(tree).includes('5%'),
@@ -5301,7 +5313,7 @@ async function testDiscountPinErrorAndStatusStripRecovery() {
         },
         apiPatch: async (url: string, body: any) => {
           if (!String(url).includes('/discount')) return { data: {} };
-          if (body.override_pin !== '1234') {
+          if (body.authorization !== 'renewed-test-grant') {
             throw {
               response: {
                 status: 403,
@@ -5381,6 +5393,11 @@ async function testDiscountPinErrorAndStatusStripRecovery() {
       assert.ok(applyBtn, 'Apply Discount submit button found');
       await applyBtn.props.onClick();
       tree = renderPm();
+      const pinApproval = collectElements(tree, (el) => el.props?.open && typeof el.props?.onAuthorized === 'function')[0];
+      assert.ok(pinApproval, 'Discount requires Owner authorization');
+      pinApproval.props.onAuthorized('test-discount-grant');
+      await flushMicrotasks();
+      tree = renderPm();
 
       const errorStrip = collectElements(
         tree,
@@ -5417,6 +5434,11 @@ async function testDiscountPinErrorAndStatusStripRecovery() {
       )[0];
       assert.ok(retryApplyBtn, 'Retry Apply Discount submit button found');
       await retryApplyBtn.props.onClick();
+      tree = renderPm();
+      const retryPinApproval = collectElements(tree, (el) => el.props?.open && typeof el.props?.onAuthorized === 'function')[0];
+      assert.ok(retryPinApproval, 'Discount requires Owner authorization');
+      retryPinApproval.props.onAuthorized('renewed-test-grant');
+      await flushMicrotasks();
       tree = renderPm();
 
       const clearedStrip = collectElements(

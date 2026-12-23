@@ -36,6 +36,7 @@ import UpdateBadge from './UpdateBadge';
 import { Ltr } from './Ltr';
 import { StatusBarAttentionChip, StatusBarServicesCard } from './StatusBarServicesCard';
 import { StatusBarOnboardingSlot } from '@/components/onboarding/GettingStartedHost';
+import OwnerOrderActions from '@/components/pos/OwnerOrderActions';
 import { cn, normalizePathname } from '@/lib/utils';
 import type { ElectronStatus } from '@/types/electron';
 import {
@@ -612,6 +613,7 @@ export default function StatusBar({ showUpdateBadge = true }: { showUpdateBadge?
               </span>
             )}
           </div>
+          {pathname === '/pos' && currentTenant?.role === 'cashier' && <OwnerOrderActions />}
           <StatusBarOnboardingSlot />
         </div>
 

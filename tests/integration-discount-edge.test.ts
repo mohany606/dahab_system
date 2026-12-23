@@ -33,6 +33,19 @@ const {
 
 const { orderRoutes } = require('../main/routes/orders');
 const { billRoutes } = require('../main/routes/bills');
+const { createOwnerPinAuthorization } = require('../main/services/owner-pin-authorization');
+
+function grant(operation: string, orderId: string): string {
+  return createOwnerPinAuthorization(
+    {
+      userId: 'owner-test-001',
+      sessionId: 'owner-test-session',
+      operation,
+      orderId: String(orderId),
+    },
+    'owner-test-001',
+  ).token;
+}
 
 async function main() {
   console.log('Integration Test: Discount Edge Cases');
@@ -91,7 +104,7 @@ async function main() {
     const item1Id = items[0].id;
     const itemDiscountRes = await api(baseUrl, `/api/orders/${orderIdA}/items/${item1Id}/discount`, {
       method: 'PATCH',
-      body: { discount_type: 'amount', discount_value: 50 },
+      body: { discount_type: 'amount', discount_value: 50, authorization: grant('order.item.discount.apply', orderIdA) },
       headers: authHeader,
     });
     assertEqual(itemDiscountRes.status, 200, 'item discount applied');
@@ -104,7 +117,7 @@ async function main() {
     // Apply 10% order-level discount
     const orderDiscountRes = await api(baseUrl, `/api/orders/${orderIdA}/discount`, {
       method: 'PATCH',
-      body: { discount_type: 'percentage', discount_value: 10 },
+      body: { discount_type: 'percentage', discount_value: 10, authorization: grant('order.discount.apply', orderIdA) },
       headers: authHeader,
     });
     assertEqual(orderDiscountRes.status, 200, 'order discount applied');
@@ -136,7 +149,7 @@ async function main() {
     // Try to apply 60% discount (max is 25% by default)
     const tooHighDiscount = await api(baseUrl, `/api/orders/${orderIdB}/discount`, {
       method: 'PATCH',
-      body: { discount_type: 'percentage', discount_value: 60 },
+      body: { discount_type: 'percentage', discount_value: 60, authorization: grant('order.discount.apply', orderIdB) },
       headers: authHeader,
     });
     assertEqual(tooHighDiscount.status, 400, '60% discount rejected (400)');
@@ -145,7 +158,7 @@ async function main() {
     // Try amount discount exceeding configured max (₹100)
     const tooHighAmount = await api(baseUrl, `/api/orders/${orderIdB}/discount`, {
       method: 'PATCH',
-      body: { discount_type: 'amount', discount_value: 999 },
+      body: { discount_type: 'amount', discount_value: 999, authorization: grant('order.discount.apply', orderIdB) },
       headers: authHeader,
     });
     assertEqual(tooHighAmount.status, 400, '₹999 amount discount rejected (400)');
@@ -154,7 +167,7 @@ async function main() {
     // Verify valid discount still works (within limits)
     const validDiscount = await api(baseUrl, `/api/orders/${orderIdB}/discount`, {
       method: 'PATCH',
-      body: { discount_type: 'percentage', discount_value: 25 },
+      body: { discount_type: 'percentage', discount_value: 25, authorization: grant('order.discount.apply', orderIdB) },
       headers: authHeader,
     });
     assertEqual(validDiscount.status, 200, '25% discount accepted (within limit)');
@@ -187,7 +200,7 @@ async function main() {
     // Apply 10% item-level discount
     const addonDiscountRes = await api(baseUrl, `/api/orders/${orderIdC}/items/${itemCId}/discount`, {
       method: 'PATCH',
-      body: { discount_type: 'percentage', discount_value: 10 },
+      body: { discount_type: 'percentage', discount_value: 10, authorization: grant('order.item.discount.apply', orderIdC) },
       headers: authHeader,
     });
     assertEqual(addonDiscountRes.status, 200, 'item discount applied');

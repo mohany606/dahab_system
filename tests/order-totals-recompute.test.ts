@@ -108,7 +108,11 @@ async function main() {
   resetPinRateLimitForTests();
   const db = initTestDb();
   installAndActivateTestTaxPack(db, testTaxPack);
-  const { authHeader } = seedOwnerUser(db);
+  const { authHeader, userId } = seedOwnerUser(db);
+  const grant = (operation: string, orderId: number) =>
+    require('../main/services/owner-pin-authorization').createOwnerPinAuthorization(
+      { userId, sessionId: 'owner-test-session', operation, orderId: String(orderId) }, userId,
+    ).token;
   seedManagerUser(db); // the '1234' override PIN used by every mutation below
   seedCategory(db, 'cat-totals', 'Totals');
   const taxable = { tax_category_id: 'standard', tax_behavior: 'exclusive' };
@@ -124,19 +128,19 @@ async function main() {
   const orderDiscount = (orderId: any, value: number) =>
     api(baseUrl, `/api/orders/${orderId}/discount`, {
       method: 'PATCH',
-      body: { discount_type: 'percentage', discount_value: value, override_pin: '1234' },
+      body: { discount_type: 'percentage', discount_value: value, authorization: grant('order.discount.apply', orderId) },
       headers: authHeader,
     });
   const orderFlatDiscount = (orderId: any, value: number) =>
     api(baseUrl, `/api/orders/${orderId}/discount`, {
       method: 'PATCH',
-      body: { discount_type: 'amount', discount_value: value, override_pin: '1234' },
+      body: { discount_type: 'amount', discount_value: value, authorization: grant('order.discount.apply', orderId) },
       headers: authHeader,
     });
   const billDiscount = (billId: any, type: string, value: number) =>
     api(baseUrl, `/api/bills/${billId}/applyDiscount`, {
       method: 'POST',
-      body: { type, value, override_pin: '1234' },
+      body: { type, value, authorization: grant('bill.discount.apply', db.prepare('SELECT order_id FROM bills WHERE id=?').get(billId).order_id) },
       headers: authHeader,
     });
   // The flat-discount cases need a store that allows both discount types.
@@ -338,7 +342,7 @@ async function main() {
       );
       const itemDiscount = await api(baseUrl, `/api/orders/${orderId}/items/${itemId}/discount`, {
         method: 'PATCH',
-        body: { discount_type: 'percentage', discount_value: 20, override_pin: '1234' },
+        body: { discount_type: 'percentage', discount_value: 20, authorization: grant('order.item.discount.apply', orderId) },
         headers: authHeader,
       });
       assertEqualOrThrow(itemDiscount.status, 200, '20% item discount applied to the 100 item');
@@ -809,7 +813,7 @@ async function main() {
       assertEqualOrThrow(o4.status, 201, '100.10 single-item order created');
       const d4 = await api(baseUrl, `/api/orders/${o4.data.order.id}/discount`, {
         method: 'PATCH',
-        body: { discount_type: 'amount', discount_value: 20.2 },
+        body: { discount_type: 'amount', discount_value: 20.2, authorization: grant('order.discount.apply', o4.data.order.id) },
         headers: authHeader,
       });
       assertEqualOrThrow(d4.status, 200, 'flat 20.20 discount applied to 100.10 item');

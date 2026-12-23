@@ -3115,6 +3115,7 @@
       "dashboard": "查看店主仪表盘",
       "ordersReadCreate": "查看和创建订单",
       "ordersStatus": "更新订单状态",
+      "orderCancelOwnerApproved": "经店主批准取消订单",
       "ordersCustomerDiscounts": "更改订单顾客和折扣",
       "orderItemCancel": "取消待处理订单条目",
       "orderItemVoid": "作废进行中的订单条目（可能需要经理 PIN）",

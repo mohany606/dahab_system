@@ -23,6 +23,14 @@ const {
 
 const { orderRoutes } = require('../main/routes/orders');
 const { billRoutes } = require('../main/routes/bills');
+const { createOwnerPinAuthorization } = require('../main/services/owner-pin-authorization');
+
+function grant(operation: string, orderId: string): string {
+  return createOwnerPinAuthorization(
+    { userId: 'owner-test-001', sessionId: 'owner-test-session', operation, orderId: String(orderId) },
+    'owner-test-001',
+  ).token;
+}
 
 const MAX_ORDER_ITEMS = 200;
 
@@ -116,7 +124,7 @@ async function main() {
 
     const absurd = await api(baseUrl, `/api/bills/${billRes.data.bill.id}/applyDiscount`, {
       method: 'POST',
-      body: { type: 'amount', value: 99999 },
+      body: { type: 'amount', value: 99999, authorization: grant('bill.discount.apply', discountOrder.data.order.id) },
       headers: authHeader,
     });
     assertEqual(absurd.status, 200, 'oversized flat discount accepted (clamped, not rejected)');
@@ -136,7 +144,7 @@ async function main() {
     if (atSubtotal && atSubtotal.status < 400) {
       const exact = await api(baseUrl, `/api/bills/${atSubtotal.data.bill.id}/applyDiscount`, {
         method: 'POST',
-        body: { type: 'amount', value: subtotal },
+        body: { type: 'amount', value: subtotal, authorization: grant('bill.discount.apply', discountOrder.data.order.id) },
         headers: authHeader,
       });
       assertEqual(exact.status, 200, 'exact-subtotal flat discount still accepted');
@@ -157,7 +165,7 @@ async function main() {
     });
     const okDiscount = await api(baseUrl, `/api/bills/${tinyBill.data.bill.id}/applyDiscount`, {
       method: 'POST',
-      body: { type: 'amount', value: 40 },
+      body: { type: 'amount', value: 40, authorization: grant('bill.discount.apply', tiny.data.order.id) },
       headers: authHeader,
     });
     assertEqual(okDiscount.status, 200, 'in-range flat discount accepted');

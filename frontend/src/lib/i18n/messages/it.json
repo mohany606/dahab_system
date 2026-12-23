@@ -3115,6 +3115,7 @@
       "dashboard": "Visualizza la dashboard proprietario",
       "ordersReadCreate": "Visualizza e crea ordini",
       "ordersStatus": "Aggiorna lo stato dell'ordine",
+      "orderCancelOwnerApproved": "Annulla ordini con l’autorizzazione del titolare",
       "ordersCustomerDiscounts": "Cambia clienti e sconti dell'ordine",
       "orderItemCancel": "Annulla articoli d'ordine in attesa",
       "orderItemVoid": "Annulla articoli d'ordine in corso (il PIN del gestore potrebbe essere richiesto)",

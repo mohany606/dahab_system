@@ -50,6 +50,7 @@ const {
 const { calculateTaxPreview } = require('../main/services/tax');
 const { buildDailySalesExportDataset } = require('../main/services/daily-sales-export');
 const { CUSTOM_CHARGES_SETTING_KEY } = require('../main/services/charges');
+const { createOwnerPinAuthorization } = require('../main/services/owner-pin-authorization');
 
 function buildApp(): any {
   const app = createApp({
@@ -265,10 +266,24 @@ test('delivery_charge totals, tax preview parity, unpaid bill sync, receipt, bal
     assert.equal(partialPayRes.status, 200);
     assert.equal(partialPayRes.data.bill.balance, 133);
 
+    const discountAuth = createOwnerPinAuthorization(
+      {
+        userId: owner.userId,
+        sessionId: 'owner-test-session',
+        operation: 'order.discount.apply',
+        orderId: String(orderId),
+      },
+      owner.userId,
+    ).token;
     const discountRes = await api(baseUrl, `/api/orders/${orderId}/discount`, {
       method: 'POST',
       headers: owner.authHeader,
-      body: { discount_type: 'percentage', discount_value: 10, discount_reason: 'Promo' },
+      body: {
+        discount_type: 'percentage',
+        discount_value: 10,
+        discount_reason: 'Promo',
+        authorization: discountAuth,
+      },
     });
     assert.equal(discountRes.status, 200);
     assert.equal(discountRes.data.order.total, 212);

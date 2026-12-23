@@ -1,11 +1,13 @@
 import { Express, Request } from 'express';
 import { randomUUID } from 'crypto';
 import { authRoutes } from './auth';
+import { ownerPinRoutes } from './owner-pin';
 import { requireAnyPermission, requirePermission } from '../services/authorization';
 import { categoryRoutes } from './categories';
 import { productRoutes } from './products';
 import { addonGroupRoutes } from './addon-groups';
 import { orderRoutes } from './orders';
+import { orderCancellationRoutes } from './order-cancellation';
 import { orderItemRoutes } from './order-items';
 import { billRoutes } from './bills';
 import { refundRoutes } from './refunds';
@@ -117,6 +119,7 @@ export function registerRoutes(app: Express): void {
   // Auth routes
   app.use('/api/auth/kds-status', kdsStatusRoutes);
   app.use('/api/auth', authRoutes);
+  app.use('/api/owner-pin', ownerPinRoutes);
 
   // Resource routes
   app.use('/api/categories', categoryRoutes);
@@ -133,6 +136,7 @@ export function registerRoutes(app: Express): void {
     requireFreeCompEnabled,
   );
   app.use('/api/orders', orderRoutes);
+  app.use('/api/orders', orderCancellationRoutes);
   app.use('/api/order-items', orderItemRoutes);
   app.use('/api/kitchen', kitchenRoutes);
   app.use('/api/bills', billRoutes);
