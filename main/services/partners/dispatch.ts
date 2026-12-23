@@ -18,7 +18,13 @@ const ORDER: Record<string, number> = {
 };
 
 function deliveryOrder(db: Db, orderId: number): Row {
-  const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId) as Row | undefined;
+  const order = db
+    .prepare(
+      `SELECT o.*, c.address AS customer_address, c.phone AS customer_phone
+       FROM orders o LEFT JOIN customers c ON c.id = o.customer_id
+       WHERE o.id = ?`,
+    )
+    .get(orderId) as Row | undefined;
   if (!order) throw new PartnerError(404, 'Order not found', 'not_found');
   if (order.type !== 'delivery') {
     throw new PartnerError(409, 'Only delivery orders can be dispatched', 'not_delivery');
@@ -27,20 +33,37 @@ function deliveryOrder(db: Db, orderId: number): Row {
 }
 
 function requestFor(order: Row): PartnerDispatchRequest {
+  const address =
+    String(order.delivery_address ?? '').trim() || String(order.customer_address ?? '').trim();
+  const orderPhone = String(order.delivery_phone ?? '').trim();
+  const customerPhone = String(order.customer_phone ?? '').trim();
+  if (!address) {
+    throw new PartnerError(
+      409,
+      'The order and linked customer have no delivery address',
+      'no_address',
+    );
+  }
+  const phone = orderPhone || customerPhone;
+  if (!phone) {
+    throw new PartnerError(
+      409,
+      'The order and linked customer have no delivery phone number',
+      'no_phone',
+    );
+  }
   return {
     order_id: Number(order.id),
     pickup_address: '',
-    dropoff_address: String(order.delivery_address ?? ''),
-    dropoff_phone: null,
+    dropoff_address: address,
+    dropoff_phone: phone,
   };
 }
 
 /** Side-by-side quotes from every connected logistics partner that can quote. */
 export async function quoteDelivery(db: Db, orderId: number): Promise<PartnerQuote[]> {
   const order = deliveryOrder(db, orderId);
-  if (!String(order.delivery_address ?? '').trim()) {
-    throw new PartnerError(409, 'The order has no delivery address', 'no_address');
-  }
+  const request = requestFor(order);
   const rows = db
     .prepare('SELECT provider FROM partner_connections WHERE enabled = 1')
     .all() as Row[];
@@ -50,7 +73,7 @@ export async function quoteDelivery(db: Db, orderId: number): Promise<PartnerQuo
     const adapter = adapterFor(provider);
     if (!connection?.capabilities.quote || !adapter?.quote) continue;
     try {
-      quotes.push(await adapter.quote(requestFor(order)));
+      quotes.push(await adapter.quote(request));
     } catch {
       /* one partner failing must not hide the others */
     }

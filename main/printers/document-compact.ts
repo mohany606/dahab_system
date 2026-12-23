@@ -41,6 +41,7 @@ import {
   type PrintWarning,
 } from './formatting-helpers';
 import { buildBillPrintContext, buildBillPrintData } from './document-classic';
+import { resolveReceiptCustomerPhone } from '../lib/delivery-contact';
 import { itemTableHeaderRaster } from './item-table-layout';
 import {
   buildBillDocument,
@@ -912,7 +913,7 @@ export function renderCompactReceiptViaDocument(
   const semanticBusiness = opts.maskCustomerPhone
     ? {
         ...(business || {}),
-        customer_phone: maskPhoneOnReceipt(String(business?.customer_phone ?? '')),
+        customer_phone: maskPhoneOnReceipt(resolveReceiptCustomerPhone(business, order, bill)),
       }
     : business;
   const printData = buildBillPrintData(order, bill, semanticBusiness, opts.isReprint);

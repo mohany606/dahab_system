@@ -128,10 +128,13 @@ interface FinancialSummary {
 interface RecentOrder {
   id: number;
   order_number: string;
+  type?: string;
   status: string;
   total: number;
   customer_name: string | null;
   table_name: string | null;
+  delivery_phone?: string | null;
+  delivery_address?: string | null;
   created_at: string;
 }
 
@@ -1143,7 +1146,17 @@ export default function DashboardPage() {
                           </span>
                         </div>
                         <p className="text-xs text-muted-foreground truncate">
-                          {order.customer_name || order.table_name || t('walkIn')}
+                          {order.customer_name ||
+                            order.table_name ||
+                            (order.type === 'delivery' ? (
+                              order.delivery_phone?.trim() ? (
+                                <Ltr>{order.delivery_phone.trim()}</Ltr>
+                              ) : (
+                                order.delivery_address?.trim() || tOrders('delivery')
+                              )
+                            ) : (
+                              t('walkIn')
+                            ))}
                         </p>
                       </div>
                       <span className="text-sm font-semibold text-foreground shrink-0">

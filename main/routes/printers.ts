@@ -10,6 +10,7 @@ import {
   parseItemJson,
 } from '../db';
 import { getOrderWithItems } from './bills';
+import { resolveOrderDeliveryContact } from '../lib/delivery-contact';
 import { loadProductRelationsBatch } from './products';
 import { randomUUID } from 'node:crypto';
 import {
@@ -1239,16 +1240,18 @@ router.post(
         settingsRows.map((r) => [r.key, r.value]),
       );
 
-      // Customer + loyalty context, only relevant when the bill is tied to a customer
+      // Customer + loyalty context, only relevant when the bill or order is tied to a customer
       let customer: any = null;
       let pointsEarned = 0;
       let pointsRedeemed = 0;
       let pointsBalance: number | null = null;
-      if (bill.customer_id) {
+      const effectiveCustomerId = bill.customer_id || order.customer_id;
+      if (effectiveCustomerId) {
         customer = db
-          .prepare('SELECT name, phone, country_code FROM customers WHERE id = ?')
-          .get(bill.customer_id);
-
+          .prepare('SELECT name, phone, country_code, address FROM customers WHERE id = ?')
+          .get(effectiveCustomerId);
+      }
+      if (bill.customer_id) {
         const earned = db
           .prepare(
             `SELECT COALESCE(SUM(amount), 0) as total FROM loyalty_ledger WHERE bill_id = ? AND type = 'credit'`,
@@ -1278,6 +1281,15 @@ router.post(
         }
       }
 
+      const resolvedContact = resolveOrderDeliveryContact(order, customer);
+      if (order.type === 'delivery') {
+        order = {
+          ...order,
+          delivery_address: resolvedContact.address || null,
+          delivery_phone: resolvedContact.phone || null,
+        };
+      }
+
       const country = settings.country || '';
       const currency = resolveTenantCurrency(settings.currency, country);
       const business = {
@@ -1292,11 +1304,7 @@ router.post(
         country,
         instagram_handle: settings.instagram_handle || '',
         customer_name: customer?.name || callOutNameFor(db, bill.order_id),
-        customer_phone: customer?.phone
-          ? customer.country_code && !customer.phone.startsWith(customer.country_code)
-            ? `${customer.country_code} ${customer.phone}`
-            : customer.phone
-          : '',
+        customer_phone: resolvedContact.phone,
         // One shared rule, so the receipt and the slip cannot disagree.
         show_customer_phone: shouldShowCustomerNumber({
           showOnReceipts: settings.bill_show_customer_phone !== 'false',
@@ -1734,11 +1742,28 @@ router.post(
             address?: string;
           })
         : undefined;
-      const phone = customer?.phone
+      const customerPhone = customer?.phone
         ? customer.country_code && !customer.phone.startsWith(customer.country_code)
           ? `${customer.country_code} ${customer.phone}`
           : customer.phone
         : '';
+      const phone = String(order.delivery_phone ?? '').trim() || customerPhone;
+      const resolvedAddress =
+        String(order.delivery_address ?? '').trim() || String(customer?.address ?? '').trim();
+      if (order.type === 'delivery') {
+        if (!resolvedAddress) {
+          return res.status(400).json({
+            error:
+              'Delivery address is required. Enter an order address or link a customer with a saved address.',
+          });
+        }
+        if (!phone) {
+          return res.status(400).json({
+            error:
+              'Delivery phone number is required. Enter an order phone or link a customer with a saved phone.',
+          });
+        }
+      }
 
       const language = resolveTenantReceiptLanguages(db).primary;
       // The delivery exception, or the receipt setting when it is off. Blank only
@@ -1764,14 +1789,14 @@ router.post(
           phone,
           // The address confirmed for this delivery wins over the customer's
           // standing record; the slip records which one it printed.
-          address: order.delivery_address || customer?.address || '',
+          address: resolvedAddress,
         },
         useUnicode,
         undefined,
         getHttpRequestSignal(req),
         arabicShapingOverride,
         language,
-        showCustomerPhone,
+        order.type === 'delivery' ? true : showCustomerPhone,
       );
 
       if (result.ok) {

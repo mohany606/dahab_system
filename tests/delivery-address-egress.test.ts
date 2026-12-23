@@ -32,6 +32,7 @@ const {
 const { orderRoutes } = require('../main/routes/orders');
 const { settingsRoutes } = require('../main/routes/settings');
 const { printerRoutes } = require('../main/routes/printers');
+const { billRoutes } = require('../main/routes/bills');
 
 const DELIVERY_ADDRESS = 'Flat 4B, 123A-Anecacuilco 04330, Colonia Naucalpan';
 const OVER_CAP_ADDRESS = 'x'.repeat(400);
@@ -776,5 +777,112 @@ test('delivery exception: the warning and override copy exist in every locale', 
         `${name}: settings.${key} is missing, so the merchant reads an untranslated warning`,
       );
     }
+  }
+});
+
+test('delivery receipt: GET /bills/:id and POST /printers/print-bill use saved customer address/phone and order delivery_phone', async () => {
+  const db = initTestDb();
+  const owner = seedOwnerUser(db);
+  seedCategory(db, 'cat-1', 'Coffee');
+  seedProduct(db, 'product-1', 'cat-1', 'Espresso', 250);
+  db.prepare(
+    `INSERT INTO printers (id, name, connection_type, ip_address, port, paper_width, is_default)
+     VALUES ('printer-1', 'Front Printer', 'network', '127.0.0.1', 9100, 80, 1)`,
+  ).run();
+  db.prepare(
+    `INSERT INTO customers (id, name, phone, address, is_active)
+     VALUES ('cust-saved-1', 'Nadia Ali', '+201001234567', '15 Corniche Road, Cairo', 1)`,
+  ).run();
+
+  const { baseUrl, server } = await startServer(
+    createApp({
+      '/api/orders': orderRoutes,
+      '/api/bills': billRoutes,
+      '/api/printers': printerRoutes,
+    }),
+  );
+  try {
+    // 1. Linked delivery order without one-time overrides inherits customer's saved address & phone.
+    const savedOrderRes = await api(baseUrl, '/api/orders', {
+      method: 'POST',
+      headers: owner.authHeader,
+      body: {
+        type: 'delivery',
+        customer_id: 'cust-saved-1',
+        items: [{ product_id: 'product-1', quantity: 1 }],
+      },
+    });
+    assert.equal(savedOrderRes.status, 201, 'linked delivery order is created');
+    const savedBillRes = await api(baseUrl, '/api/bills/generate', {
+      method: 'POST',
+      headers: owner.authHeader,
+      body: { order_id: savedOrderRes.data.order.id },
+    });
+    assert.equal(savedBillRes.status, 201, 'bill is generated');
+
+    const fetchedBill = await api(baseUrl, `/api/bills/${savedBillRes.data.bill.id}`, {
+      headers: owner.authHeader,
+    });
+    assert.equal(fetchedBill.status, 200);
+    assert.equal(fetchedBill.data.bill.order.customer?.address, '15 Corniche Road, Cairo');
+    assert.equal(fetchedBill.data.bill.order.delivery_address, '15 Corniche Road, Cairo');
+    assert.equal(fetchedBill.data.bill.order.delivery_phone, '+201001234567');
+
+    const savedPreview = await api(baseUrl, '/api/printers/print-bill', {
+      method: 'POST',
+      headers: owner.authHeader,
+      body: { billId: savedBillRes.data.bill.id, preview: true },
+    });
+    assert.equal(
+      savedPreview.status,
+      200,
+      'print-bill preview succeeds for saved-customer delivery',
+    );
+    const savedText = String(savedPreview.data.text || '').replace(/\s+/g, ' ');
+    assert.ok(
+      savedText.includes('15 Corniche Road, Cairo'),
+      'backend print-bill preview prints saved customer address',
+    );
+    assert.ok(
+      savedText.includes('+201001234567'),
+      'backend print-bill preview prints saved customer phone',
+    );
+
+    // 2. Unlinked delivery order uses order-level delivery_address and delivery_phone.
+    const unlinkedOrderRes = await api(baseUrl, '/api/orders', {
+      method: 'POST',
+      headers: owner.authHeader,
+      body: {
+        type: 'delivery',
+        delivery_address: '88 Pine Avenue',
+        delivery_phone: '+15559994444',
+        items: [{ product_id: 'product-1', quantity: 1 }],
+      },
+    });
+    assert.equal(unlinkedOrderRes.status, 201, 'unlinked delivery order is created');
+    const unlinkedBillRes = await api(baseUrl, '/api/bills/generate', {
+      method: 'POST',
+      headers: owner.authHeader,
+      body: { order_id: unlinkedOrderRes.data.order.id },
+    });
+    assert.equal(unlinkedBillRes.status, 201);
+    const unlinkedPreview = await api(baseUrl, '/api/printers/print-bill', {
+      method: 'POST',
+      headers: owner.authHeader,
+      body: { billId: unlinkedBillRes.data.bill.id, preview: true },
+    });
+    assert.equal(unlinkedPreview.status, 200, 'print-bill preview succeeds for unlinked delivery');
+    const unlinkedText = String(unlinkedPreview.data.text || '').replace(/\s+/g, ' ');
+    assert.ok(
+      unlinkedText.includes('88 Pine Avenue'),
+      'backend print-bill preview prints order delivery_address',
+    );
+    assert.ok(
+      unlinkedText.includes('+15559994444'),
+      'backend print-bill preview prints order delivery_phone',
+    );
+  } finally {
+    server.close();
+    closeDatabase();
   }
 });

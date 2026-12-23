@@ -10815,6 +10815,7 @@ export const MIGRATIONS: { version: number; name: string; up: () => void }[] = [
   ...extra.migrations141To147(() => db),
   ...extra.migration148(() => db),
   ...extra.migration149(() => db),
+  ...extra.migration150(() => db),
 ];
 
 /** Hosted-checkout attempts, deduped provider events, and owner-configured Manual-confirm methods. */
@@ -11470,6 +11471,7 @@ function createSchema(): void {
       type TEXT DEFAULT 'takeaway',
       delivery_address TEXT DEFAULT NULL,
       expected_payment_method TEXT DEFAULT NULL,
+      delivery_phone TEXT DEFAULT NULL,
       delivery_note TEXT DEFAULT NULL,
       guest_count INTEGER,
       special_instructions TEXT,
@@ -12272,17 +12274,23 @@ export function getCurrentInvoiceSequenceContext(
   const timezone = customDb
     ? resolveRegionalSnapshot({
         country:
-          (customDb.prepare("SELECT value FROM settings WHERE key = 'country'").get() as
-            | { value?: string }
-            | undefined)?.value ?? undefined,
+          (
+            customDb.prepare("SELECT value FROM settings WHERE key = 'country'").get() as
+              | { value?: string }
+              | undefined
+          )?.value ?? undefined,
         currency:
-          (customDb.prepare("SELECT value FROM settings WHERE key = 'currency'").get() as
-            | { value?: string }
-            | undefined)?.value ?? undefined,
+          (
+            customDb.prepare("SELECT value FROM settings WHERE key = 'currency'").get() as
+              | { value?: string }
+              | undefined
+          )?.value ?? undefined,
         timezone:
-          (customDb.prepare("SELECT value FROM settings WHERE key = 'timezone'").get() as
-            | { value?: string }
-            | undefined)?.value ?? undefined,
+          (
+            customDb.prepare("SELECT value FROM settings WHERE key = 'timezone'").get() as
+              | { value?: string }
+              | undefined
+          )?.value ?? undefined,
       }).timezone
     : requireTenantTimezone();
   const startTime = tenantBusinessDayStartTime(customDb);
@@ -12328,8 +12336,7 @@ export function constructInvoiceNumber(
 
   const headParts = [prefix, includePeriod ? periodSegment : ''].filter(Boolean);
   const completeInvoiceNumber =
-    (headParts.length ? `${headParts.join('-')}-` : '') +
-    String(sequenceNumber).padStart(4, '0');
+    (headParts.length ? `${headParts.join('-')}-` : '') + String(sequenceNumber).padStart(4, '0');
   return { completeInvoiceNumber, todayDate: context.todayDate };
 }
 

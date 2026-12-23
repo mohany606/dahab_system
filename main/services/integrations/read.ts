@@ -382,6 +382,7 @@ export function orderModel(order: Row, scopes: Scopes) {
       ? {
           customer: customer ? customerModel(customer) : null,
           delivery_address: order.delivery_address,
+          delivery_phone: order.delivery_phone,
           delivery_note: order.delivery_note,
           special_instructions: order.special_instructions,
         }

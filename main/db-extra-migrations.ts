@@ -260,3 +260,19 @@ export function migration149(getDb: () => Database.Database): Entry[] {
     },
   ];
 }
+
+export function migration150(getDb: () => Database.Database): Entry[] {
+  return [
+    {
+      version: 150,
+      name: 'add_order_delivery_phone',
+      up: () => {
+        const db = getDb();
+        const columns = db.prepare('PRAGMA table_info(orders)').all() as Array<{ name: string }>;
+        if (!columns.some((column) => column.name === 'delivery_phone')) {
+          db.exec('ALTER TABLE orders ADD COLUMN delivery_phone TEXT DEFAULT NULL');
+        }
+      },
+    },
+  ];
+}

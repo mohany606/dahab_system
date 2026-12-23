@@ -31,6 +31,7 @@ import {
   type RegionalSnapshot,
 } from '../countries';
 import { resolveTaxComponents } from '../services/tax-components';
+import { resolveOrderDeliveryContact } from '../lib/delivery-contact';
 import {
   loadInstalledPrintTemplate,
   parseBillTemplateSelection,
@@ -3413,7 +3414,8 @@ function escposLineTemplateV1Lines(
     );
   // The heading marks these as the customer's details, so a receipt that also
   // prints the store address cannot read as carrying a second business address.
-  const deliveryAddress = String(order?.delivery_address ?? '').trim();
+  const resolvedContact = resolveOrderDeliveryContact(order, bill?.customer);
+  const deliveryAddress = resolvedContact.address;
   if (deliveryAddress.length > 0) lines.push(normalize(printLabel(lang, 'print.customerDetails')));
   if (biz.show_customer_name !== false && biz.customer_name)
     lines.push(
@@ -3425,11 +3427,14 @@ function escposLineTemplateV1Lines(
         capabilities,
       ),
     );
-  if (biz.show_customer_phone !== false && biz.customer_phone)
+  const customerPhone =
+    String(biz.customer_phone ?? '').trim() ||
+    (order?.type === 'delivery' ? resolvedContact.phone : '');
+  if (biz.show_customer_phone !== false && customerPhone)
     lines.push(
       normalize(printLabel(lang, 'print.numberShort')) +
         ': ' +
-        normalize(safePrinterText(String(biz.customer_phone))),
+        normalize(safePrinterText(customerPhone)),
     );
   if (deliveryAddress.length > 0) {
     // Wrapped, not truncated, so the courier reads the whole address.

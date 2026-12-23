@@ -27,6 +27,7 @@ export interface TaxPreviewChargeContext {
   onlinePlatform: string;
   waivedChargeIds: string[];
   optedInChargeIds: string[];
+  deliveryCharge?: number;
 }
 
 export interface TaxPreviewDiscount {
@@ -76,6 +77,8 @@ export function useTaxPreview(
     })),
     customer_id: customerId || null,
     packaging_charge: packagingCharge || 0,
+    delivery_charge:
+      chargeContext?.orderType === 'delivery' ? chargeContext.deliveryCharge || 0 : 0,
     discount_type: discount?.type,
     discount_value: discount?.value,
     ...(chargeContext

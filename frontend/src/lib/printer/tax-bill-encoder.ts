@@ -39,7 +39,7 @@ import {
   wrapPrinterText,
   type PrintWarning,
 } from './warnings';
-import { maskPhoneOnReceipt, printLabelResolver } from './print-document';
+import { maskPhoneOnReceipt, printLabelResolver, resolveDeliveryContact } from './print-document';
 import { formatItemHeading } from './item-heading';
 import {
   GENERIC_THERMAL_CAPABILITIES,
@@ -188,6 +188,17 @@ export function buildTaxBillBytes(
   const amountLocale = rawEscPos ? getSafeLatnLocale(locale) : locale;
   const taxIdLabel = getCountryByCode(tenant.country)?.taxIdLabel || 'Tax ID';
   const order = bill.order;
+  const billCustomer = (
+    bill as Bill & { customer?: { name?: unknown; phone?: unknown; address?: unknown } }
+  ).customer;
+  const effectiveCustomer = order?.customer ?? billCustomer;
+  const deliveryContact =
+    order?.type === 'delivery' ? resolveDeliveryContact(order, billCustomer) : null;
+  if (deliveryContact && (!deliveryContact.address || !deliveryContact.phone)) {
+    throw new Error(
+      'Cannot print delivery receipt: delivery address and phone number are required.',
+    );
+  }
   const taxComponents = resolveTaxComponents(bill);
   const hasTax =
     Number(bill.tax_amount) !== 0 ||
@@ -363,7 +374,7 @@ export function buildTaxBillBytes(
   }
   // The heading marks the block as the customer's details, so a bill that also
   // prints the store address cannot read as carrying a second business address.
-  const deliveryAddress = String(order?.delivery_address ?? '').trim();
+  const deliveryAddress = deliveryContact?.address ?? String(order?.delivery_address ?? '').trim();
   if (deliveryAddress.length > 0) {
     safePrinterText(
       enc,
@@ -376,10 +387,10 @@ export function buildTaxBillBytes(
       language,
     ).newline();
   }
-  if (showCustomerName && order?.customer?.name) {
+  if (showCustomerName && effectiveCustomer?.name) {
     safePrinterText(
       enc,
-      `${labelFor('pos.customer')}: ${order.customer.name}`,
+      `${labelFor('pos.customer')}: ${effectiveCustomer.name}`,
       warnings,
       false,
       arabicShaping,
@@ -388,17 +399,19 @@ export function buildTaxBillBytes(
       language,
     ).newline();
   }
-  // Visibility and the last-four mask are separate decisions: the delivery
-  // exception governs visibility, the mask is unchanged.
-  const phoneVisible = shouldShowCustomerNumber({
-    showOnReceipts: showCustomerPhone,
-    alwaysForDeliveryOrders: deliveryShowCustomerPhoneAlways !== false,
-    orderType: String(order?.type ?? ''),
-  });
-  if (phoneVisible && order?.customer?.phone) {
+  // Delivery contact is always shown; the receipt's existing mask still applies.
+  const phoneVisible =
+    deliveryContact !== null ||
+    shouldShowCustomerNumber({
+      showOnReceipts: showCustomerPhone,
+      alwaysForDeliveryOrders: deliveryShowCustomerPhoneAlways !== false,
+      orderType: String(order?.type ?? ''),
+    });
+  const receiptPhone = deliveryContact?.phone ?? String(effectiveCustomer?.phone ?? '');
+  if (phoneVisible && receiptPhone) {
     safePrinterText(
       enc,
-      `${labelFor('print.numberShort')}: ${maskPhoneOnReceipt(order.customer.phone)}`,
+      `${labelFor('print.numberShort')}: ${maskPhoneOnReceipt(receiptPhone)}`,
       warnings,
       false,
       arabicShaping,

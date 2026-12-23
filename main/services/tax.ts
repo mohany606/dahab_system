@@ -1,5 +1,6 @@
 import Decimal from 'decimal.js';
 import { getDatabase, getSettingValue } from '../db';
+import { validateDeliveryChargeForOrder } from '../lib/charge-validation';
 import { normalizeOverridePrice } from './item-price-override';
 import { resolveOrderItemVariant, variantUnitPrice } from './product-variants';
 import { getBundledCountryPack } from '../tax-packs/bundled';
@@ -1578,7 +1579,12 @@ export async function calculateTaxPreview(req: any, res: any): Promise<void> {
     const totalSubtotal = totalSubtotalDec.toNumber();
 
     let packaging = normalizeChargeAmount(packaging_charge, 'packaging');
-    const delivery = normalizeChargeAmount(delivery_charge, 'delivery');
+    const delivery = validateDeliveryChargeForOrder(
+      normalizeChargeAmount(delivery_charge, 'delivery'),
+      order_type,
+      decimals,
+      minorFactor,
+    );
     let service = normalizeChargeAmount(service_charge, 'service_charge');
 
     let discountAmount = new Decimal(0);

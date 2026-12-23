@@ -159,6 +159,7 @@ import {
 } from '../countries';
 import { recordAudit } from '../services/audit-log';
 import { birthdayCashbackMultiplier, customerWithoutProfile } from '../services/customer-profile';
+import { resolvedDeliveryFieldsForOrder } from '../lib/delivery-contact';
 import { emitDomainEvent } from '../services/domain-events';
 
 const router = Router();
@@ -537,10 +538,13 @@ export function getOrderWithItems(
         number?: string | number;
       } | null)
     : null;
+  const customer = order.customer_id ? customerWithoutProfile(db, order.customer_id) : null;
   return {
     ...order,
+    ...resolvedDeliveryFieldsForOrder(order, customer),
     items: attachEffectiveAddons(db, childScopedItems.map(parseItemJson)),
     ...(table ? { table: { name: table.number } } : {}),
+    ...(customer ? { customer } : {}),
   };
 }
 
@@ -696,9 +700,8 @@ router.get('/:id', requirePermission('bills.read'), (req: Request, res: Response
       bill as unknown as RefundBillRecord,
       getOrderWithItems(db, (bill as any).order_id, Number((bill as any).id)),
     );
-    const customer = (bill as any).customer_id
-      ? customerWithoutProfile(db, (bill as any).customer_id)
-      : null;
+    const billCustomerId = (bill as any).customer_id ?? (order as any)?.customer_id;
+    const customer = billCustomerId ? customerWithoutProfile(db, billCustomerId) : null;
 
     res.json({
       bill: {
@@ -739,9 +742,8 @@ router.get('/order/:orderId', requirePermission('bills.read'), (req: Request, re
       bill as unknown as RefundBillRecord,
       getOrderWithItems(db, (bill as any).order_id, Number((bill as any).id)),
     );
-    const customer = (bill as any).customer_id
-      ? customerWithoutProfile(db, (bill as any).customer_id)
-      : null;
+    const billCustomerId = (bill as any).customer_id ?? (order as any)?.customer_id;
+    const customer = billCustomerId ? customerWithoutProfile(db, billCustomerId) : null;
 
     res.json({
       bill: {
@@ -4201,7 +4203,8 @@ router.post(
   asyncHandler(async (req: Request, res: Response) => {
     let operationCommitted = false;
     try {
-      const { type, value, reason, authorization, override_pin, approver_id, user_id, manager_id } = req.body;
+      const { type, value, reason, authorization, override_pin, approver_id, user_id, manager_id } =
+        req.body;
       const suppliedApproverIds = [approver_id, manager_id, user_id]
         .filter((val) => val !== undefined && val !== null && String(val).trim() !== '')
         .map((val) => String(val).trim());
@@ -4437,14 +4440,18 @@ router.post(
         };
         const ownerGrant = validateOwnerPinAuthorization(authorization, authContext);
         if (!ownerGrant) {
-          throw Object.assign(new Error('Valid Owner authorization is required'), { statusCode: 403 });
+          throw Object.assign(new Error('Valid Owner authorization is required'), {
+            statusCode: 403,
+          });
         }
         approvedByUserId = ownerGrant.ownerId;
         const owner = db
           .prepare("SELECT id FROM users WHERE id = ? AND role = 'owner' AND is_active = 1")
           .get(ownerGrant.ownerId);
         if (!owner || !consumeOwnerPinAuthorization(authorization, authContext)) {
-          throw Object.assign(new Error('Valid Owner authorization is required'), { statusCode: 403 });
+          throw Object.assign(new Error('Valid Owner authorization is required'), {
+            statusCode: 403,
+          });
         }
 
         // Re-read current bill and order under transaction lock to prevent financial state races

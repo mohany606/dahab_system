@@ -1,6 +1,7 @@
 'use client';
 
 import OrderChannelExtras from './OrderChannelExtras';
+import { OrderCustomerSummary } from './OrderCustomerSummary';
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import {
@@ -27,7 +28,6 @@ import {
   RotateCcw,
   Send,
   AlertCircle,
-  MapPin,
   Info,
   FileText,
   Ban,
@@ -603,28 +603,7 @@ export function OrderCard({
         <div className="px-4 py-2 bg-blue-50/50 dark:bg-blue-950/20 border-b border-blue-100/50 dark:border-blue-900/20 flex items-center justify-between min-h-[44px]">
           <div className="flex items-center gap-2 min-w-0 flex-1 py-1">
             <User size={14} className="text-blue-600 dark:text-blue-400 shrink-0" />
-            {order.customer ? (
-              <>
-                <span className="text-xs font-semibold text-blue-900 dark:text-blue-200 truncate">
-                  {order.customer.name}
-                </span>
-                {order.customer.phone && (
-                  <span className="text-xs text-blue-600 dark:text-blue-400 shrink-0">
-                    <Ltr>{order.customer.phone}</Ltr>
-                  </span>
-                )}
-                {order.type === 'delivery' && order.customer.address && (
-                  <span className="inline-flex items-center gap-1 text-xs text-blue-700 dark:text-blue-300 truncate ms-1">
-                    <MapPin size={11} className="shrink-0" />
-                    <span className="truncate">{order.customer.address}</span>
-                  </span>
-                )}
-              </>
-            ) : (
-              <span className="text-xs font-medium text-muted-foreground">
-                {tOrders('walkInCustomer')}
-              </span>
-            )}
+            <OrderCustomerSummary order={order} walkInLabel={tOrders('walkInCustomer')} />
           </div>
 
           {order.customer && (

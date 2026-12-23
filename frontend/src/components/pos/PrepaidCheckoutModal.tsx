@@ -10,6 +10,7 @@ import { cartLineUnitPrice, cartVariantUnitPrice } from '@/lib/cart-price';
 import { chargesForOrderType, useChargesStore } from '@/store/charges';
 import { useAuthStore } from '@/store/auth';
 import { useTaxPreview } from '@/hooks/use-tax-preview';
+import { parseDeliveryChargeInput } from '@/lib/delivery-charge';
 import { useTranslations, useLocale, type AppConfig } from 'use-intl';
 import type { Bill } from '@/lib/types';
 import toast from 'react-hot-toast';
@@ -176,6 +177,7 @@ export default function PrepaidCheckoutModal({
   const t = useTranslations('pos');
   const tCommon = useTranslations('common');
   const tOrders = useTranslations('orders');
+  const tReceipt = useTranslations('receipt');
   const locale = useLocale();
   const currencyFmt = useFormatCurrency();
   const fmtNum = useFormatNumber();
@@ -239,9 +241,8 @@ export default function PrepaidCheckoutModal({
   const [discountPin, setDiscountPin] = useState('');
   const [discountApproverId, setDiscountApproverId] = useState<string | null>(null);
   const [discountAuthorizationOpen, setDiscountAuthorizationOpen] = useState(false);
-  const [discountAuthorizationOperation, setDiscountAuthorizationOperation] = useState(
-    'order.discount.apply',
-  );
+  const [discountAuthorizationOperation, setDiscountAuthorizationOperation] =
+    useState('order.discount.apply');
   const freeCompDiscountDraft = useRef<{
     type: DiscountType;
     value: string;
@@ -297,14 +298,23 @@ export default function PrepaidCheckoutModal({
     freeCompSelected === (initialDiscount.free_comp === true),
   );
   const discountNeedsApprovalPin = discountRequiresApproval && !committedInitialDiscountUnchanged;
+  const deliveryChargeAmount =
+    cart.orderType === 'delivery' ? parseDeliveryChargeInput(cart.deliveryCharge).value : 0;
   const chargeContext = useMemo(
     () => ({
       orderType: cart.orderType,
       onlinePlatform: cart.onlinePlatform,
       waivedChargeIds: Array.from(cart.waivedChargeIds),
       optedInChargeIds: Array.from(cart.optedInChargeIds),
+      deliveryCharge: deliveryChargeAmount,
     }),
-    [cart.orderType, cart.onlinePlatform, cart.waivedChargeIds, cart.optedInChargeIds],
+    [
+      cart.orderType,
+      cart.onlinePlatform,
+      cart.waivedChargeIds,
+      cart.optedInChargeIds,
+      deliveryChargeAmount,
+    ],
   );
   const applicableCharges = chargesForOrderType(charges, cart.orderType);
   const addableCharges = applicableCharges.filter(
@@ -465,6 +475,7 @@ export default function PrepaidCheckoutModal({
       taxAmount: tax.tax_amount,
       taxBreakdown: tax.tax_breakdown,
       packagingCharge: tax.packaging_charge,
+      deliveryCharge: tax.delivery_charge,
       charges: tax.charges_breakdown || [],
       roundOff: tax.round_off,
       total: tax.total,
@@ -1930,6 +1941,17 @@ export default function PrepaidCheckoutModal({
                     {currencyFmt(preview.taxAmount)}
                   </span>
                 </button>
+                {preview.deliveryCharge > 0 && (
+                  <div
+                    className="flex justify-between text-muted-foreground"
+                    data-testid="prepaid-delivery-charge"
+                  >
+                    <span>{tReceipt('deliveryCharge')}</span>
+                    <span className="font-medium text-foreground">
+                      {currencyFmt(preview.deliveryCharge)}
+                    </span>
+                  </div>
+                )}
                 {preview.packagingCharge > 0 &&
                   !preview.charges.some((charge) => charge.id === 'packaging_charge') && (
                     <div className="flex justify-between text-muted-foreground">

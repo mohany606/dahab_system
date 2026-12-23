@@ -579,6 +579,7 @@ export default function CustomerSearch({
         <CreateCustomerModal
           initialSearch={creatingModal.initialSearch}
           initialField={creatingModal.initialField}
+          requireDeliveryContact={cart.orderType === 'delivery'}
           onClose={() => {
             setCreatingModal(null);
             onModalOpenChange?.(false);

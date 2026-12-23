@@ -283,6 +283,7 @@ async function main() {
     body: {
       type: 'delivery',
       delivery_address: '12 Market Street',
+      delivery_phone: '+14155550199',
       items: [{ product_id: 'p1', quantity: 1 }],
     },
   });
@@ -381,6 +382,7 @@ async function main() {
     body: {
       type: 'delivery',
       delivery_address: '9 Elm Road',
+      delivery_phone: '+14155550199',
       items: [{ product_id: 'p1', quantity: 1 }],
     },
   });
@@ -436,6 +438,7 @@ async function main() {
     body: {
       type: 'delivery',
       delivery_address: '1 Oak Lane',
+      delivery_phone: '+14155550199',
       items: [{ product_id: 'p1', quantity: 1 }],
     },
   });

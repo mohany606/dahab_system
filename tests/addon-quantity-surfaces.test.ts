@@ -309,6 +309,92 @@ function verifyRenderedAddonQuantitySurfaces(): void {
       renderWithIntl(React.createElement(OrderDetailPanel, orderProps)),
       'OrderDetailPanel',
     );
+
+    const unlinkedDeliveryOrder = {
+      ...order,
+      type: 'delivery',
+      customer: null,
+      delivery_phone: '+1 555-890-4321',
+      delivery_address: '77 Oak Lane',
+    };
+    const overriddenDeliveryOrder = {
+      ...order,
+      type: 'delivery',
+      customer: {
+        id: 'cust-1',
+        name: 'Asha Kumar',
+        phone: '+91 98888 11111',
+        address: 'Saved Profile Road',
+      },
+      delivery_phone: '+91 90000 22222',
+      delivery_address: 'Order Override Road',
+    };
+    const fallbackDeliveryOrder = {
+      ...overriddenDeliveryOrder,
+      delivery_phone: null,
+      delivery_address: null,
+    };
+    const walkInTakeawayOrder = {
+      ...order,
+      type: 'takeaway',
+      customer: null,
+      delivery_phone: null,
+      delivery_address: null,
+    };
+
+    for (const [surfaceName, Component] of [
+      ['OrderCard', OrderCard],
+      ['OrderDetailPanel', OrderDetailPanel],
+    ] as const) {
+      const unlinkedHtml = renderWithIntl(
+        React.createElement(Component, { ...orderProps, order: unlinkedDeliveryOrder }),
+      );
+      assert.ok(
+        unlinkedHtml.includes('+1 555-890-4321'),
+        `${surfaceName} renders delivery_phone on unlinked delivery order`,
+      );
+      assert.ok(
+        unlinkedHtml.includes('77 Oak Lane'),
+        `${surfaceName} renders delivery_address on unlinked delivery order`,
+      );
+      assert.ok(
+        !unlinkedHtml.includes('Walk-in Customer'),
+        `${surfaceName} does not show Walk-in Customer when delivery contact is present`,
+      );
+
+      const overriddenHtml = renderWithIntl(
+        React.createElement(Component, { ...orderProps, order: overriddenDeliveryOrder }),
+      );
+      assert.ok(
+        overriddenHtml.includes('Asha Kumar'),
+        `${surfaceName} renders linked customer name`,
+      );
+      assert.ok(
+        overriddenHtml.includes('+91 90000 22222') && !overriddenHtml.includes('+91 98888 11111'),
+        `${surfaceName} prefers order delivery_phone over customer.phone`,
+      );
+      assert.ok(
+        overriddenHtml.includes('Order Override Road') &&
+          !overriddenHtml.includes('Saved Profile Road'),
+        `${surfaceName} prefers order delivery_address over customer.address`,
+      );
+
+      const fallbackHtml = renderWithIntl(
+        React.createElement(Component, { ...orderProps, order: fallbackDeliveryOrder }),
+      );
+      assert.ok(
+        fallbackHtml.includes('+91 98888 11111') && fallbackHtml.includes('Saved Profile Road'),
+        `${surfaceName} falls back to customer phone and address when order fields are empty`,
+      );
+
+      const walkInHtml = renderWithIntl(
+        React.createElement(Component, { ...orderProps, order: walkInTakeawayOrder }),
+      );
+      assert.ok(
+        walkInHtml.includes('Walk-in Customer'),
+        `${surfaceName} keeps Walk-in Customer for unlinked non-delivery orders`,
+      );
+    }
     assertSurfaceRendersAddonQuantities(
       renderWithIntl(
         React.createElement(ScheduledOrdersDrawer, {
