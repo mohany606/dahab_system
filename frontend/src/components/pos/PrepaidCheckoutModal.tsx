@@ -84,6 +84,7 @@ interface PrepaidSuccess {
 
 interface Props {
   currency: string;
+  orderId?: number | string | null;
   initialCardTransactionIdRequired?: boolean;
   initialDiscount?: PrepaidDiscount | null;
   discountCommitted?: boolean;
@@ -159,6 +160,7 @@ type AmountTarget =
   | null;
 
 export default function PrepaidCheckoutModal({
+  orderId = null,
   initialCardTransactionIdRequired,
   initialDiscount = null,
   discountCommitted = false,
@@ -2288,6 +2290,7 @@ export default function PrepaidCheckoutModal({
       <OwnerPinAuthorizationModal
         open={discountAuthorizationOpen}
         operation={discountAuthorizationOperation}
+        orderId={orderId ?? undefined}
         title="Authorize discount"
         onClose={() => setDiscountAuthorizationOpen(false)}
         onAuthorized={(authorization) => {

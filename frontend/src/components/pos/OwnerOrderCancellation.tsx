@@ -684,14 +684,21 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
                     </div>
                   </div>
                   <div className="space-y-1 text-sm">
-                    {lookupResult.order.items.map((item) => (
-                      <div key={item.id} className="flex justify-between gap-3">
-                        <span className="text-start">
-                          {item.name} × {item.quantity}
-                        </span>
-                        <span className="tabular-nums">{fmt(item.total)}</span>
-                      </div>
-                    ))}
+                    {lookupResult.order.items
+                      .filter(
+                        (item) =>
+                          !['cancelled', 'voided', 'void_adjustment', 'refunded'].includes(
+                            String(item.status || '').toLowerCase(),
+                          ),
+                      )
+                      .map((item) => (
+                        <div key={item.id} className="flex justify-between gap-3">
+                          <span className="text-start">
+                            {item.name} × {item.quantity}
+                          </span>
+                          <span className="tabular-nums">{fmt(item.total)}</span>
+                        </div>
+                      ))}
                   </div>
                 </div>
               )}

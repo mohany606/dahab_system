@@ -41,6 +41,7 @@ const {
   orderRoutes,
   resetPinRateLimitForTests: resetOrderPinRateLimit,
 } = require('../main/routes/orders');
+const { createOwnerPinAuthorization } = require('../main/services/owner-pin-authorization');
 
 function setSetting(db: any, key: string, value: string): void {
   db.prepare(
@@ -78,7 +79,12 @@ async function run() {
   setSetting(db, 'discount_max_percentage', '0');
   setSetting(db, 'discount_requires_approval', 'false');
 
-  const { authHeader: ownerAuth } = seedOwnerUser(db);
+  const { authHeader: ownerAuth, userId: ownerUserId } = seedOwnerUser(db);
+  const grant = (operation: string, orderId: string | number) =>
+    createOwnerPinAuthorization(
+      { userId: ownerUserId, sessionId: 'owner-test-session', operation, orderId: String(orderId) },
+      ownerUserId,
+    ).token;
 
   // Seed Manager A (PIN 1111) and Manager B (PIN 2222)
   const passwordHash = bcrypt.hashSync('testpass123', 10);
@@ -187,6 +193,7 @@ async function run() {
           value: 400,
           approver_id: managerA.id,
           override_pin: managerB.pin,
+          authorization: grant('bill.discount.apply', orderId),
         },
         headers: ownerAuth,
       });
@@ -195,6 +202,11 @@ async function run() {
         discountRes.status,
         403,
         'Bill discount rejects mismatched approver PIN with 403',
+      );
+      assertEqualOrThrow(
+        discountRes.data.error,
+        'Invalid manager PIN',
+        'Bill discount rejection is caused by mismatched approver PIN',
       );
 
       // Verify bill remains in partial state and no kitchen_delivery_override was recorded for Manager B
@@ -224,6 +236,7 @@ async function run() {
           discount_value: 400,
           approver_id: managerA.id,
           override_pin: managerB.pin,
+          authorization: grant('order.discount.apply', orderId),
         },
         headers: ownerAuth,
       });
@@ -232,6 +245,11 @@ async function run() {
         discountRes.status,
         403,
         'Order discount rejects mismatched approver PIN with 403',
+      );
+      assertEqualOrThrow(
+        discountRes.data.error,
+        'Invalid manager PIN',
+        'Order discount rejection is caused by mismatched approver PIN',
       );
 
       const bill = billRow(db, billId);
@@ -260,6 +278,7 @@ async function run() {
           discount_value: 400,
           approver_id: managerA.id,
           override_pin: managerB.pin,
+          authorization: grant('order.item.discount.apply', orderId),
         },
         headers: ownerAuth,
       });
@@ -268,6 +287,11 @@ async function run() {
         discountRes.status,
         403,
         'Item discount rejects mismatched approver PIN with 403',
+      );
+      assertEqualOrThrow(
+        discountRes.data.error,
+        'Invalid manager PIN',
+        'Item discount rejection is caused by mismatched approver PIN',
       );
 
       const bill = billRow(db, billId);
@@ -298,6 +322,7 @@ async function run() {
           value: 400,
           approver_id: managerA.id,
           override_pin: managerA.pin,
+          authorization: grant('bill.discount.apply', orderId),
         },
         headers: ownerAuth,
       });
@@ -369,6 +394,7 @@ async function run() {
           value: 400,
           approver_id: managerA.id,
           override_pin: managerB.pin,
+          authorization: grant('bill.discount.apply', orderId),
         },
         headers: ownerAuth,
       });
@@ -376,6 +402,11 @@ async function run() {
         rejectRes.status,
         403,
         'Discount with mismatched PIN rejected when approval required',
+      );
+      assertEqualOrThrow(
+        rejectRes.data.error,
+        'Invalid manager PIN',
+        'Discount rejection is caused by mismatched approver PIN when approval required',
       );
 
       const okRes = await api(baseUrl, `/api/bills/${billId}/applyDiscount`, {
@@ -385,6 +416,7 @@ async function run() {
           value: 400,
           approver_id: managerA.id,
           override_pin: managerA.pin,
+          authorization: grant('bill.discount.apply', orderId),
         },
         headers: ownerAuth,
       });
@@ -423,6 +455,7 @@ async function run() {
           discount_value: 10,
           approver_id: managerA.id,
           override_pin: '0000',
+          authorization: grant('order.discount.apply', orderFailId),
         },
         headers: { ...ownerAuth, 'x-operation-id': opRef },
       });

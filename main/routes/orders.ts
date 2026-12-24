@@ -154,6 +154,7 @@ import {
 import { recordAudit } from '../services/audit-log';
 import { emitDomainEvent } from '../services/domain-events';
 import {
+  bindOwnerPinAuthorization,
   consumeOwnerPinAuthorization,
   validateOwnerPinAuthorization,
 } from '../services/owner-pin-authorization';
@@ -2046,11 +2047,38 @@ router.post(
         dispatch_policy,
         checkout_stage,
       } = body;
+      const { discount_authorization, discount_authorization_operation, ...idempotentBody } = body;
+      const bindDiscountGrantToOrder = (createdOrderId: string | number | undefined) => {
+        if (
+          createdOrderId === undefined ||
+          createdOrderId === null ||
+          typeof discount_authorization !== 'string' ||
+          !discount_authorization ||
+          (discount_authorization_operation !== 'order.discount.apply' &&
+            discount_authorization_operation !== 'order.item.discount.apply')
+        ) {
+          return;
+        }
+        const actorId = String(
+          (req as Request & { user?: { userId?: string } }).user?.userId || '',
+        );
+        const sessionId = String((req as Request & { user?: { jti?: string } }).user?.jti || '');
+        if (!actorId || !sessionId) return;
+        bindOwnerPinAuthorization(
+          discount_authorization,
+          {
+            userId: actorId,
+            sessionId,
+            operation: discount_authorization_operation,
+          },
+          String(createdOrderId),
+        );
+      };
       // Carries optional service charge without automatic calculation policy.
       const idempotencyKey = orderIdempotencyKey(req);
       const idempotencyUserId = String((req as any).user.userId);
       const requestHash = idempotencyKey
-        ? createHash('sha256').update(JSON.stringify(body)).digest('hex')
+        ? createHash('sha256').update(JSON.stringify(idempotentBody)).digest('hex')
         : null;
       // Always use authenticated user ID to ensure correct server visibility and attribution.
       const authenticatedUserId = (req as any).user.userId;
@@ -2279,6 +2307,7 @@ router.post(
         ) as { order: any; qr_payload?: string | null; qr_data_url?: string | null } | null;
         if (replayed) {
           const replayedOrder = replayed.order;
+          bindDiscountGrantToOrder(replayedOrder?.id);
           const qrPayload =
             replayed.qr_payload ??
             (replayedOrder?.dispatch_policy === 'on_payment'
@@ -3032,6 +3061,7 @@ router.post(
         return { order, orderItems, idempotentReplay: false };
       });
       operationCommitted = true;
+      bindDiscountGrantToOrder(result.order?.id);
 
       if (!result.idempotentReplay) {
         if (shouldDeferRelease) {

@@ -3301,6 +3301,14 @@ export default function POSPage() {
             waived_charge_ids: Array.from(cart.waivedChargeIds),
             opted_in_charge_ids: Array.from(cart.optedInChargeIds),
             items: orderItems,
+            ...(currentDiscount?.authorization
+              ? {
+                  discount_authorization: currentDiscount.authorization,
+                  discount_authorization_operation: currentDiscount.free_comp
+                    ? 'order.item.discount.apply'
+                    : 'order.discount.apply',
+                }
+              : {}),
           },
           {
             headers: {
@@ -3337,6 +3345,7 @@ export default function POSPage() {
               ...effectiveDiscount,
               override_pin: currentDiscount.override_pin,
               approver_id: currentDiscount.approver_id,
+              authorization: currentDiscount.authorization ?? effectiveDiscount.authorization,
             }
           : effectiveDiscount;
       let discountAlreadyApplied = false;
@@ -5194,6 +5203,7 @@ export default function POSPage() {
       {showPrepaidCheckout && (
         <PrepaidCheckoutModal
           currency={currency}
+          orderId={prepaidModalAttempt?.order?.id ?? null}
           initialCardTransactionIdRequired={cardTransactionIdRequired}
           initialDiscount={prepaidModalAttempt?.discount ?? null}
           discountCommitted={Boolean(prepaidModalAttempt?.bill)}
