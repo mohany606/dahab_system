@@ -903,6 +903,143 @@ async function main() {
       10000,
       'no double return after edit',
     );
+
+    // Zero-total settled order (100% discount / Free/Comp) cancels cleanly without refund and restores pending stock.
+    {
+      const freeOrder = seedOrder(db, 'ZERO-SETTLED', { paid: false, itemStatuses: ['pending'] });
+      db.prepare(
+        "UPDATE orders SET subtotal = 0, total = 0, status = 'completed' WHERE id = ?",
+      ).run(freeOrder.orderId);
+      db.prepare(
+        "UPDATE bills SET subtotal = 0, total = 0, paid_amount = 0, balance = 0, payment_status = 'paid', payment_details = '[]' WHERE id = ?",
+      ).run(freeOrder.billId);
+      const stockBeforeFree = Number(
+        (db.prepare("SELECT stock_quantity FROM products WHERE id = 'cancel-product'").get() as any)
+          .stock_quantity,
+      );
+      const freeGrant = await authorize(freeOrder.orderId);
+      const freePreview = await preview(freeOrder.orderId, freeGrant);
+      assertEqualOrThrow(freePreview.status, 200, 'zero-total settled order preview succeeds');
+      assertEqualOrThrow(
+        freePreview.data.refundAmountMinor,
+        0,
+        'zero-total settled preview requires zero refund',
+      );
+      assertEqualOrThrow(
+        freePreview.data.reversals.length,
+        0,
+        'zero-total settled preview has no tender reversals',
+      );
+
+      const freeCommit = await cancel(
+        freeOrder.orderId,
+        freeGrant,
+        freePreview.data,
+        'cancel-zero-settled',
+      );
+      assertEqualOrThrow(freeCommit.status, 200, 'zero-total settled order cancellation succeeds');
+      assertEqualOrThrow(
+        (db.prepare('SELECT status FROM orders WHERE id = ?').get(freeOrder.orderId) as any).status,
+        'cancelled',
+        'zero-total settled order marked cancelled in DB',
+      );
+      assertEqualOrThrow(
+        (
+          db
+            .prepare('SELECT payment_status, bill_number FROM bills WHERE id = ?')
+            .get(freeOrder.billId) as any
+        ).payment_status,
+        'cancelled',
+        'zero-total settled bill marked cancelled in DB',
+      );
+      assertEqualOrThrow(
+        (db.prepare('SELECT bill_number FROM bills WHERE id = ?').get(freeOrder.billId) as any)
+          .bill_number,
+        freeOrder.invoiceNumber,
+        'zero-total settled bill preserves invoice number',
+      );
+      assertEqualOrThrow(
+        Number(
+          (
+            db
+              .prepare("SELECT stock_quantity FROM products WHERE id = 'cancel-product'")
+              .get() as any
+          ).stock_quantity,
+        ),
+        stockBeforeFree + 1,
+        'zero-total settled cancellation restores pending inventory',
+      );
+      assertEqualOrThrow(
+        Number(
+          (
+            db
+              .prepare('SELECT COUNT(*) n FROM refunds WHERE bill_id = ?')
+              .get(freeOrder.billId) as any
+          ).n,
+        ),
+        0,
+        'zero-total settled cancellation creates no refund rows',
+      );
+    }
+
+    // Wrong-operation and wrong-order Owner PIN grants are rejected without mutating DB.
+    {
+      const guarded = seedOrder(db, 'AUTHZ-GUARD', { paid: false, itemStatuses: ['pending'] });
+      const stockBeforeGuard = Number(
+        (db.prepare("SELECT stock_quantity FROM products WHERE id = 'cancel-product'").get() as any)
+          .stock_quantity,
+      );
+      const editOpAuth = await api(baseUrl, '/api/owner-pin/authorize', {
+        method: 'POST',
+        headers: cashier,
+        body: { pin: '1234', operation: 'order.edit', orderId: String(guarded.orderId) },
+      });
+      assertEqualOrThrow(
+        editOpAuth.status,
+        200,
+        'order.edit grant issued for cross-operation check',
+      );
+      const wrongOpPreview = await preview(guarded.orderId, editOpAuth.data.authorization);
+      assertEqualOrThrow(
+        wrongOpPreview.status,
+        403,
+        'wrong-operation grant rejected on cancel preview',
+      );
+      assertEqualOrThrow(
+        wrongOpPreview.data.code,
+        'owner_authorization_invalid',
+        'wrong-operation rejection returns owner_authorization_invalid',
+      );
+
+      const wrongOrderGrant = await authorize(guarded.orderId + 999);
+      const wrongOrderCommit = await cancel(
+        guarded.orderId,
+        wrongOrderGrant,
+        { previewFingerprint: 'dummy', refundAmountMinor: 0 },
+        'wrong-order-cancel',
+      );
+      assertEqualOrThrow(
+        wrongOrderCommit.status,
+        403,
+        'wrong-order grant rejected on cancel commit',
+      );
+      assertEqualOrThrow(
+        (db.prepare('SELECT status FROM orders WHERE id = ?').get(guarded.orderId) as any).status,
+        'pending',
+        'unauthorized cancellation leaves order pending in DB',
+      );
+      assertEqualOrThrow(
+        Number(
+          (
+            db
+              .prepare("SELECT stock_quantity FROM products WHERE id = 'cancel-product'")
+              .get() as any
+          ).stock_quantity,
+        ),
+        stockBeforeGuard,
+        'unauthorized cancellation leaves inventory unchanged',
+      );
+    }
     console.log('Secure order cancellation tests passed');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));

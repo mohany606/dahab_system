@@ -19,7 +19,7 @@ import {
   isCashTender,
 } from '../services/shift-session-gate';
 import { isUnreleasedOrderRow } from '../services/scheduled-orders';
-import { notifyKdsUpdate } from '../services/kds';
+import { notifyKdsUpdate, notifyOrderUpdated } from '../services/kds';
 
 const router = Router();
 const MAX_REASON_LENGTH = 500;
@@ -223,6 +223,15 @@ function getCancellationSnapshot(
     if (Number(refundSummary.refunded) !== 0) {
       throw httpError('Order bill has prior refunds', 409, 'unsupported_order_billing');
     }
+  } else if (
+    bill.payment_status === 'paid' &&
+    totalMinor === 0 &&
+    paidMinor === 0 &&
+    balanceMinor === 0 &&
+    Number(refundSummary.count) === 0 &&
+    Number(refundSummary.refunded) === 0
+  ) {
+    // Zero-total settled invoices (e.g. Free/Comp or 100% discount) cancel cleanly without a refund.
   } else if (bill.payment_status === 'paid') {
     if (
       (correction &&
@@ -543,7 +552,9 @@ router.post(
         } else {
           const billUpdate = db.prepare(`
             UPDATE bills SET payment_status = 'cancelled', updated_at = ?
-            WHERE id = ? AND payment_status = 'unpaid' AND COALESCE(paid_amount, 0) = 0
+            WHERE id = ?
+              AND ((payment_status = 'unpaid' AND COALESCE(paid_amount, 0) = 0)
+                OR (payment_status = 'paid' AND COALESCE(paid_amount, 0) = 0 AND COALESCE(total, 0) = 0))
           `);
           const billResult = billUpdate.run(timestamp, state.bill.id);
           if (billResult.changes !== 1) {
@@ -615,7 +626,11 @@ router.post(
         if (!finalized || finalized.ownerId !== reserved.ownerId) {
           throw new Error('Owner authorization finalization failed after cancellation commit');
         }
-        notifyKdsUpdate();
+        if (isUnreleasedOrderRow(result.order as { release_status?: unknown })) {
+          notifyOrderUpdated();
+        } else {
+          notifyKdsUpdate();
+        }
       } else {
         releaseOwnerPinAuthorization(authorization, context, reservationId);
       }

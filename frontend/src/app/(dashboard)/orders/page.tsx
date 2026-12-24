@@ -336,6 +336,9 @@ export default function OrdersPage() {
   const [discountPin, setDiscountPin] = useState('');
   const [discountApproverId, setDiscountApproverId] = useState<string | null>(null);
   const [discountAuthorizationOpen, setDiscountAuthorizationOpen] = useState(false);
+  const [pendingDiscountOverrideValue, setPendingDiscountOverrideValue] = useState<
+    number | undefined
+  >(undefined);
 
   // Manager approver list for privileged write approvals
   const managerApprovers = useManagerApprovers();
@@ -1834,23 +1837,26 @@ export default function OrdersPage() {
     }
   };
 
-  const handleApplyDiscount = async (authorization?: string) => {
+  const handleApplyDiscount = async (authorization?: string, overrideValue?: number) => {
     if (!discountModal) return;
 
+    const targetValue = overrideValue !== undefined ? overrideValue : normalizedDiscountValue;
     if (
+      overrideValue === undefined &&
       discountModal.type === 'amount' &&
       discountModal.value > 0 &&
-      normalizedDiscountValue <= 0
+      targetValue <= 0
     ) {
       toast.error(tOrders('discountFailed'));
       return;
     }
 
     if (!authorization) {
+      setPendingDiscountOverrideValue(overrideValue);
       setDiscountAuthorizationOpen(true);
       return;
     }
-    if (normalizedDiscountValue > 0 && !isDiscountTypeAllowed(discountMode, discountModal.type)) {
+    if (targetValue > 0 && !isDiscountTypeAllowed(discountMode, discountModal.type)) {
       toast.error(tOrders('discountFailed'));
       return;
     }
@@ -1861,13 +1867,15 @@ export default function OrdersPage() {
         `/orders/${discountModal.order.id}/discount`,
         {
           discount_type: discountModal.type,
-          discount_value: normalizedDiscountValue,
-          discount_reason: discountModal.reason || undefined,
+          discount_value: targetValue,
+          discount_reason: targetValue > 0 ? discountModal.reason || undefined : undefined,
           authorization,
         },
         { headers: operationHeaders(operationId) },
       );
-      toast.success(tOrders('discountApplied'));
+      toast.success(targetValue === 0 ? tPos('discountRemoved') : tOrders('discountApplied'));
+      setDiscountModal(null);
+      setPendingDiscountOverrideValue(undefined);
       fetchOrders(undefined, { refreshLoadedPages: true });
     } catch (error) {
       const failure = classifyOrderRequestFailure(error, {
@@ -1888,14 +1896,13 @@ export default function OrdersPage() {
       };
       toast.error(
         failure.trusted && failure.outcome === 'not_applied'
-          ? `${failure.displayCode ? discountMessages[failure.displayCode] : tPos('operationNotSaved')} ${tPos('operationCorrectAndRetry')}`
+          ? `${(failure.displayCode ? discountMessages[failure.displayCode] : undefined) || failure.serverError || tPos('operationNotSaved')} ${tPos('operationCorrectAndRetry')}`
           : failure.trusted && failure.outcome === 'applied'
             ? `${tPos('operationMayHaveCompleted')} ${tPos('operationCheckBeforeRetry')}`
             : `${tPos('discountOutcomeUnknown')} ${tPos('operationCheckBeforeRetry')}`,
       );
       fetchOrders(undefined, { refreshLoadedPages: true });
     } finally {
-      setDiscountModal(null);
       setDiscountPin('');
       setDiscountApproverId(null);
     }
@@ -3012,10 +3019,15 @@ export default function OrdersPage() {
         operation="order.discount.apply"
         orderId={discountModal?.order.id}
         title="Authorize discount"
-        onClose={() => setDiscountAuthorizationOpen(false)}
-        onAuthorized={(authorization) => {
+        onClose={() => {
           setDiscountAuthorizationOpen(false);
-          void handleApplyDiscount(authorization);
+          setPendingDiscountOverrideValue(undefined);
+        }}
+        onAuthorized={(authorization) => {
+          const overrideValue = pendingDiscountOverrideValue;
+          setDiscountAuthorizationOpen(false);
+          setPendingDiscountOverrideValue(undefined);
+          void handleApplyDiscount(authorization, overrideValue);
         }}
       />
 
@@ -3179,6 +3191,15 @@ export default function OrdersPage() {
             )}
 
             <div className="flex justify-end gap-2 mt-6">
+              {Number(discountModal.order.discount_amount) > 0 && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleApplyDiscount(undefined, 0)}
+                >
+                  {tPos('remove')}
+                </Button>
+              )}
               <Button
                 variant="outline"
                 size="sm"

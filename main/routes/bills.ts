@@ -29,7 +29,9 @@ import * as whatsapp from '../services/whatsapp';
 import { hasPermission, requirePermission } from '../services/authorization';
 import { ROLE_ACCESS, hasRole } from '../../shared/role-permissions';
 import {
-  consumeOwnerPinAuthorization,
+  finalizeOwnerPinAuthorization,
+  releaseOwnerPinAuthorization,
+  reserveOwnerPinAuthorization,
   validateOwnerPinAuthorization,
 } from '../services/owner-pin-authorization';
 import {
@@ -4202,6 +4204,11 @@ router.post(
   requirePermission('bills.discount.apply'),
   asyncHandler(async (req: Request, res: Response) => {
     let operationCommitted = false;
+    let reservationId: string | undefined;
+    let authorizationToken: string | undefined;
+    let authorizationContext:
+      | { userId: string; sessionId: string; operation: string; orderId: string }
+      | undefined;
     try {
       const { type, value, reason, authorization, override_pin, approver_id, user_id, manager_id } =
         req.body;
@@ -4212,19 +4219,6 @@ router.post(
         return res.status(400).json({ error: 'Conflicting approver identifiers' });
       }
       const explicitApproverId = suppliedApproverIds[0];
-
-      if (!type || !['percentage', 'amount'].includes(type)) {
-        return res
-          .status(400)
-          .json(
-            structuredBillFailure(
-              req,
-              'fc.backend.bill.discount.validation',
-              'Valid discount type is required (percentage, amount)',
-              'invalid_type',
-            ),
-          );
-      }
 
       if (
         value === undefined ||
@@ -4240,6 +4234,19 @@ router.post(
               'fc.backend.bill.discount.validation',
               'Valid discount value is required',
               'invalid_value',
+            ),
+          );
+      }
+
+      if (value !== 0 && (!type || !['percentage', 'amount'].includes(type))) {
+        return res
+          .status(400)
+          .json(
+            structuredBillFailure(
+              req,
+              'fc.backend.bill.discount.validation',
+              'Valid discount type is required (percentage, amount)',
+              'invalid_type',
             ),
           );
       }
@@ -4328,7 +4335,15 @@ router.post(
       const actorId = String((req as Request & { user?: { userId?: string } }).user?.userId || '');
       const sessionId = String((req as Request & { user?: { jti?: string } }).user?.jti || '');
       if (!actorId || !sessionId || typeof authorization !== 'string' || !authorization) {
-        return res.status(403).json({ error: 'Valid Owner authorization is required' });
+        return res.status(403).json({
+          ...structuredBillFailure(
+            req,
+            'fc.backend.bill.discount.validation',
+            'Valid Owner authorization is required',
+            'owner_authorization_invalid',
+          ),
+          code: 'owner_authorization_invalid',
+        });
       }
 
       let preVerifiedKitchenManager: { id: string; verifiedPinHash: string } | null = null;
@@ -4350,73 +4365,75 @@ router.post(
         }
       }
 
-      // Check discount mode
-      const discountMode = getSettingValue('discount_mode') || 'percentage';
-      if (discountMode === 'none') {
-        return res
-          .status(400)
-          .json(
-            structuredBillFailure(
-              req,
-              'fc.backend.bill.discount.validation',
-              'Discounts are disabled',
-              'disabled',
-            ),
-          );
-      }
-      if (discountMode === 'flat' && type === 'percentage') {
-        return res
-          .status(400)
-          .json(
-            structuredBillFailure(
-              req,
-              'fc.backend.bill.discount.validation',
-              'Percentage discounts are disabled',
-              'type_disabled',
-            ),
-          );
-      }
-      if (discountMode === 'percentage' && type === 'amount') {
-        return res
-          .status(400)
-          .json(
-            structuredBillFailure(
-              req,
-              'fc.backend.bill.discount.validation',
-              'Flat amount discounts are disabled',
-              'type_disabled',
-            ),
-          );
-      }
-
-      // Check against limits from settings (0 = no limit)
-      if (type === 'percentage') {
-        const maxPercentage = parseFloat(getSettingValue('discount_max_percentage') || '25');
-        if (maxPercentage > 0 && value > maxPercentage) {
+      // Check discount mode (allow value === 0 to remove an existing discount)
+      if (value > 0) {
+        const discountMode = getSettingValue('discount_mode') || 'percentage';
+        if (discountMode === 'none') {
           return res
             .status(400)
             .json(
               structuredBillFailure(
                 req,
                 'fc.backend.bill.discount.validation',
-                `discount value exceeds maximum percentage of ${maxPercentage}`,
-                'limit_exceeded',
+                'Discounts are disabled',
+                'disabled',
               ),
             );
         }
-      } else {
-        const maxAmount = parseFloat(getSettingValue('discount_max_amount') || '0');
-        if (maxAmount > 0 && value > maxAmount) {
+        if (discountMode === 'flat' && type === 'percentage') {
           return res
             .status(400)
             .json(
               structuredBillFailure(
                 req,
                 'fc.backend.bill.discount.validation',
-                `discount value exceeds maximum amount of ${maxAmount}`,
-                'limit_exceeded',
+                'Percentage discounts are disabled',
+                'type_disabled',
               ),
             );
+        }
+        if (discountMode === 'percentage' && type === 'amount') {
+          return res
+            .status(400)
+            .json(
+              structuredBillFailure(
+                req,
+                'fc.backend.bill.discount.validation',
+                'Flat amount discounts are disabled',
+                'type_disabled',
+              ),
+            );
+        }
+
+        // Check against limits from settings (0 = no limit)
+        if (type === 'percentage') {
+          const maxPercentage = parseFloat(getSettingValue('discount_max_percentage') || '25');
+          if (maxPercentage > 0 && value > maxPercentage) {
+            return res
+              .status(400)
+              .json(
+                structuredBillFailure(
+                  req,
+                  'fc.backend.bill.discount.validation',
+                  `discount value exceeds maximum percentage of ${maxPercentage}`,
+                  'limit_exceeded',
+                ),
+              );
+          }
+        } else {
+          const maxAmount = parseFloat(getSettingValue('discount_max_amount') || '0');
+          if (maxAmount > 0 && value > maxAmount) {
+            return res
+              .status(400)
+              .json(
+                structuredBillFailure(
+                  req,
+                  'fc.backend.bill.discount.validation',
+                  `discount value exceeds maximum amount of ${maxAmount}`,
+                  'limit_exceeded',
+                ),
+              );
+          }
         }
       }
 
@@ -4431,26 +4448,46 @@ router.post(
       };
       const pack = getActiveCountryPack(tenantInfo.country);
 
+      const authContext = {
+        userId: actorId,
+        sessionId,
+        operation: 'bill.discount.apply',
+        orderId: String(bill.order_id),
+      };
+      authorizationToken = authorization;
+      authorizationContext = authContext;
+      reservationId = randomUUID();
+      const reservedGrant = reserveOwnerPinAuthorization(authorization, authContext, reservationId);
+      if (!reservedGrant) {
+        return res.status(403).json({
+          ...structuredBillFailure(
+            req,
+            'fc.backend.bill.discount.validation',
+            'Valid Owner authorization is required',
+            'owner_authorization_invalid',
+          ),
+          code: 'owner_authorization_invalid',
+        });
+      }
+
       const updatedBill = withTxn(() => {
-        const authContext = {
-          userId: actorId,
-          sessionId,
-          operation: 'bill.discount.apply',
-          orderId: String(bill.order_id),
-        };
         const ownerGrant = validateOwnerPinAuthorization(authorization, authContext);
         if (!ownerGrant) {
           throw Object.assign(new Error('Valid Owner authorization is required'), {
             statusCode: 403,
+            diagnosticCode: 'owner_authorization_invalid',
+            code: 'owner_authorization_invalid',
           });
         }
         approvedByUserId = ownerGrant.ownerId;
         const owner = db
           .prepare("SELECT id FROM users WHERE id = ? AND role = 'owner' AND is_active = 1")
           .get(ownerGrant.ownerId);
-        if (!owner || !consumeOwnerPinAuthorization(authorization, authContext)) {
+        if (!owner) {
           throw Object.assign(new Error('Valid Owner authorization is required'), {
             statusCode: 403,
+            diagnosticCode: 'owner_authorization_invalid',
+            code: 'owner_authorization_invalid',
           });
         }
 
@@ -4509,13 +4546,15 @@ router.post(
         assertScheduledOrderUnpaidForEdit(db, currentBill.order_id, currentOrder);
 
         const freshTotals = calculateOrderTotals(db, currentBill.order_id);
-        let freshDiscountAmount: number;
-        if (type === 'percentage') {
-          freshDiscountAmount = (freshTotals.subtotal * value) / 100;
-        } else {
-          freshDiscountAmount = Math.min(value, freshTotals.subtotal);
+        let freshDiscountAmount = 0;
+        if (value > 0) {
+          if (type === 'percentage') {
+            freshDiscountAmount = (freshTotals.subtotal * value) / 100;
+          } else {
+            freshDiscountAmount = Math.min(value, freshTotals.subtotal);
+          }
+          freshDiscountAmount = Number(freshDiscountAmount.toFixed(decimals));
         }
-        freshDiscountAmount = Number(freshDiscountAmount.toFixed(decimals));
 
         const freshCustomer = currentBill.customer_id
           ? ((db.prepare('SELECT * FROM customers WHERE id = ?').get(currentBill.customer_id) as
@@ -4593,9 +4632,9 @@ router.post(
       `).run(
           freshTotals.subtotal,
           freshDiscountAmount,
-          type,
-          value,
-          reason || null,
+          value > 0 ? type : null,
+          value > 0 ? value : null,
+          value > 0 ? reason || null : null,
           freshTaxRollup.taxAmount,
           freshTaxBreakdownJson,
           freshTaxRollup.snapshotJson,
@@ -4620,9 +4659,9 @@ router.post(
       `).run(
           freshTotals.subtotal,
           freshDiscountAmount,
-          type,
-          value,
-          reason || null,
+          value > 0 ? type : null,
+          value > 0 ? value : null,
+          value > 0 ? reason || null : null,
           freshTaxRollup.taxAmount,
           freshTaxBreakdownJson,
           freshTaxRollup.snapshotJson,
@@ -4677,11 +4716,17 @@ router.post(
         return parseRowJson(db.prepare('SELECT * FROM bills WHERE id = ?').get(req.params.id));
       });
       operationCommitted = true;
+      if (authorizationToken && authorizationContext && reservationId) {
+        finalizeOwnerPinAuthorization(authorizationToken, authorizationContext, reservationId);
+      }
       flushPendingExactBalanceAutomations();
 
       notifyOrderUpdated();
       res.json({ bill: updatedBill });
     } catch (error: any) {
+      if (!operationCommitted && authorizationToken && authorizationContext && reservationId) {
+        releaseOwnerPinAuthorization(authorizationToken, authorizationContext, reservationId);
+      }
       res.locals.postHogError = error;
       const statusCode = error.statusCode || 500;
       console.error('[API] Bill discount failed:', error);

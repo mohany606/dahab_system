@@ -853,11 +853,16 @@ export default function POSPage() {
 
   const stripPrepaidDiscountPin = (attempt: PrepaidAttempt): PrepaidAttempt => {
     if (!attempt.discount) return attempt;
-    if (!('override_pin' in attempt.discount) && !('approver_id' in attempt.discount))
+    if (
+      !('override_pin' in attempt.discount) &&
+      !('approver_id' in attempt.discount) &&
+      !('authorization' in attempt.discount)
+    )
       return attempt;
     const safeDiscount = { ...attempt.discount };
     delete safeDiscount.override_pin;
     delete safeDiscount.approver_id;
+    delete safeDiscount.authorization;
     return { ...attempt, discount: safeDiscount };
   };
 
@@ -1313,7 +1318,9 @@ export default function POSPage() {
           : t('paymentValidationRejected')
         : expectedRejection && failure.reasonCode
           ? failure.reasonCode === 'discount.rejected' && failure.displayCode
-            ? discountMessages[failure.displayCode] || t('operationOutcomeUnknown')
+            ? discountMessages[failure.displayCode] ||
+              failure.serverError ||
+              t('operationOutcomeUnknown')
             : rejectionMessage
           : confirmedNotSaved
             ? t('operationNotSaved')
@@ -3347,7 +3354,13 @@ export default function POSPage() {
               approver_id: currentDiscount.approver_id,
               authorization: currentDiscount.authorization ?? effectiveDiscount.authorization,
             }
-          : effectiveDiscount;
+          : !effectiveDiscount && discount && discount.value === 0 && discount.authorization
+            ? {
+                type: discount.type,
+                value: 0,
+                authorization: discount.authorization,
+              }
+            : effectiveDiscount;
       let discountAlreadyApplied = false;
       if (
         !attempt.bill &&

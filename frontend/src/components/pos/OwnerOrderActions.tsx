@@ -100,7 +100,22 @@ interface SecureEditLookupItem {
 
 interface SecureEditResponse {
   order?: {
+    status?: string;
+    subtotal?: number;
+    discount_amount?: number;
+    tax_amount?: number;
+    total?: number;
     items?: SecureEditLookupItem[];
+  };
+  bill?: {
+    id?: string | number;
+    subtotal?: number;
+    discount_amount?: number;
+    tax_amount?: number;
+    total?: number;
+    paid_amount?: number;
+    balance?: number;
+    payment_status?: string;
   };
 }
 
@@ -125,7 +140,9 @@ export default function OwnerOrderActions() {
   const [saved, setSaved] = useState(false);
   const [renewPinOpen, setRenewPinOpen] = useState(false);
   const [authorizationOverride, setAuthorizationOverride] = useState<string | null>(null);
-  const [financialPreview, setFinancialPreview] = useState<PendingPaidOrderEditPreview | null>(null);
+  const [financialPreview, setFinancialPreview] = useState<PendingPaidOrderEditPreview | null>(
+    null,
+  );
   const [uncertainPaidEdit, setUncertainPaidEdit] = useState<UncertainPaidOrderEdit | null>(null);
   const [pendingLookupOrderId, setPendingLookupOrderId] = useState<string | null>(null);
   const [productSearch, setProductSearch] = useState('');
@@ -150,22 +167,21 @@ export default function OwnerOrderActions() {
       originalSubtotal > 0
         ? Number(lookupResult.bill.taxAmount || 0) * (subtotal / originalSubtotal)
         : Number(lookupResult.bill.taxAmount || 0);
-    const charges = Number(lookupResult.bill.total || 0)
-      - originalSubtotal
-      - Number(lookupResult.bill.taxAmount || 0)
-      + discount;
+    const charges =
+      Number(lookupResult.bill.total || 0) -
+      originalSubtotal -
+      Number(lookupResult.bill.taxAmount || 0) +
+      discount;
     return {
       subtotal,
       total: Math.max(0, subtotal - Math.min(discount, subtotal) + tax + charges),
     };
   }, [editLines, lookupResult]);
   const paidEditCandidate = Boolean(
-    lookupResult?.order.status === 'completed' &&
-      lookupResult.bill.paymentStatus === 'paid',
+    lookupResult?.order.status === 'completed' && lookupResult.bill.paymentStatus === 'paid',
   );
   const currentEditIsUncertain =
-    !!lookupResult &&
-    uncertainPaidEdit?.orderId === lookupResult.order.id;
+    !!lookupResult && uncertainPaidEdit?.orderId === lookupResult.order.id;
 
   const closeAll = () => {
     setLookupError(null);
@@ -193,9 +209,7 @@ export default function OwnerOrderActions() {
   const updateLineQuantity = (key: string, quantity: number) => {
     if (!Number.isFinite(quantity) || quantity <= 0) return;
     invalidateEditPreview();
-    setEditLines((lines) =>
-      lines.map((line) => (line.key === key ? { ...line, quantity } : line)),
-    );
+    setEditLines((lines) => lines.map((line) => (line.key === key ? { ...line, quantity } : line)));
   };
 
   const updateLineNotes = (key: string, notes: string) => {
@@ -298,8 +312,9 @@ export default function OwnerOrderActions() {
     if (response?.order) {
       const refreshedItems = Array.isArray(response.order.items)
         ? response.order.items
-            .filter((item) =>
-              !['cancelled', 'voided', 'void_adjustment'].includes(item.status ?? ''),
+            .filter(
+              (item) =>
+                !['cancelled', 'voided', 'void_adjustment', 'refunded'].includes(item.status ?? ''),
             )
             .map((item: SecureEditLookupItem) => ({
               key: `existing:${item.id}`,
@@ -325,14 +340,47 @@ export default function OwnerOrderActions() {
             }))
         : editLines;
       setEditLines(refreshedItems);
+      setLookupResult((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          order: {
+            ...prev.order,
+            status: response.order?.status ?? prev.order.status,
+            items: refreshedItems.map((line) => ({
+              id: line.existingId ?? line.key,
+              name: line.name,
+              quantity: line.quantity,
+              unitPrice: line.unitPrice,
+              total: line.quantity * line.unitPrice,
+              status: line.status ?? 'pending',
+            })),
+          },
+          bill: response.bill
+            ? {
+                ...prev.bill,
+                subtotal: Number(response.bill.subtotal ?? prev.bill.subtotal),
+                discountAmount: Number(response.bill.discount_amount ?? prev.bill.discountAmount),
+                taxAmount: Number(response.bill.tax_amount ?? prev.bill.taxAmount),
+                total: Number(response.bill.total ?? prev.bill.total),
+                paidAmount: Number(response.bill.paid_amount ?? prev.bill.paidAmount),
+                balance: Number(response.bill.balance ?? prev.bill.balance),
+                paymentStatus: response.bill.payment_status ?? prev.bill.paymentStatus,
+              }
+            : {
+                ...prev.bill,
+                subtotal: Number(response.order?.subtotal ?? prev.bill.subtotal),
+                discountAmount: Number(response.order?.discount_amount ?? prev.bill.discountAmount),
+                taxAmount: Number(response.order?.tax_amount ?? prev.bill.taxAmount),
+                total: Number(response.order?.total ?? prev.bill.total),
+              },
+        };
+      });
     }
     window.dispatchEvent(new Event('flo:order-updated'));
   };
 
-  const handleEditRequestError = (
-    error: unknown,
-    pendingPreview?: PendingPaidOrderEditPreview,
-  ) => {
+  const handleEditRequestError = (error: unknown, pendingPreview?: PendingPaidOrderEditPreview) => {
     const response = (
       error as {
         response?: {
@@ -414,12 +462,7 @@ export default function OwnerOrderActions() {
 
   const saveEdit = async () => {
     if (!lookupResult || saving || !tryBeginSecureEditRequest(inFlightRef)) return;
-    if (
-      !isSupportedSecureEditStatus(
-        lookupResult.order.status,
-        lookupResult.bill.paymentStatus,
-      )
-    ) {
+    if (!isSupportedSecureEditStatus(lookupResult.order.status, lookupResult.bill.paymentStatus)) {
       finishSecureEditRequest(inFlightRef);
       setEditError(
         locale.startsWith('ar')
@@ -482,11 +525,9 @@ export default function OwnerOrderActions() {
         }
         setFinancialPreview({ ...preview, payload });
       } else {
-        const response = await api.patch(
-          `/orders/${lookupResult.order.id}/edit`,
-          payload,
-          { headers: { 'Idempotency-Key': idempotencyKey } },
-        );
+        const response = await api.patch(`/orders/${lookupResult.order.id}/edit`, payload, {
+          headers: { 'Idempotency-Key': idempotencyKey },
+        });
         applyEditResponse(response.data);
       }
     } catch (error: unknown) {
@@ -498,12 +539,7 @@ export default function OwnerOrderActions() {
   };
 
   const confirmPaidEdit = async () => {
-    if (
-      !lookupResult ||
-      !financialPreview ||
-      saving ||
-      !tryBeginSecureEditRequest(inFlightRef)
-    ) {
+    if (!lookupResult || !financialPreview || saving || !tryBeginSecureEditRequest(inFlightRef)) {
       return;
     }
     setSaving(true);
@@ -539,7 +575,9 @@ export default function OwnerOrderActions() {
         ? 'تحققت من الفاتورة ومن عدم تحصيل أو رد أي مبلغ في المحاولة السابقة. هل تريد السماح بمعاينة جديدة؟'
         : 'I verified the invoice is unchanged and no cash was collected or returned for the previous request. Allow a new preview?',
       {
-        title: locale.startsWith('ar') ? 'تأكيد نتيجة المحاولة السابقة' : 'Resolve previous request',
+        title: locale.startsWith('ar')
+          ? 'تأكيد نتيجة المحاولة السابقة'
+          : 'Resolve previous request',
         confirmLabel: locale.startsWith('ar') ? 'تم التحقق' : 'I verified',
       },
     );
@@ -602,8 +640,7 @@ export default function OwnerOrderActions() {
       if (flow.operation === 'edit') {
         const unresolved = unresolvedPaidEditsRef.current.get(lookup.order.id);
         const previousCommitApplied =
-          !!unresolved &&
-          Math.abs(Number(lookup.bill.total) - unresolved.updatedTotal) < 0.005;
+          !!unresolved && Math.abs(Number(lookup.bill.total) - unresolved.updatedTotal) < 0.005;
         if (unresolved) {
           if (previousCommitApplied) {
             unresolvedPaidEditsRef.current.delete(lookup.order.id);
@@ -626,10 +663,7 @@ export default function OwnerOrderActions() {
         }
         if (
           !previousCommitApplied &&
-          !isSupportedSecureEditStatus(
-            lookup.order.status,
-            lookup.bill.paymentStatus,
-          )
+          !isSupportedSecureEditStatus(lookup.order.status, lookup.bill.paymentStatus)
         ) {
           setEditError(
             locale.startsWith('ar')
@@ -650,7 +684,12 @@ export default function OwnerOrderActions() {
           }
           setEditLines(
             sourceItems
-              .filter((item) => item.status !== 'cancelled' && item.status !== 'voided' && item.status !== 'void_adjustment')
+              .filter(
+                (item) =>
+                  !['cancelled', 'voided', 'void_adjustment', 'refunded'].includes(
+                    item.status ?? '',
+                  ),
+              )
               .map((item: SecureEditLookupItem) => ({
                 key: `existing:${item.id}`,
                 existingId: String(item.id),
@@ -658,9 +697,7 @@ export default function OwnerOrderActions() {
                 name: item.name ?? item.product_name ?? '',
                 quantity: Number(item.quantity),
                 unitPrice: Number(
-                  item.unitPrice ??
-                    item.unit_price ??
-                    ((item.total ?? 0) / (item.quantity || 1)),
+                  item.unitPrice ?? item.unit_price ?? (item.total ?? 0) / (item.quantity || 1),
                 ),
                 status: item.status,
                 notes: item.special_instructions ?? item.notes ?? null,
@@ -757,10 +794,7 @@ export default function OwnerOrderActions() {
         open={renewPinOpen}
         operation="order.edit"
         orderId={
-          lookupResult?.order.id ??
-          uncertainPaidEdit?.orderId ??
-          pendingLookupOrderId ??
-          undefined
+          lookupResult?.order.id ?? uncertainPaidEdit?.orderId ?? pendingLookupOrderId ?? undefined
         }
         title={locale.startsWith('ar') ? 'تجديد تفويض المالك' : 'Renew Owner authorization'}
         description={
@@ -770,6 +804,8 @@ export default function OwnerOrderActions() {
         }
         onAuthorized={(renewedAuthorization) => {
           setAuthorizationOverride(renewedAuthorization);
+          setEditError(null);
+          setLookupError(null);
           setRenewPinOpen(false);
         }}
         onClose={() => setRenewPinOpen(false)}
@@ -854,12 +890,24 @@ export default function OwnerOrderActions() {
                 </p>
               )}
               {lookupResult && (
-                <div className="space-y-3 rounded-md border p-3" data-testid="owner-order-invoice-result">
+                <div
+                  className="space-y-3 rounded-md border p-3"
+                  data-testid="owner-order-invoice-result"
+                >
                   <div className="grid grid-cols-2 gap-2 text-sm">
-                    <div><span className="font-medium">Invoice:</span> {lookupResult.invoiceNumber}</div>
-                    <div><span className="font-medium">Status:</span> {lookupResult.order.status}</div>
-                    <div><span className="font-medium">Date:</span> {lookupResult.order.date}</div>
-                    <div><span className="font-medium">Payment:</span> {lookupResult.bill.paymentStatus}</div>
+                    <div>
+                      <span className="font-medium">Invoice:</span> {lookupResult.invoiceNumber}
+                    </div>
+                    <div>
+                      <span className="font-medium">Status:</span> {lookupResult.order.status}
+                    </div>
+                    <div>
+                      <span className="font-medium">Date:</span> {lookupResult.order.date}
+                    </div>
+                    <div>
+                      <span className="font-medium">Payment:</span>{' '}
+                      {lookupResult.bill.paymentStatus}
+                    </div>
                   </div>
                   {flow.operation === 'edit' ? (
                     <SecureOrderEditEditor
@@ -890,8 +938,12 @@ export default function OwnerOrderActions() {
                     <div className="space-y-1 text-sm">
                       {lookupResult.order.items.map((item) => (
                         <div key={item.id} className="flex justify-between gap-3">
-                          <span>{item.name} x {item.quantity}</span>
-                          <span>{item.unitPrice} each · {item.total}</span>
+                          <span>
+                            {item.name} x {item.quantity}
+                          </span>
+                          <span>
+                            {item.unitPrice} each · {item.total}
+                          </span>
                         </div>
                       ))}
                     </div>

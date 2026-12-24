@@ -155,7 +155,9 @@ import { recordAudit } from '../services/audit-log';
 import { emitDomainEvent } from '../services/domain-events';
 import {
   bindOwnerPinAuthorization,
-  consumeOwnerPinAuthorization,
+  finalizeOwnerPinAuthorization,
+  releaseOwnerPinAuthorization,
+  reserveOwnerPinAuthorization,
   validateOwnerPinAuthorization,
 } from '../services/owner-pin-authorization';
 import { createRefund } from '../services/refund';
@@ -5013,6 +5015,11 @@ router.patch(
 
 const handleOrderDiscount = asyncHandler(async (req: Request, res: Response) => {
   let operationCommitted = false;
+  let reservationId: string | undefined;
+  let authorizationToken: string | undefined;
+  let authorizationContext:
+    | { userId: string; sessionId: string; operation: string; orderId: string }
+    | undefined;
   try {
     const db = getDatabase();
     const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(req.params.id) as any;
@@ -5098,8 +5105,17 @@ const handleOrderDiscount = asyncHandler(async (req: Request, res: Response) => 
       approver_id,
       user_id,
       manager_id,
+      free_comp,
     } = req.body || {};
+    const isFreeComp = free_comp === true;
     const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+
+    if (isFreeComp && getSettingValue('free_comp_enabled') === 'false') {
+      return res.status(403).json({
+        error: 'Free/Comp is disabled by the store owner',
+        code: 'FREE_COMP_DISABLED',
+      });
+    }
 
     // Validate discount_type
     if (
@@ -5139,8 +5155,21 @@ const handleOrderDiscount = asyncHandler(async (req: Request, res: Response) => 
           ),
         );
     }
+    if (isFreeComp && (discount_type !== 'percentage' || discount_value !== 100)) {
+      return res
+        .status(400)
+        .json(
+          structuredOperationFailure(
+            req,
+            'fc.backend.order.discount.validation',
+            'not_applied',
+            'Free/Comp requires a 100% percentage discount',
+            'invalid_value',
+          ),
+        );
+    }
 
-    // Every manual order discount (including removal) requires a single-use
+    // Every manual order discount (including removal and Free/Comp) requires a single-use
     // Owner grant. Legacy inline manager PIN fields are not authorization.
     const suppliedApproverIds = [approver_id, manager_id, user_id]
       .filter((val) => val !== undefined && val !== null && String(val).trim() !== '')
@@ -5153,16 +5182,16 @@ const handleOrderDiscount = asyncHandler(async (req: Request, res: Response) => 
     const actorId = String((req as Request & { user?: { userId?: string } }).user?.userId || '');
     const sessionId = String((req as Request & { user?: { jti?: string } }).user?.jti || '');
     if (!actorId || !sessionId || typeof authorization !== 'string' || !authorization) {
-      return res
-        .status(403)
-        .json(
-          structuredOperationFailure(
-            req,
-            'fc.backend.order.discount.validation',
-            'not_applied',
-            'Valid Owner authorization is required',
-          ),
-        );
+      return res.status(403).json({
+        ...structuredOperationFailure(
+          req,
+          'fc.backend.order.discount.validation',
+          'not_applied',
+          'Valid Owner authorization is required',
+          'owner_authorization_invalid',
+        ),
+        code: 'owner_authorization_invalid',
+      });
     }
 
     let preVerifiedKitchenManager: { id: string; verifiedPinHash: string } | null = null;
@@ -5187,8 +5216,8 @@ const handleOrderDiscount = asyncHandler(async (req: Request, res: Response) => 
       }
     }
 
-    // Check discount mode
-    if (discount_value > 0) {
+    // Check discount mode (Free/Comp bypasses standard discount mode and limits)
+    if (!isFreeComp && discount_value > 0) {
       const discountMode = getSettingValue('discount_mode') || 'percentage';
       if (discountMode === 'none') {
         return res
@@ -5232,7 +5261,7 @@ const handleOrderDiscount = asyncHandler(async (req: Request, res: Response) => 
     }
 
     // Check against limits from settings (0 = no limit)
-    if (discount_value > 0) {
+    if (!isFreeComp && discount_value > 0) {
       if (discount_type === 'percentage') {
         const maxPercentage = parseFloat(getSettingValue('discount_max_percentage') || '25');
         if (maxPercentage > 0 && discount_value > maxPercentage) {
@@ -5272,34 +5301,59 @@ const handleOrderDiscount = asyncHandler(async (req: Request, res: Response) => 
       currency: getTenantCurrency(),
       taxes_enabled: getSettingValue('taxes_enabled') === 'true',
     };
-    // Wrap discount, tax recalculation, and bill sync in transaction.
-    const result = withTxn(() => {
-      const ownerGrant = validateOwnerPinAuthorization(authorization, {
+
+    const candidateOperations = isFreeComp
+      ? ['order.item.discount.apply', 'order.discount.apply']
+      : ['order.discount.apply'];
+    reservationId = randomUUID();
+    let reservedGrant: { ownerId: string; orderId?: string } | null = null;
+    for (const op of candidateOperations) {
+      const candidateContext = {
         userId: actorId,
         sessionId,
-        operation: 'order.discount.apply',
+        operation: op,
         orderId: String(req.params.id),
+      };
+      const reserved = reserveOwnerPinAuthorization(authorization, candidateContext, reservationId);
+      if (reserved) {
+        reservedGrant = reserved;
+        authorizationToken = authorization;
+        authorizationContext = candidateContext;
+        break;
+      }
+    }
+    if (!reservedGrant || !authorizationContext) {
+      return res.status(403).json({
+        ...structuredOperationFailure(
+          req,
+          'fc.backend.order.discount.validation',
+          'not_applied',
+          'Valid Owner authorization is required',
+          'owner_authorization_invalid',
+        ),
+        code: 'owner_authorization_invalid',
       });
+    }
+
+    // Wrap discount, tax recalculation, and bill sync in transaction.
+    const result = withTxn(() => {
+      const ownerGrant = validateOwnerPinAuthorization(authorization, authorizationContext!);
       if (!ownerGrant) {
         throw Object.assign(new Error('Valid Owner authorization is required'), {
           statusCode: 403,
+          diagnosticCode: 'owner_authorization_invalid',
+          code: 'owner_authorization_invalid',
         });
       }
       approvedByUserId = ownerGrant.ownerId;
       const owner = db
         .prepare("SELECT id FROM users WHERE id = ? AND role = 'owner' AND is_active = 1")
         .get(ownerGrant.ownerId);
-      if (
-        !owner ||
-        !consumeOwnerPinAuthorization(authorization, {
-          userId: actorId,
-          sessionId,
-          operation: 'order.discount.apply',
-          orderId: String(req.params.id),
-        })
-      ) {
+      if (!owner) {
         throw Object.assign(new Error('Valid Owner authorization is required'), {
           statusCode: 403,
+          diagnosticCode: 'owner_authorization_invalid',
+          code: 'owner_authorization_invalid',
         });
       }
 
@@ -5365,14 +5419,63 @@ const handleOrderDiscount = asyncHandler(async (req: Request, res: Response) => 
       const currency = getTenantCurrency();
       const decimals = getCurrencyFractionDigits(currency);
 
+      // Free/Comp atomically discounts every active order item to 0 within this single transaction.
+      if (isFreeComp) {
+        const activeItems = (
+          db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(req.params.id) as any[]
+        ).filter((item) => !isTerminalItemStatus(item.status));
+        if (activeItems.length === 0) {
+          throw Object.assign(new Error('Free/Comp requires at least one active order item'), {
+            statusCode: 400,
+            diagnosticCode: 'order_not_discountable',
+          });
+        }
+        for (const activeItem of activeItems) {
+          const addonRows = db
+            .prepare('SELECT price, quantity FROM order_item_addons WHERE order_item_id = ?')
+            .all(activeItem.id) as { price: number; quantity?: number }[];
+          const addonTotal = addonRows.reduce(
+            (sum, addon) => sum + (addon.price || 0) * (addon.quantity || 1) * activeItem.quantity,
+            0,
+          );
+          const freshItemBaseTotal = Number(
+            (activeItem.unit_price * activeItem.quantity + addonTotal).toFixed(decimals),
+          );
+          const product = db
+            .prepare('SELECT * FROM products WHERE id = ?')
+            .get(activeItem.product_id) as ProductRow | undefined;
+          const taxResult = product
+            ? calculateItemTax(tenantInfo, product, 0, customer)
+            : {
+                tax_amount: 0,
+                tax_breakdown: [],
+                tax_snapshot: null,
+                tax_type: activeItem.tax_type,
+              };
+          db.prepare(`
+            UPDATE order_items SET discount_amount = ?,
+              subtotal = 0, tax_amount = ?, tax_breakdown = ?, tax_snapshot = ?, tax_type = ?,
+              total = 0, updated_at = ? WHERE id = ?
+          `).run(
+            freshItemBaseTotal,
+            taxResult.tax_amount,
+            JSON.stringify(taxResult.tax_breakdown),
+            taxResult.tax_snapshot ? JSON.stringify(taxResult.tax_snapshot) : null,
+            taxResult.tax_type,
+            now(),
+            activeItem.id,
+          );
+        }
+      }
+
       // Recalculate tax from item-level data to avoid compounding on repeated discount edits.
       // The fresh item sum is the only basis: it describes exactly the items the
       // tax is summed over, and the write below heals the stored column to match.
       const totals = calculateOrderTotals(db, req.params.id as string);
 
-      // Calculate discount amount
+      // Calculate discount amount (Free/Comp zeroes items directly, so order-level discount is cleared)
       let discountAmount = 0;
-      if (discount_value > 0) {
+      if (!isFreeComp && discount_value > 0) {
         if (discount_type === 'percentage') {
           discountAmount = (totals.subtotal * discount_value) / 100;
         } else {
@@ -5406,6 +5509,10 @@ const handleOrderDiscount = asyncHandler(async (req: Request, res: Response) => 
       const syncedChargesJson = engineCharges
         ? engineCharges.chargesJson
         : (currentOrder.charges_breakdown ?? null);
+      const storedOrderDiscountType = !isFreeComp && discount_value > 0 ? discount_type : null;
+      const storedOrderDiscountValue = !isFreeComp && discount_value > 0 ? discount_value : null;
+      const storedOrderDiscountReason =
+        !isFreeComp && discount_value > 0 ? discount_reason || null : null;
 
       db.prepare(`
         UPDATE orders SET subtotal = ?, discount_amount = ?, discount_type = ?, discount_value = ?,
@@ -5414,9 +5521,9 @@ const handleOrderDiscount = asyncHandler(async (req: Request, res: Response) => 
       `).run(
         totals.subtotal,
         discountAmount,
-        discount_value > 0 ? discount_type : null,
-        discount_value > 0 ? discount_value : null,
-        discount_value > 0 ? discount_reason || null : null,
+        storedOrderDiscountType,
+        storedOrderDiscountValue,
+        storedOrderDiscountReason,
         taxRollup.taxAmount,
         JSON.stringify(taxRollup.breakdowns),
         taxRollup.snapshotJson,
@@ -5467,9 +5574,9 @@ const handleOrderDiscount = asyncHandler(async (req: Request, res: Response) => 
         `).run(
           totals.subtotal,
           discountAmount,
-          discount_value > 0 ? discount_type : null,
-          discount_value > 0 ? discount_value : null,
-          discount_value > 0 ? discount_reason || null : null,
+          storedOrderDiscountType,
+          storedOrderDiscountValue,
+          storedOrderDiscountReason,
           taxRollup.taxAmount,
           JSON.stringify(taxRollup.breakdowns),
           taxRollup.snapshotJson,
@@ -5516,6 +5623,7 @@ const handleOrderDiscount = asyncHandler(async (req: Request, res: Response) => 
         details: {
           discount_type,
           discount_value,
+          ...(isFreeComp && { free_comp: true, discount_reason: 'Free/Comp' }),
           ...(approvedByUserId && { approved_by: approvedByUserId }),
         },
       });
@@ -5526,11 +5634,17 @@ const handleOrderDiscount = asyncHandler(async (req: Request, res: Response) => 
       return updatedOrder;
     });
     operationCommitted = true;
+    if (authorizationToken && authorizationContext && reservationId) {
+      finalizeOwnerPinAuthorization(authorizationToken, authorizationContext, reservationId);
+    }
     flushPendingExactBalanceAutomations();
 
     notifyOrderUpdated();
     res.json({ order: result });
   } catch (error: any) {
+    if (!operationCommitted && authorizationToken && authorizationContext && reservationId) {
+      releaseOwnerPinAuthorization(authorizationToken, authorizationContext, reservationId);
+    }
     res.locals.postHogError = error;
     console.error('[API] Internal error:', error);
     const statusCode = error.statusCode || 500;
@@ -5569,6 +5683,12 @@ router.post(
 );
 
 const handleItemDiscount = asyncHandler(async (req: Request, res: Response) => {
+  let operationCommitted = false;
+  let reservationId: string | undefined;
+  let authorizationToken: string | undefined;
+  let authorizationContext:
+    | { userId: string; sessionId: string; operation: string; orderId: string }
+    | undefined;
   try {
     const db = getDatabase();
     const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(req.params.id) as any;
@@ -5642,25 +5762,27 @@ const handleItemDiscount = asyncHandler(async (req: Request, res: Response) => {
     const isFreeComp = free_comp === true;
     const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
 
-    // Validate discount_type
-    if (!discount_type || !['percentage', 'amount'].includes(discount_type)) {
-      return res.status(400).json({ error: 'discount_type must be "percentage" or "amount"' });
-    }
-
-    // Validate discount_value is a positive number
+    // Validate discount_value is a non-negative finite number (0 removes item discount)
     if (
       discount_value === undefined ||
       discount_value === null ||
       typeof discount_value !== 'number' ||
-      discount_value <= 0
+      !Number.isFinite(discount_value) ||
+      discount_value < 0
     ) {
-      return res.status(400).json({ error: 'discount_value must be a positive number' });
+      return res.status(400).json({ error: 'discount_value must be a non-negative number' });
+    }
+    if (
+      discount_value !== 0 &&
+      (!discount_type || !['percentage', 'amount'].includes(discount_type))
+    ) {
+      return res.status(400).json({ error: 'discount_type must be "percentage" or "amount"' });
     }
     if (isFreeComp && (discount_type !== 'percentage' || discount_value !== 100)) {
       return res.status(400).json({ error: 'Free/Comp requires a 100% percentage discount' });
     }
 
-    // Every manual item discount, including Free/Comp, requires a single-use
+    // Every manual item discount, including Free/Comp and removal, requires a single-use
     // Owner grant. Legacy inline manager PIN fields are not authorization.
     const suppliedApproverIds = [approver_id, req.body.manager_id, user_id]
       .filter((val) => val !== undefined && val !== null && String(val).trim() !== '')
@@ -5673,7 +5795,10 @@ const handleItemDiscount = asyncHandler(async (req: Request, res: Response) => {
     const actorId = String((req as Request & { user?: { userId?: string } }).user?.userId || '');
     const sessionId = String((req as Request & { user?: { jti?: string } }).user?.jti || '');
     if (!actorId || !sessionId || typeof authorization !== 'string' || !authorization) {
-      return res.status(403).json({ error: 'Valid Owner authorization is required' });
+      return res.status(403).json({
+        error: 'Valid Owner authorization is required',
+        code: 'owner_authorization_invalid',
+      });
     }
 
     let preVerifiedKitchenManager: { id: string; verifiedPinHash: string } | null = null;
@@ -5698,58 +5823,73 @@ const handleItemDiscount = asyncHandler(async (req: Request, res: Response) => {
       }
     }
 
-    // Check discount mode
-    const discountMode = getSettingValue('discount_mode') || 'percentage';
-    if (!isFreeComp && discountMode === 'none') {
-      return res.status(400).json({ error: 'Discounts are disabled' });
-    }
-    if (!isFreeComp && discountMode === 'flat' && discount_type === 'percentage') {
-      return res.status(400).json({ error: 'Percentage discounts are disabled' });
-    }
-    if (!isFreeComp && discountMode === 'percentage' && discount_type === 'amount') {
-      return res.status(400).json({ error: 'Flat amount discounts are disabled' });
-    }
-
-    // BUG #14 FIX: Check item-level discount against max settings (0 = no limit)
-    if (!isFreeComp && discount_type === 'percentage') {
-      const maxPercentage = parseFloat(getSettingValue('discount_max_percentage') || '25');
-      if (maxPercentage > 0 && discount_value > maxPercentage) {
-        return res
-          .status(400)
-          .json({ error: `discount_value exceeds maximum percentage of ${maxPercentage}` });
+    // Check discount mode (allow 0 to remove an existing item discount)
+    if (!isFreeComp && discount_value > 0) {
+      const discountMode = getSettingValue('discount_mode') || 'percentage';
+      if (discountMode === 'none') {
+        return res.status(400).json({ error: 'Discounts are disabled' });
       }
-    } else if (!isFreeComp && discount_type === 'amount') {
-      const maxAmount = parseFloat(getSettingValue('discount_max_amount') || '0');
-      if (maxAmount > 0 && discount_value > maxAmount) {
-        return res
-          .status(400)
-          .json({ error: `discount_value exceeds maximum amount of ${maxAmount}` });
+      if (discountMode === 'flat' && discount_type === 'percentage') {
+        return res.status(400).json({ error: 'Percentage discounts are disabled' });
+      }
+      if (discountMode === 'percentage' && discount_type === 'amount') {
+        return res.status(400).json({ error: 'Flat amount discounts are disabled' });
+      }
+
+      // BUG #14 FIX: Check item-level discount against max settings (0 = no limit)
+      if (discount_type === 'percentage') {
+        const maxPercentage = parseFloat(getSettingValue('discount_max_percentage') || '25');
+        if (maxPercentage > 0 && discount_value > maxPercentage) {
+          return res
+            .status(400)
+            .json({ error: `discount_value exceeds maximum percentage of ${maxPercentage}` });
+        }
+      } else if (discount_type === 'amount') {
+        const maxAmount = parseFloat(getSettingValue('discount_max_amount') || '0');
+        if (maxAmount > 0 && discount_value > maxAmount) {
+          return res
+            .status(400)
+            .json({ error: `discount_value exceeds maximum amount of ${maxAmount}` });
+        }
       }
     }
 
     const currency = getTenantCurrency();
     const decimals = getCurrencyFractionDigits(currency);
 
+    const authContext = {
+      userId: actorId,
+      sessionId,
+      operation: 'order.item.discount.apply',
+      orderId: String(req.params.id),
+    };
+    authorizationToken = authorization;
+    authorizationContext = authContext;
+    reservationId = randomUUID();
+    const reservedGrant = reserveOwnerPinAuthorization(authorization, authContext, reservationId);
+    if (!reservedGrant) {
+      return res.status(403).json({
+        error: 'Valid Owner authorization is required',
+        code: 'owner_authorization_invalid',
+      });
+    }
+
     const updatedItem = withTxn(() => {
-      const authContext = {
-        userId: actorId,
-        sessionId,
-        operation: 'order.item.discount.apply',
-        orderId: String(req.params.id),
-      };
       const ownerGrant = validateOwnerPinAuthorization(authorization, authContext);
       if (!ownerGrant) {
         throw Object.assign(new Error('Valid Owner authorization is required'), {
           statusCode: 403,
+          code: 'owner_authorization_invalid',
         });
       }
       approvedByUserId = ownerGrant.ownerId;
       const owner = db
         .prepare("SELECT id FROM users WHERE id = ? AND role = 'owner' AND is_active = 1")
         .get(ownerGrant.ownerId);
-      if (!owner || !consumeOwnerPinAuthorization(authorization, authContext)) {
+      if (!owner) {
         throw Object.assign(new Error('Valid Owner authorization is required'), {
           statusCode: 403,
+          code: 'owner_authorization_invalid',
         });
       }
 
@@ -5828,15 +5968,17 @@ const handleItemDiscount = asyncHandler(async (req: Request, res: Response) => {
       );
       const freshItemBaseTotal = currentItem.unit_price * currentItem.quantity + addonTotal;
 
-      let discountAmount: number;
+      let discountAmount = 0;
       if (isFreeComp) {
         discountAmount = Number(freshItemBaseTotal.toFixed(decimals));
-      } else if (discount_type === 'percentage') {
-        discountAmount = (freshItemBaseTotal * discount_value) / 100;
-      } else {
-        discountAmount = Math.min(discount_value, freshItemBaseTotal);
+      } else if (discount_value > 0) {
+        if (discount_type === 'percentage') {
+          discountAmount = (freshItemBaseTotal * discount_value) / 100;
+        } else {
+          discountAmount = Math.min(discount_value, freshItemBaseTotal);
+        }
+        discountAmount = Number(discountAmount.toFixed(decimals));
       }
-      discountAmount = Number(discountAmount.toFixed(decimals));
 
       // Recalculate item subtotal after discount
       const newSubtotal = isFreeComp ? 0 : Math.max(0, freshItemBaseTotal - discountAmount);
@@ -6025,7 +6167,7 @@ const handleItemDiscount = asyncHandler(async (req: Request, res: Response) => {
         }
       }
 
-      if (isFreeComp) {
+      if (isFreeComp && orderTotals.subtotal === 0) {
         db.prepare(
           'UPDATE orders SET discount_type = NULL, discount_value = NULL, discount_reason = NULL WHERE id = ?',
         ).run(req.params.id);
@@ -6041,7 +6183,7 @@ const handleItemDiscount = asyncHandler(async (req: Request, res: Response) => {
         actorUserId: (req as any).user.userId,
         action: 'item_discount_applied',
         details: {
-          discount_type,
+          discount_type: discount_value > 0 ? discount_type : null,
           discount_value,
           ...(isFreeComp && { free_comp: true, discount_reason: 'Free/Comp' }),
           ...(approvedByUserId && { approved_by: approvedByUserId }),
@@ -6060,10 +6202,17 @@ const handleItemDiscount = asyncHandler(async (req: Request, res: Response) => {
         ),
       };
     });
-
+    operationCommitted = true;
+    if (authorizationToken && authorizationContext && reservationId) {
+      finalizeOwnerPinAuthorization(authorizationToken, authorizationContext, reservationId);
+    }
     flushPendingExactBalanceAutomations();
+    notifyOrderUpdated();
     res.json({ item: updatedItem });
   } catch (error: any) {
+    if (!operationCommitted && authorizationToken && authorizationContext && reservationId) {
+      releaseOwnerPinAuthorization(authorizationToken, authorizationContext, reservationId);
+    }
     res.locals.postHogError = error;
     console.error('[API] Internal error:', error);
     res.status(error.statusCode || 500).json({
@@ -6919,10 +7068,17 @@ router.patch(
 // Secure whole-order edit: applies differential item and financial updates transactionally.
 router.patch('/:orderId/edit', orderWriteRateLimit, (req: Request, res: Response) => {
   let paidEditPreviewResponse: Record<string, unknown> | null = null;
+  let editCommitted = false;
+  let reservationId: string | undefined;
+  let authorizationToken: string | undefined;
+  let authorizationContext:
+    | { userId: string; sessionId: string; operation: string; orderId: string }
+    | undefined;
   try {
     const orderId = String(req.params.orderId);
     const actorId = String((req as Request & { user?: { userId?: string } }).user?.userId || '');
-    if (!actorId) return res.status(403).json({ error: 'Authentication required' });
+    const sessionId = String((req as Request & { user?: { jti?: string } }).user?.jti || '');
+    if (!actorId || !sessionId) return res.status(403).json({ error: 'Authentication required' });
 
     const idempotencyKey = orderIdempotencyKey(req);
     if (!idempotencyKey) {
@@ -7008,6 +7164,31 @@ router.patch('/:orderId/edit', orderWriteRateLimit, (req: Request, res: Response
         } | null);
     if (preReplay) return res.json(preReplay);
 
+    const authContext = {
+      userId: actorId,
+      sessionId,
+      operation: 'order.edit',
+      orderId,
+    };
+    if (previewOnly) {
+      if (!validateOwnerPinAuthorization(authorization, authContext)) {
+        return res.status(403).json({
+          error: 'Valid Owner authorization is required',
+          code: 'owner_authorization_invalid',
+        });
+      }
+    } else {
+      authorizationToken = authorization;
+      authorizationContext = authContext;
+      reservationId = randomUUID();
+      if (!reserveOwnerPinAuthorization(authorization, authContext, reservationId)) {
+        return res.status(403).json({
+          error: 'Valid Owner authorization is required',
+          code: 'owner_authorization_invalid',
+        });
+      }
+    }
+
     const result = withTxn(() => {
       const txReplay = previewOnly
         ? null
@@ -7016,6 +7197,25 @@ router.patch('/:orderId/edit', orderWriteRateLimit, (req: Request, res: Response
             invoiceNumber: string;
           } | null);
       if (txReplay) return txReplay;
+
+      const validatedAuthorization = validateOwnerPinAuthorization(authorization, authContext);
+      if (!validatedAuthorization) {
+        throw Object.assign(new Error('Valid Owner authorization is required'), {
+          statusCode: 403,
+          code: 'owner_authorization_invalid',
+        });
+      }
+      const activeOwner = db
+        .prepare(
+          "SELECT id, pin_hash FROM users WHERE id = ? AND role = 'owner' AND is_active = 1 AND pin_hash IS NOT NULL",
+        )
+        .get(validatedAuthorization.ownerId) as { id: string; pin_hash: string } | undefined;
+      if (!activeOwner) {
+        throw Object.assign(new Error('The authorizing Owner is no longer active'), {
+          statusCode: 403,
+          code: 'owner_authorization_invalid',
+        });
+      }
 
       const currentOrder = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId) as
         | EditableOrderRow
@@ -7126,19 +7326,6 @@ router.patch('/:orderId/edit', orderWriteRateLimit, (req: Request, res: Response
           new Error('Financial previews are only available for eligible paid orders'),
           { statusCode: 409 },
         );
-      }
-
-      const authContext = {
-        userId: actorId,
-        sessionId: String((req as Request & { user?: { jti?: string } }).user?.jti || ''),
-        operation: 'order.edit',
-        orderId,
-      };
-      const validatedAuthorization = validateOwnerPinAuthorization(authorization, authContext);
-      if (!validatedAuthorization) {
-        throw Object.assign(new Error('Valid Owner authorization is required'), {
-          statusCode: 403,
-        });
       }
 
       const activeOldItems = db
@@ -7345,6 +7532,21 @@ router.patch('/:orderId/edit', orderWriteRateLimit, (req: Request, res: Response
             existingItem,
             actorId,
             'Secure whole-order quantity edit',
+            { skipStockRestore: deferUnreleased },
+          );
+          const addonPerUnitTotal = resolvedAddons.reduce(
+            (sum, addon) => sum + Number(addon?.price || 0) * Number(addon?.quantity || 1),
+            0,
+          );
+          const itemBaseTotal = (Number(existingItem.unit_price) + addonPerUnitTotal) * quantity;
+          const carriedDiscountDetails = getAppliedItemDiscountDetails(db, existingItem.id);
+          const carriedDiscountAmount = resolveEditedItemDiscountAmount(
+            db,
+            existingItem,
+            itemBaseTotal,
+            quantity,
+            oldQuantity,
+            decimals,
           );
           const replacement: OrderItemInput = {
             product_id: productId,
@@ -7355,8 +7557,9 @@ router.patch('/:orderId/edit', orderWriteRateLimit, (req: Request, res: Response
             special_instructions: specialInstructions,
             addons: resolvedAddons,
             unit_price: Number(existingItem.unit_price),
+            ...(carriedDiscountAmount > 0 ? { discount_amount: carriedDiscountAmount } : {}),
           };
-          insertOrderItems(db, orderId, [replacement], {
+          const [insertedId] = insertOrderItems(db, orderId, [replacement], {
             tenantInfo,
             customer,
             isOnlineOrder: !!currentOrder.online_platform,
@@ -7366,6 +7569,16 @@ router.patch('/:orderId/edit', orderWriteRateLimit, (req: Request, res: Response
             canOverridePrice: false,
             deferStockDeduction: deferUnreleased,
           });
+          carryPriceOverride(db, existingItem.id, insertedId);
+          if (carriedDiscountDetails && carriedDiscountAmount > 0) {
+            recordOrderAudit(db, {
+              orderId,
+              orderItemId: String(insertedId),
+              actorUserId: actorId,
+              action: 'item_discount_applied',
+              details: carriedDiscountDetails,
+            });
+          }
           recordOrderAudit(db, {
             orderId,
             orderItemId: existingItem.id,
@@ -7389,6 +7602,7 @@ router.patch('/:orderId/edit', orderWriteRateLimit, (req: Request, res: Response
             existingItem,
             actorId,
             'Secure whole-order option edit',
+            { skipStockRestore: deferUnreleased },
           );
           const replacementVariant = resolveOrderItemVariant(
             db,
@@ -7444,6 +7658,28 @@ router.patch('/:orderId/edit', orderWriteRateLimit, (req: Request, res: Response
         if (startedStatus && quantityChanged) {
           if (quantity > oldQuantity) {
             const delta = Number((quantity - oldQuantity).toFixed(6));
+            const extraAddons = (oldParsed?.addons ?? []).map((addon: any) => ({
+              id: addon.id,
+              name: addon.name,
+              price: addon.price,
+              quantity: addon.quantity,
+            }));
+            const addonPerUnitTotal = extraAddons.reduce(
+              (sum: number, addon: any) =>
+                sum + Number(addon?.price || 0) * Number(addon?.quantity || 1),
+              0,
+            );
+            const extraBaseTotal = (Number(existingItem.unit_price) + addonPerUnitTotal) * delta;
+            const carriedDiscountDetails = getAppliedItemDiscountDetails(db, existingItem.id);
+            const extraDiscountAmount = resolveEditedItemDiscountAmount(
+              db,
+              existingItem,
+              extraBaseTotal,
+              delta,
+              oldQuantity,
+              decimals,
+              true,
+            );
             const extra: OrderItemInput = {
               product_id: existingItem.product_id,
               variant_id: existingItem.variant_id,
@@ -7452,14 +7688,10 @@ router.patch('/:orderId/edit', orderWriteRateLimit, (req: Request, res: Response
               variant_selection: oldParsed?.variant_selection,
               modifier_selection: modifierSelection,
               special_instructions: specialInstructions,
-              addons: (oldParsed?.addons ?? []).map((addon: any) => ({
-                id: addon.id,
-                name: addon.name,
-                price: addon.price,
-                quantity: addon.quantity,
-              })),
+              addons: extraAddons,
+              ...(extraDiscountAmount > 0 ? { discount_amount: extraDiscountAmount } : {}),
             };
-            insertOrderItems(db, orderId, [extra], {
+            const [insertedId] = insertOrderItems(db, orderId, [extra], {
               tenantInfo,
               customer,
               isOnlineOrder: !!currentOrder.online_platform,
@@ -7469,6 +7701,20 @@ router.patch('/:orderId/edit', orderWriteRateLimit, (req: Request, res: Response
               canOverridePrice: false,
               deferStockDeduction: deferUnreleased,
             });
+            carryPriceOverride(db, existingItem.id, insertedId);
+            if (
+              carriedDiscountDetails &&
+              extraDiscountAmount > 0 &&
+              carriedDiscountDetails.discount_type === 'percentage'
+            ) {
+              recordOrderAudit(db, {
+                orderId,
+                orderItemId: String(insertedId),
+                actorUserId: actorId,
+                action: 'item_discount_applied',
+                details: carriedDiscountDetails,
+              });
+            }
             recordOrderAudit(db, {
               orderId,
               orderItemId: existingItem.id,
@@ -7582,7 +7828,9 @@ router.patch('/:orderId/edit', orderWriteRateLimit, (req: Request, res: Response
       for (const oldItem of originalById.values()) {
         if (requestedIds.has(String(oldItem.id))) continue;
         if (oldItem.status === 'pending') {
-          cancelOrderItemAndRestoreStock(db, oldItem, actorId, 'Secure whole-order edit');
+          cancelOrderItemAndRestoreStock(db, oldItem, actorId, 'Secure whole-order edit', {
+            skipStockRestore: deferUnreleased,
+          });
           recordOrderAudit(db, {
             orderId,
             orderItemId: oldItem.id,
@@ -7827,13 +8075,6 @@ router.patch('/:orderId/edit', orderWriteRateLimit, (req: Request, res: Response
         );
       }
 
-      const consumed = consumeOwnerPinAuthorization(authorization, authContext);
-      if (!consumed) {
-        throw Object.assign(new Error('Valid Owner authorization is required'), {
-          statusCode: 403,
-        });
-      }
-
       let paidRefundId: number | null = null;
       let adjustmentCashSessionId: number | null = null;
       if (paidEdit && paidAdjustment) {
@@ -7886,16 +8127,6 @@ router.patch('/:orderId/edit', orderWriteRateLimit, (req: Request, res: Response
             db,
           });
         } else if (paidAdjustment.type === 'refund') {
-          const owner = db
-            .prepare(
-              'SELECT id, pin_hash FROM users WHERE id = ? AND role = ? AND is_active = 1 AND pin_hash IS NOT NULL',
-            )
-            .get(consumed.ownerId, 'owner') as { id: string; pin_hash: string } | undefined;
-          if (!owner) {
-            throw Object.assign(new Error('The authorizing Owner is no longer active'), {
-              statusCode: 403,
-            });
-          }
           const cashSession = getOpenSession(db, actorId);
           if (!cashSession) {
             throw Object.assign(
@@ -7920,7 +8151,7 @@ router.patch('/:orderId/edit', orderWriteRateLimit, (req: Request, res: Response
             method: 'cash',
             reason: 'Paid order total adjustment',
             shiftId: String(cashSession.id),
-            approverId: owner.id,
+            approverId: activeOwner.id,
             createdByUserId: actorId,
             clientIp: req.ip || '127.0.0.1',
             checkPinRateLimit: () => false,
@@ -7929,8 +8160,8 @@ router.patch('/:orderId/edit', orderWriteRateLimit, (req: Request, res: Response
             idempotencyKey: `paid-edit-${createHash('sha256').update(idempotencyKey).digest('hex')}`,
             requestHash: refundRequestHash,
             preVerifiedApprover: {
-              id: owner.id,
-              verifiedPinHash: owner.pin_hash,
+              id: activeOwner.id,
+              verifiedPinHash: activeOwner.pin_hash,
               lateRefund: true,
             },
           });
@@ -7974,7 +8205,7 @@ router.patch('/:orderId/edit', orderWriteRateLimit, (req: Request, res: Response
             invoice_number: bill.bill_number,
             adjustment_type: paidAdjustment.type,
             amount_minor: paidAdjustment.amountMinor,
-            authorizing_owner_id: consumed.ownerId,
+            authorizing_owner_id: activeOwner.id,
             initiating_cashier_id: actorId,
             cash_session_id: getOpenSession(db, actorId)?.id ?? null,
           },
@@ -7987,7 +8218,7 @@ router.patch('/:orderId/edit', orderWriteRateLimit, (req: Request, res: Response
         action: 'order_edited',
         details: {
           initiating_cashier_id: actorId,
-          authorizing_owner_id: consumed.ownerId,
+          authorizing_owner_id: activeOwner.id,
           secure_edit: true,
           item_count: newlyAddedItems.length,
         },
@@ -8005,15 +8236,19 @@ router.patch('/:orderId/edit', orderWriteRateLimit, (req: Request, res: Response
           .all(orderId)
           .map(parseItemJson) as { id: number }[],
       );
-      const invoiceNumber =
+      const primaryBill =
         bills.length > 0
-          ? String(
-              bills.find((bill) => bill.payment_status === 'unpaid')?.bill_number ||
-                bills[0].bill_number,
-            )
+          ? (bills.find((bill) => bill.payment_status === 'unpaid') ?? bills[0])
           : null;
+      const updatedBill = primaryBill
+        ? (parseRowJson(
+            db.prepare('SELECT * FROM bills WHERE id = ?').get(primaryBill.id),
+          ) as Record<string, unknown>)
+        : null;
+      const invoiceNumber = primaryBill ? String(primaryBill.bill_number) : null;
       const response = {
         order: { ...updatedOrder, items: updatedItems },
+        ...(updatedBill ? { bill: updatedBill } : {}),
         ...(invoiceNumber ? { invoiceNumber } : {}),
         ...(paidAdjustment
           ? {
@@ -8032,8 +8267,15 @@ router.patch('/:orderId/edit', orderWriteRateLimit, (req: Request, res: Response
       db.prepare(
         'INSERT INTO order_idempotency (user_id, idempotency_key, request_hash, response_json, created_at) VALUES (?, ?, ?, ?, ?)',
       ).run(actorId, idempotencyKey, requestHash, JSON.stringify(response), now());
+      editCommitted = true;
       return response;
     });
+
+    if (editCommitted && authorizationToken && authorizationContext && reservationId) {
+      finalizeOwnerPinAuthorization(authorizationToken, authorizationContext, reservationId);
+    } else if (authorizationToken && authorizationContext && reservationId) {
+      releaseOwnerPinAuthorization(authorizationToken, authorizationContext, reservationId);
+    }
 
     if (isUnreleasedOrderRow(result.order as { release_status?: unknown })) {
       notifyOrderUpdated();
@@ -8042,6 +8284,9 @@ router.patch('/:orderId/edit', orderWriteRateLimit, (req: Request, res: Response
     }
     res.json(result);
   } catch (err) {
+    if (!editCommitted && authorizationToken && authorizationContext && reservationId) {
+      releaseOwnerPinAuthorization(authorizationToken, authorizationContext, reservationId);
+    }
     const error = err as {
       statusCode?: number;
       message?: string;
