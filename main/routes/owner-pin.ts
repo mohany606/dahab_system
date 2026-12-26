@@ -24,7 +24,7 @@ import { getOrderWithItems } from './bills';
 
 const router = Router();
 const OPERATION_PATTERN = /^[a-z][a-z0-9]*(?:[._:-][a-z0-9]+)*$/;
-const PIN_PATTERN = /^\d{4}$/;
+const PIN_PATTERN = /^\d{4,6}$/;
 
 interface AuthenticatedUser {
   userId?: string;
@@ -38,7 +38,7 @@ interface OwnerPinCandidate {
 
 router.post(
   '/authorize',
-  authRateLimit(),
+  authRateLimit({ skipSuccessfulRequests: true }),
   asyncHandler(async (req: Request, res: Response) => {
     const user = (req as Request & { user?: AuthenticatedUser }).user;
     if (

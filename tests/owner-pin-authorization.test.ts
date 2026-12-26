@@ -46,6 +46,7 @@ async function run() {
     resetPinRateLimitForTests();
     for (const user of [
       { id: 'owner-active', name: 'Owner', role: 'owner', pin: '1234', active: 1 },
+      { id: 'owner-six-digit', name: 'Owner Six', role: 'owner', pin: '654321', active: 1 },
       { id: 'owner-inactive', name: 'Inactive Owner', role: 'owner', pin: '4444', active: 0 },
       { id: 'manager', name: 'Manager', role: 'manager', pin: '2222', active: 1 },
       { id: 'cashier', name: 'Cashier', role: 'cashier', pin: '3333', active: 1 },
@@ -82,10 +83,12 @@ async function run() {
       'business date advances at the configured start time',
     );
 
-    const lookupOrder = db.prepare(`
+    const lookupOrder = db
+      .prepare(`
       INSERT INTO orders (order_number, user_id, status, subtotal, discount_amount, tax_amount, total, created_at, updated_at)
       VALUES (?, ?, 'pending', 200, 20, 0, 180, ?, ?)
-    `).run('ORD-LOOKUP-0001', 'current-cashier', now(), now());
+    `)
+      .run('ORD-LOOKUP-0001', 'current-cashier', now(), now());
     const lookupOrderId = Number(lookupOrder.lastInsertRowid);
     db.prepare(`
       INSERT INTO order_items (
@@ -98,17 +101,14 @@ async function run() {
         bill_number, order_id, subtotal, discount_amount, tax_amount, total,
         paid_amount, balance, payment_status, created_at, updated_at
       ) VALUES (?, ?, 200, 20, 0, 180, 180, 0, 'paid', ?, ?)
-    `).run(
-      constructInvoiceNumber(1, db).completeInvoiceNumber,
-      lookupOrderId,
-      now(),
-      now(),
-    );
+    `).run(constructInvoiceNumber(1, db).completeInvoiceNumber, lookupOrderId, now(), now());
 
-    const cancelledOrder = db.prepare(`
+    const cancelledOrder = db
+      .prepare(`
       INSERT INTO orders (order_number, user_id, status, subtotal, total, created_at, updated_at)
       VALUES ('ORD-CANCELLED-0001', 'current-cashier', 'cancelled', 50, 50, ?, ?)
-    `).run(now(), now());
+    `)
+      .run(now(), now());
     db.prepare(`
       INSERT INTO bills (
         bill_number, order_id, subtotal, total, paid_amount, balance, payment_status, created_at, updated_at
@@ -120,10 +120,12 @@ async function run() {
       now(),
     );
 
-    const ambiguousOrder = db.prepare(`
+    const ambiguousOrder = db
+      .prepare(`
       INSERT INTO orders (order_number, user_id, status, subtotal, total, created_at, updated_at)
       VALUES ('ORD-AMBIGUOUS-0001', 'current-cashier', 'pending', 25, 25, ?, ?)
-    `).run(now(), now());
+    `)
+      .run(now(), now());
     db.prepare(`
       INSERT INTO bills (
         bill_number, order_id, subtotal, total, paid_amount, balance, payment_status, created_at, updated_at
@@ -144,13 +146,21 @@ async function run() {
       new Date(Date.now() - 24 * 60 * 60 * 1000),
     ).completeInvoiceNumber;
     if (previousInvoice !== constructInvoiceNumber(1, db).completeInvoiceNumber) {
-      const previousOrder = db.prepare(`
+      const previousOrder = db
+        .prepare(`
         INSERT INTO orders (order_number, user_id, status, subtotal, total, created_at, updated_at)
         VALUES ('ORD-PREVIOUS-DATE-0001', 'current-cashier', 'pending', 10, 10, ?, ?)
-      `).run(
-        new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, ''),
-        new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, ''),
-      );
+      `)
+        .run(
+          new Date(Date.now() - 24 * 60 * 60 * 1000)
+            .toISOString()
+            .replace('T', ' ')
+            .replace(/\.\d{3}Z$/, ''),
+          new Date(Date.now() - 24 * 60 * 60 * 1000)
+            .toISOString()
+            .replace('T', ' ')
+            .replace(/\.\d{3}Z$/, ''),
+        );
       db.prepare(`
         INSERT INTO bills (
           bill_number, order_id, subtotal, total, paid_amount, balance, payment_status, created_at, updated_at
@@ -158,8 +168,14 @@ async function run() {
       `).run(
         previousInvoice,
         previousOrder.lastInsertRowid,
-        new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, ''),
-        new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, ''),
+        new Date(Date.now() - 24 * 60 * 60 * 1000)
+          .toISOString()
+          .replace('T', ' ')
+          .replace(/\.\d{3}Z$/, ''),
+        new Date(Date.now() - 24 * 60 * 60 * 1000)
+          .toISOString()
+          .replace('T', ' ')
+          .replace(/\.\d{3}Z$/, ''),
       );
     }
 
@@ -184,9 +200,8 @@ async function run() {
       'the response does not expose the PIN',
     );
 
-    const lookupAuthorization = (
-      await authorize('1234', 'order.edit')
-    ).body.authorization as string;
+    const lookupAuthorization = (await authorize('1234', 'order.edit')).body
+      .authorization as string;
     const lookupContext = {
       userId: 'current-cashier',
       sessionId: cashierSession,
@@ -228,11 +243,7 @@ async function run() {
       'successful read-only lookup binds authorization to the selected order',
     );
     assert.deepEqual(
-      bindOwnerPinAuthorization(
-        lookupAuthorization,
-        lookupContext,
-        String(lookupOrderId),
-      ),
+      bindOwnerPinAuthorization(lookupAuthorization, lookupContext, String(lookupOrderId)),
       { ownerId: 'owner-active', orderId: String(lookupOrderId) },
       'same-order binding remains valid',
     );
@@ -244,41 +255,33 @@ async function run() {
 
     assert.equal(
       (
-        await request(app)
-          .post('/api/owner-pin/lookup-invoice')
-          .send({
-            authorization: lookupAuthorization,
-            sequenceNumber: '1',
-            operation: 'order.edit',
-          })
+        await request(app).post('/api/owner-pin/lookup-invoice').send({
+          authorization: lookupAuthorization,
+          sequenceNumber: '1',
+          operation: 'order.edit',
+        })
       ).status,
       401,
       'unauthorized lookup is rejected',
     );
     assert.equal(
       (
-        await request(app)
-          .post('/api/owner-pin/lookup-invoice')
-          .set(cashierAuth)
-          .send({
-            authorization: 'invalid',
-            sequenceNumber: '1',
-            operation: 'order.edit',
-          })
+        await request(app).post('/api/owner-pin/lookup-invoice').set(cashierAuth).send({
+          authorization: 'invalid',
+          sequenceNumber: '1',
+          operation: 'order.edit',
+        })
       ).status,
       403,
       'invalid temporary authorization is rejected',
     );
     assert.equal(
       (
-        await request(app)
-          .post('/api/owner-pin/lookup-invoice')
-          .set(cashierAuth)
-          .send({
-            authorization: lookupAuthorization,
-            sequenceNumber: '9999',
-            operation: 'order.edit',
-          })
+        await request(app).post('/api/owner-pin/lookup-invoice').set(cashierAuth).send({
+          authorization: lookupAuthorization,
+          sequenceNumber: '9999',
+          operation: 'order.edit',
+        })
       ).status,
       404,
       'missing invoice is rejected',
@@ -286,14 +289,11 @@ async function run() {
     for (const sequenceNumber of ['15', '120', '0005']) {
       assert.equal(
         (
-          await request(app)
-            .post('/api/owner-pin/lookup-invoice')
-            .set(cashierAuth)
-            .send({
-              authorization: lookupAuthorization,
-              sequenceNumber,
-              operation: 'order.edit',
-            })
+          await request(app).post('/api/owner-pin/lookup-invoice').set(cashierAuth).send({
+            authorization: lookupAuthorization,
+            sequenceNumber,
+            operation: 'order.edit',
+          })
         ).status,
         404,
         `missing sequence ${sequenceNumber} is rejected clearly`,
@@ -301,14 +301,11 @@ async function run() {
     }
     assert.equal(
       (
-        await request(app)
-          .post('/api/owner-pin/lookup-invoice')
-          .set(cashierAuth)
-          .send({
-            authorization: lookupAuthorization,
-            sequenceNumber: '0',
-            operation: 'order.edit',
-          })
+        await request(app).post('/api/owner-pin/lookup-invoice').set(cashierAuth).send({
+          authorization: lookupAuthorization,
+          sequenceNumber: '0',
+          operation: 'order.edit',
+        })
       ).status,
       400,
       'zero and non-positive sequences are rejected',
@@ -316,14 +313,11 @@ async function run() {
     for (const sequenceNumber of ['-1', '1.5', 'abc', '']) {
       assert.equal(
         (
-          await request(app)
-            .post('/api/owner-pin/lookup-invoice')
-            .set(cashierAuth)
-            .send({
-              authorization: lookupAuthorization,
-              sequenceNumber,
-              operation: 'order.edit',
-            })
+          await request(app).post('/api/owner-pin/lookup-invoice').set(cashierAuth).send({
+            authorization: lookupAuthorization,
+            sequenceNumber,
+            operation: 'order.edit',
+          })
         ).status,
         400,
         `invalid sequence ${JSON.stringify(sequenceNumber)} is rejected`,
@@ -331,28 +325,22 @@ async function run() {
     }
     assert.equal(
       (
-        await request(app)
-          .post('/api/owner-pin/lookup-invoice')
-          .set(cashierAuth)
-          .send({
-            authorization: lookupAuthorization,
-            sequenceNumber: '2',
-            operation: 'order.edit',
-          })
+        await request(app).post('/api/owner-pin/lookup-invoice').set(cashierAuth).send({
+          authorization: lookupAuthorization,
+          sequenceNumber: '2',
+          operation: 'order.edit',
+        })
       ).status,
       409,
       'cancelled invoice returns a clear conflict',
     );
     assert.equal(
       (
-        await request(app)
-          .post('/api/owner-pin/lookup-invoice')
-          .set(cashierAuth)
-          .send({
-            authorization: lookupAuthorization,
-            sequenceNumber: '3',
-            operation: 'order.edit',
-          })
+        await request(app).post('/api/owner-pin/lookup-invoice').set(cashierAuth).send({
+          authorization: lookupAuthorization,
+          sequenceNumber: '3',
+          operation: 'order.edit',
+        })
       ).status,
       409,
       'ambiguous invoice is handled safely',
@@ -362,6 +350,32 @@ async function run() {
     assert.equal((await authorize('2222')).status, 403, 'Manager PIN is rejected');
     assert.equal((await authorize('3333')).status, 403, 'Cashier PIN is rejected');
     assert.equal((await authorize('4444')).status, 403, 'inactive Owner PIN is rejected');
+
+    // A valid PIN (including 6-digit Owner PIN) clears prior failures, and >10 consecutive
+    // valid Owner PIN authorizations do not trigger 429 rate-limit lockout.
+    const sixDigitAccepted = await authorize('654321', 'order.cancel');
+    assert.equal(sixDigitAccepted.status, 200, '6-digit active Owner PIN is accepted');
+    for (let i = 0; i < 12; i++) {
+      const repeatedValid = await authorize('1234', 'order.cancel');
+      assert.equal(
+        repeatedValid.status,
+        200,
+        `repeated valid Owner PIN authorization #${i + 1} is not rate-limited`,
+      );
+    }
+
+    // 5 consecutive invalid PIN attempts still trigger 429 lockout (brute-force protection intact).
+    resetPinRateLimitForTests();
+    for (let i = 0; i < 4; i++) {
+      assert.equal((await authorize('9999')).status, 403, `failed attempt #${i + 1} returns 403`);
+    }
+    assert.equal((await authorize('9999')).status, 429, '5th failed attempt locks out with 429');
+    assert.equal(
+      (await authorize('1234')).status,
+      429,
+      'locked-out IP stays blocked with 429 even on valid PIN until window expires',
+    );
+    resetPinRateLimitForTests();
 
     const authorizationContext = {
       userId: 'current-cashier',

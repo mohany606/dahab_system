@@ -56,8 +56,10 @@ function OwnerPinAuthorizationDialog({
 
   const handleSubmit = async () => {
     if (submitting) return;
-    if (!/^\d{4}$/.test(pin)) {
-      setError(arabic ? 'أدخل رمز المالك المكون من أربعة أرقام.' : 'Enter a 4-digit Owner PIN.');
+    if (!/^\d{4,6}$/.test(pin)) {
+      setError(
+        arabic ? 'أدخل رمز المالك المكون من 4 إلى 6 أرقام.' : 'Enter a 4 to 6 digit Owner PIN.',
+      );
       return;
     }
 
@@ -121,11 +123,11 @@ function OwnerPinAuthorizationDialog({
             type="password"
             inputMode="numeric"
             pattern="[0-9]*"
-            maxLength={4}
+            maxLength={6}
             autoComplete="off"
             autoFocus
             value={pin}
-            onChange={(event) => setPin(event.target.value.replace(/\D/g, '').slice(0, 4))}
+            onChange={(event) => setPin(event.target.value.replace(/\D/g, '').slice(0, 6))}
             onKeyDown={(event) => event.key === 'Enter' && handleSubmit()}
             placeholder="••••"
             className="text-center text-lg tracking-[0.5em]"
@@ -137,7 +139,7 @@ function OwnerPinAuthorizationDialog({
           <Button variant="outline" onClick={handleClose} disabled={submitting}>
             {tCommon('cancel')}
           </Button>
-          <Button onClick={handleSubmit} disabled={submitting || pin.length !== 4}>
+          <Button onClick={handleSubmit} disabled={submitting || pin.length < 4 || pin.length > 6}>
             {submitting ? tCommon('loading') : 'Authorize'}
           </Button>
         </DialogFooter>
