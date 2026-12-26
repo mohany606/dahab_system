@@ -56,6 +56,7 @@ export function buildKotPrintData(order: any, items: any[], stationName: string)
     ...(typeof order?.show_large_order_number === 'boolean'
       ? { showLargeOrderNumber: order.show_large_order_number }
       : {}),
+    ...(order?.is_edited === true ? { isEdited: true } : {}),
     order: {
       orderNumber: safeLine(order?.order_number),
       createdAt: String(order?.created_at ?? ''),
@@ -290,6 +291,21 @@ function kotHeaderLines(
   );
   sourceLines?.push(labelOf(header.banner));
   sourceControlLines?.push(lines.at(-1) ?? '');
+  if (header.editedBanner) {
+    const editedText = `** ${header.editedBanner.text} **`;
+    const renderedEditedLine = truncateShapedLine(
+      editedText,
+      cols,
+      options.arabicShaping,
+      options.language,
+      options.capabilities,
+    );
+    lines.push(
+      `{CENTER}{BOLD}{DOUBLE_HEIGHT}${renderedEditedLine}{/DOUBLE_HEIGHT}{/BOLD}{/CENTER}`,
+    );
+    sourceLines?.push(editedText);
+    sourceControlLines?.push(lines.at(-1) ?? '');
+  }
   const showLargeOrderNumber = header.showLargeOrderNumber !== false;
   const cleanOrderNumber = header.orderNumber.text.trim().replace(/^#/, '');
   if (showLargeOrderNumber && cleanOrderNumber.length > 0) {

@@ -201,6 +201,9 @@ export interface BusinessSnapshot {
   readonly receiptLogoRaster?: string;
 }
 
+/** Arabic marker displayed on receipts and kitchen tickets of edited orders. */
+export const EDITED_ORDER_BADGE_AR = 'متغير' as const;
+
 /**
  * Normalized authoritative values passed in by callers. Renderers and
  * builders perform no DB IO — everything printed must be present here.
@@ -210,6 +213,8 @@ export interface PrintData {
   readonly order: OrderSnapshot;
   readonly business: BusinessSnapshot;
   readonly isReprint: boolean;
+  /** True when the order has been modified after creation; prints the Arabic edited badge. */
+  readonly isEdited?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -415,6 +420,8 @@ export interface MessageBlock {
   readonly kind: 'message';
   readonly direction: TextDirection;
   readonly reprintBanner: SemanticLabel | null;
+  /** Arabic edited-order indicator ("متغير") when the order was modified after creation. */
+  readonly editedBanner?: DirectionalText | null;
   /** Online-order banner (#284): present whenever the order carries a platform/external id. */
   readonly onlineOrderBanner: {
     readonly label: SemanticLabel;
@@ -815,6 +822,9 @@ export function buildBillDocument(printData: PrintData, printContext: PrintConte
     kind: 'message',
     direction: base,
     reprintBanner: printData.isReprint ? resolveSemanticLabel(labels, 'receipt.reprint') : null,
+    ...(printData.isEdited === true
+      ? { editedBanner: directionalText(EDITED_ORDER_BADGE_AR, 'rtl') }
+      : {}),
     onlineOrderBanner: hasOnlineOrderInfo
       ? Object.freeze({
           label: resolveSemanticLabel(labels, 'receipt.onlineOrder'),
@@ -888,6 +898,8 @@ export interface KotPrintData {
   readonly order: KotOrderSnapshot;
   readonly items: readonly KotItemSnapshot[];
   readonly showLargeOrderNumber?: boolean;
+  /** True when the order was modified after creation; prints the Arabic edited badge. */
+  readonly isEdited?: boolean;
 }
 
 /** Ticket header: banner, station, order number, table, type, optional customer, time. */
@@ -895,6 +907,8 @@ export interface KotHeaderBlock {
   readonly kind: 'kot-header';
   readonly direction: TextDirection;
   readonly banner: SemanticLabel;
+  /** Arabic edited-order indicator ("متغير") when the order was modified after creation. */
+  readonly editedBanner?: DirectionalText | null;
   readonly stationLabel: SemanticLabel;
   readonly stationName: DirectionalText;
   readonly orderNumberLabel: SemanticLabel;
@@ -1515,6 +1529,7 @@ function isPrintDocumentBlock(value: unknown): value is PrintDocumentBlock {
     case 'message':
       return (
         (value.reprintBanner === null || isSemanticLabel(value.reprintBanner)) &&
+        (value.editedBanner === undefined || isOptionalDirectionalText(value.editedBanner)) &&
         (value.onlineOrderBanner === null ||
           (isRecord(value.onlineOrderBanner) &&
             isSemanticLabel(value.onlineOrderBanner.label) &&
@@ -1638,6 +1653,9 @@ export function buildKotDocument(printData: KotPrintData, printContext: PrintCon
     kind: 'kot-header',
     direction: base,
     banner: resolveSemanticLabel(labels, 'print.kot.banner'),
+    ...(printData.isEdited === true
+      ? { editedBanner: directionalText(EDITED_ORDER_BADGE_AR, 'rtl') }
+      : {}),
     stationLabel: resolveSemanticLabel(labels, 'print.kot.station'),
     stationName: directionalText(String(printData.stationName ?? ''), base),
     orderNumberLabel: resolveSemanticLabel(labels, 'pos.orderNumber'),

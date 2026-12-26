@@ -46,6 +46,10 @@ const {
 } = require('../main/db');
 const { ownerPinRoutes } = require('../main/routes/owner-pin');
 const { orderCancellationRoutes } = require('../main/routes/order-cancellation');
+const { orderRoutes } = require('../main/routes/orders');
+const { billRoutes } = require('../main/routes/bills');
+const { cashSessionRoutes } = require('../main/routes/cash-sessions');
+const { cashClosureRoutes } = require('../main/routes/cash-closures');
 const { reportRoutes } = require('../main/routes/reports');
 
 const CASHIER_ID = 'cashier-cancel';
@@ -218,8 +222,12 @@ async function main() {
   const app = createApp({
     '/api/owner-pin': ownerPinRoutes,
     '/api/orders': orderCancellationRoutes,
+    '/api/bills': billRoutes,
+    '/api/cash-sessions': cashSessionRoutes,
+    '/api/cash-closures': cashClosureRoutes,
     '/api/reports': reportRoutes,
   });
+  app.use('/api/orders', orderRoutes);
   const { baseUrl, server } = await startServer(app);
   const cashier = authHeader(CASHIER_ID, 'cashier', CASHIER_SESSION);
   const owner = authHeader(OWNER_ID, 'owner', 'owner-report-session');
@@ -903,6 +911,509 @@ async function main() {
       10000,
       'no double return after edit',
     );
+
+    // Zero-total settled order (100% discount / Free/Comp) cancels cleanly without refund and restores pending stock.
+    {
+      const freeOrder = seedOrder(db, 'ZERO-SETTLED', { paid: false, itemStatuses: ['pending'] });
+      db.prepare(
+        "UPDATE orders SET subtotal = 0, total = 0, status = 'completed' WHERE id = ?",
+      ).run(freeOrder.orderId);
+      db.prepare(
+        "UPDATE bills SET subtotal = 0, total = 0, paid_amount = 0, balance = 0, payment_status = 'paid', payment_details = '[]' WHERE id = ?",
+      ).run(freeOrder.billId);
+      const stockBeforeFree = Number(
+        (db.prepare("SELECT stock_quantity FROM products WHERE id = 'cancel-product'").get() as any)
+          .stock_quantity,
+      );
+      const freeGrant = await authorize(freeOrder.orderId);
+      const freePreview = await preview(freeOrder.orderId, freeGrant);
+      assertEqualOrThrow(freePreview.status, 200, 'zero-total settled order preview succeeds');
+      assertEqualOrThrow(
+        freePreview.data.refundAmountMinor,
+        0,
+        'zero-total settled preview requires zero refund',
+      );
+      assertEqualOrThrow(
+        freePreview.data.reversals.length,
+        0,
+        'zero-total settled preview has no tender reversals',
+      );
+
+      const freeCommit = await cancel(
+        freeOrder.orderId,
+        freeGrant,
+        freePreview.data,
+        'cancel-zero-settled',
+      );
+      assertEqualOrThrow(freeCommit.status, 200, 'zero-total settled order cancellation succeeds');
+      assertEqualOrThrow(
+        (db.prepare('SELECT status FROM orders WHERE id = ?').get(freeOrder.orderId) as any).status,
+        'cancelled',
+        'zero-total settled order marked cancelled in DB',
+      );
+      assertEqualOrThrow(
+        (
+          db
+            .prepare('SELECT payment_status, bill_number FROM bills WHERE id = ?')
+            .get(freeOrder.billId) as any
+        ).payment_status,
+        'cancelled',
+        'zero-total settled bill marked cancelled in DB',
+      );
+      assertEqualOrThrow(
+        (db.prepare('SELECT bill_number FROM bills WHERE id = ?').get(freeOrder.billId) as any)
+          .bill_number,
+        freeOrder.invoiceNumber,
+        'zero-total settled bill preserves invoice number',
+      );
+      assertEqualOrThrow(
+        Number(
+          (
+            db
+              .prepare("SELECT stock_quantity FROM products WHERE id = 'cancel-product'")
+              .get() as any
+          ).stock_quantity,
+        ),
+        stockBeforeFree + 1,
+        'zero-total settled cancellation restores pending inventory',
+      );
+      assertEqualOrThrow(
+        Number(
+          (
+            db
+              .prepare('SELECT COUNT(*) n FROM refunds WHERE bill_id = ?')
+              .get(freeOrder.billId) as any
+          ).n,
+        ),
+        0,
+        'zero-total settled cancellation creates no refund rows',
+      );
+    }
+
+    // Wrong-operation and wrong-order Owner PIN grants are rejected without mutating DB.
+    {
+      const guarded = seedOrder(db, 'AUTHZ-GUARD', { paid: false, itemStatuses: ['pending'] });
+      const stockBeforeGuard = Number(
+        (db.prepare("SELECT stock_quantity FROM products WHERE id = 'cancel-product'").get() as any)
+          .stock_quantity,
+      );
+      const editOpAuth = await api(baseUrl, '/api/owner-pin/authorize', {
+        method: 'POST',
+        headers: cashier,
+        body: { pin: '1234', operation: 'order.edit', orderId: String(guarded.orderId) },
+      });
+      assertEqualOrThrow(
+        editOpAuth.status,
+        200,
+        'order.edit grant issued for cross-operation check',
+      );
+      const wrongOpPreview = await preview(guarded.orderId, editOpAuth.data.authorization);
+      assertEqualOrThrow(
+        wrongOpPreview.status,
+        403,
+        'wrong-operation grant rejected on cancel preview',
+      );
+      assertEqualOrThrow(
+        wrongOpPreview.data.code,
+        'owner_authorization_invalid',
+        'wrong-operation rejection returns owner_authorization_invalid',
+      );
+
+      const wrongOrderGrant = await authorize(guarded.orderId + 999);
+      const wrongOrderCommit = await cancel(
+        guarded.orderId,
+        wrongOrderGrant,
+        { previewFingerprint: 'dummy', refundAmountMinor: 0 },
+        'wrong-order-cancel',
+      );
+      assertEqualOrThrow(
+        wrongOrderCommit.status,
+        403,
+        'wrong-order grant rejected on cancel commit',
+      );
+      assertEqualOrThrow(
+        (db.prepare('SELECT status FROM orders WHERE id = ?').get(guarded.orderId) as any).status,
+        'pending',
+        'unauthorized cancellation leaves order pending in DB',
+      );
+      assertEqualOrThrow(
+        Number(
+          (
+            db
+              .prepare("SELECT stock_quantity FROM products WHERE id = 'cancel-product'")
+              .get() as any
+          ).stock_quantity,
+        ),
+        stockBeforeGuard,
+        'unauthorized cancellation leaves inventory unchanged',
+      );
+    }
+
+    // Latest 3 recent orders (including bill-less unpaid, paid completed cash, and paid card)
+    // can each be selected and removed individually, and removed orders do not affect
+    // checkout, active orders, shift expected cash, or EOD cash reports.
+    {
+      // Open a fresh shift for clean EOD / session cash reconciliation.
+      db.prepare(
+        "UPDATE cash_sessions SET status = 'closed', closed_at = ? WHERE status = 'open'",
+      ).run(now());
+      const openShiftRes = await api(baseUrl, '/api/cash-sessions/open', {
+        method: 'POST',
+        headers: cashier,
+        body: { opening_float_cents: 50000 },
+      });
+      assertEqualOrThrow(openShiftRes.status, 200, 'fresh shift opens for recent-3 removal test');
+      const liveShiftId = Number(openShiftRes.data.id);
+
+      const keptOrderRes = await api(baseUrl, '/api/orders', {
+        method: 'POST',
+        headers: cashier,
+        body: { type: 'takeaway', items: [{ product_id: 'cancel-product', quantity: 1 }] },
+      });
+      assertEqualOrThrow(keptOrderRes.status, 201, 'kept baseline order created');
+      const keptOrderId = Number(keptOrderRes.data.order.id);
+      const keptBillRes = await api(baseUrl, '/api/bills/generate', {
+        method: 'POST',
+        headers: cashier,
+        body: { order_id: keptOrderId },
+      });
+      assertEqualOrThrow(keptBillRes.status, 201, 'kept baseline bill created');
+      const keptPayRes = await api(baseUrl, `/api/bills/${keptBillRes.data.bill.id}/payment`, {
+        method: 'POST',
+        headers: cashier,
+        body: { method: 'cash', amount: 100 },
+      });
+      assertEqualOrThrow(keptPayRes.status, 200, 'kept baseline order paid cash');
+
+      // Capture baseline reports right after the single kept 100 EGP cash order.
+      const todayDate = getCurrentInvoiceSequenceContext(db).todayDate;
+      const shiftBaseline = await api(baseUrl, '/api/cash-sessions/current', {
+        headers: cashier,
+      });
+      assertEqualOrThrow(
+        Number(shiftBaseline.data.expected_cash_cents),
+        60000,
+        'shift expected cash equals 500 float + 100 kept cash order',
+      );
+      const xBaseline = await api(baseUrl, `/api/reports/x-report?date=${todayDate}`, {
+        headers: owner,
+      });
+      assertEqualOrThrow(xBaseline.status, 200, 'baseline X-report loads');
+      const baseExpectedCash = Number(xBaseline.data.xReport.expectedCashCents);
+      const baseNetCollected = Number(xBaseline.data.xReport.netCollected);
+      const summaryBaseline = await api(baseUrl, `/api/reports/summary?date=${todayDate}`, {
+        headers: owner,
+      });
+      assertEqualOrThrow(summaryBaseline.status, 200, 'baseline summary loads');
+      const baseSummaryCollected = Number(summaryBaseline.data.summary.bills.collected);
+      const baseSummaryOrderCount = Number(summaryBaseline.data.summary.orders.count);
+
+      // Create the 3 most recent orders:
+      // Recent #3 (3rd newest): Paid card order (200 EGP)
+      const r3Create = await api(baseUrl, '/api/orders', {
+        method: 'POST',
+        headers: cashier,
+        body: { type: 'takeaway', items: [{ product_id: 'cancel-product', quantity: 2 }] },
+      });
+      assertEqualOrThrow(r3Create.status, 201, 'recent #3 order created');
+      const r3Id = Number(r3Create.data.order.id);
+      const r3Bill = await api(baseUrl, '/api/bills/generate', {
+        method: 'POST',
+        headers: cashier,
+        body: { order_id: r3Id },
+      });
+      assertEqualOrThrow(r3Bill.status, 201, 'recent #3 bill created');
+      const r3Pay = await api(baseUrl, `/api/bills/${r3Bill.data.bill.id}/payment`, {
+        method: 'POST',
+        headers: cashier,
+        body: { method: 'card', amount: 200 },
+      });
+      assertEqualOrThrow(r3Pay.status, 200, 'recent #3 paid by card');
+
+      // Recent #2 (2nd newest): Paid cash completed order (100 EGP)
+      const r2Create = await api(baseUrl, '/api/orders', {
+        method: 'POST',
+        headers: cashier,
+        body: { type: 'takeaway', items: [{ product_id: 'cancel-product', quantity: 1 }] },
+      });
+      assertEqualOrThrow(r2Create.status, 201, 'recent #2 order created');
+      const r2Id = Number(r2Create.data.order.id);
+      const r2Bill = await api(baseUrl, '/api/bills/generate', {
+        method: 'POST',
+        headers: cashier,
+        body: { order_id: r2Id },
+      });
+      assertEqualOrThrow(r2Bill.status, 201, 'recent #2 bill created');
+      const r2Pay = await api(baseUrl, `/api/bills/${r2Bill.data.bill.id}/payment`, {
+        method: 'POST',
+        headers: cashier,
+        body: { method: 'cash', amount: 100 },
+      });
+      assertEqualOrThrow(r2Pay.status, 200, 'recent #2 paid by cash');
+      db.prepare("UPDATE orders SET status = 'completed' WHERE id = ?").run(r2Id);
+
+      // Recent #1 (newest): Unpaid order with NO bill generated yet (100 EGP, pending item)
+      const r1Create = await api(baseUrl, '/api/orders', {
+        method: 'POST',
+        headers: cashier,
+        body: { type: 'takeaway', items: [{ product_id: 'cancel-product', quantity: 1 }] },
+      });
+      assertEqualOrThrow(r1Create.status, 201, 'recent #1 bill-less unpaid order created');
+      const r1Id = Number(r1Create.data.order.id);
+
+      const keptInitialStatus = (
+        db.prepare('SELECT status FROM orders WHERE id = ?').get(keptOrderId) as any
+      ).status;
+      const r3InitialStatus = (
+        db.prepare('SELECT status FROM orders WHERE id = ?').get(r3Id) as any
+      ).status;
+
+      const stockAfterThreeCreated = Number(
+        (db.prepare("SELECT stock_quantity FROM products WHERE id = 'cancel-product'").get() as any)
+          .stock_quantity,
+      );
+
+      // Invalid Owner PIN is rejected without changing any of the 3 recent orders.
+      const badPinRecent = await api(baseUrl, '/api/owner-pin/authorize', {
+        method: 'POST',
+        headers: cashier,
+        body: { pin: '9999', operation: 'order.cancel' },
+      });
+      assertEqualOrThrow(
+        badPinRecent.status,
+        403,
+        'invalid PIN rejected before recent-order removal',
+      );
+
+      // Recent-orders endpoint requires valid authorization and returns the 3 newest orders first.
+      const unauthRecent = await api(baseUrl, '/api/owner-pin/recent-orders', {
+        method: 'POST',
+        headers: cashier,
+        body: { authorization: 'invalid-token-value-that-fails', operation: 'order.cancel' },
+      });
+      assertEqualOrThrow(unauthRecent.status, 403, 'recent-orders rejects invalid authorization');
+
+      const g1 = await authorize();
+      const recentList1 = await api(baseUrl, '/api/owner-pin/recent-orders', {
+        method: 'POST',
+        headers: cashier,
+        body: { authorization: g1, operation: 'order.cancel', limit: 5 },
+      });
+      assertEqualOrThrow(recentList1.status, 200, 'recent-orders returns 200 with valid Owner PIN');
+      assertEqualOrThrow(
+        JSON.stringify(recentList1.data.orders.slice(0, 3).map((e: any) => Number(e.order.id))),
+        JSON.stringify([r1Id, r2Id, r3Id]),
+        'recent-orders lists the 3 most recent orders in newest-first order',
+      );
+
+      // Remove recent #1 (newest, bill-less unpaid order)
+      const sel1 = await api(baseUrl, '/api/owner-pin/select-order', {
+        method: 'POST',
+        headers: cashier,
+        body: { authorization: g1, orderId: r1Id, operation: 'order.cancel' },
+      });
+      assertEqualOrThrow(sel1.status, 200, 'select-order binds grant to newest bill-less order');
+      assertEqualOrThrow(sel1.data.invoiceNumber, null, 'bill-less order has null invoiceNumber');
+      const prev1 = await preview(r1Id, g1);
+      assertEqualOrThrow(prev1.status, 200, 'bill-less unpaid order preview succeeds');
+      assertEqualOrThrow(prev1.data.refundAmountMinor, 0, 'bill-less order preview has 0 refund');
+      const com1 = await cancel(r1Id, g1, prev1.data, 'cancel-recent-1');
+      assertEqualOrThrow(com1.status, 200, 'newest bill-less order cancels cleanly');
+      assertEqualOrThrow(
+        (db.prepare('SELECT status FROM orders WHERE id = ?').get(r1Id) as any).status,
+        'cancelled',
+        'recent #1 persisted as cancelled',
+      );
+      assertEqualOrThrow(
+        (db.prepare('SELECT status FROM orders WHERE id = ?').get(r2Id) as any).status,
+        'completed',
+        'removing recent #1 leaves recent #2 unchanged',
+      );
+      assertEqualOrThrow(
+        (db.prepare('SELECT status FROM orders WHERE id = ?').get(r3Id) as any).status,
+        r3InitialStatus,
+        'removing recent #1 leaves recent #3 unchanged',
+      );
+      assertEqualOrThrow(
+        Number(
+          (
+            db
+              .prepare("SELECT stock_quantity FROM products WHERE id = 'cancel-product'")
+              .get() as any
+          ).stock_quantity,
+        ),
+        stockAfterThreeCreated + 1,
+        'removing recent #1 restores its pending stock once',
+      );
+
+      // Remove recent #2 (2nd newest, paid completed cash order)
+      const g2 = await authorize();
+      const recentList2 = await api(baseUrl, '/api/owner-pin/recent-orders', {
+        method: 'POST',
+        headers: cashier,
+        body: { authorization: g2, operation: 'order.cancel', limit: 5 },
+      });
+      assertEqualOrThrow(
+        JSON.stringify(recentList2.data.orders.slice(0, 2).map((e: any) => Number(e.order.id))),
+        JSON.stringify([r2Id, r3Id]),
+        'after removing recent #1, recent #2 and #3 remain at top of recent-orders',
+      );
+      const sel2 = await api(baseUrl, '/api/owner-pin/select-order', {
+        method: 'POST',
+        headers: cashier,
+        body: { authorization: g2, orderId: r2Id, operation: 'order.cancel' },
+      });
+      assertEqualOrThrow(sel2.status, 200, 'select-order binds grant to recent #2');
+      const prev2 = await preview(r2Id, g2);
+      assertEqualOrThrow(prev2.status, 200, 'recent #2 cash refund preview succeeds');
+      assertEqualOrThrow(prev2.data.refundAmountMinor, 10000, 'recent #2 previews 100 EGP refund');
+      const com2 = await cancel(r2Id, g2, prev2.data, 'cancel-recent-2');
+      assertEqualOrThrow(com2.status, 200, 'recent #2 paid cash order cancels cleanly');
+      assertEqualOrThrow(
+        (db.prepare('SELECT status FROM orders WHERE id = ?').get(r2Id) as any).status,
+        'cancelled',
+        'recent #2 persisted as cancelled',
+      );
+      assertEqualOrThrow(
+        (
+          db
+            .prepare('SELECT payment_status FROM bills WHERE id = ?')
+            .get(r2Bill.data.bill.id) as any
+        ).payment_status,
+        'refunded',
+        'recent #2 bill marked refunded',
+      );
+      assertEqualOrThrow(
+        (db.prepare('SELECT status FROM orders WHERE id = ?').get(r3Id) as any).status,
+        r3InitialStatus,
+        'removing recent #2 leaves recent #3 unchanged',
+      );
+
+      // Remove recent #3 (3rd newest, paid card order)
+      const g3 = await authorize();
+      const sel3 = await api(baseUrl, '/api/owner-pin/select-order', {
+        method: 'POST',
+        headers: cashier,
+        body: { authorization: g3, orderId: r3Id, operation: 'order.cancel' },
+      });
+      assertEqualOrThrow(sel3.status, 200, 'select-order binds grant to recent #3');
+      const prev3 = await preview(r3Id, g3);
+      assertEqualOrThrow(prev3.status, 200, 'recent #3 card refund preview succeeds');
+      assertEqualOrThrow(prev3.data.refundAmountMinor, 20000, 'recent #3 previews 200 EGP refund');
+      const com3 = await cancel(r3Id, g3, prev3.data, 'cancel-recent-3');
+      assertEqualOrThrow(com3.status, 200, 'recent #3 paid card order cancels cleanly');
+      assertEqualOrThrow(
+        (db.prepare('SELECT status FROM orders WHERE id = ?').get(r3Id) as any).status,
+        'cancelled',
+        'recent #3 persisted as cancelled',
+      );
+      assertEqualOrThrow(
+        (
+          db
+            .prepare('SELECT payment_status FROM bills WHERE id = ?')
+            .get(r3Bill.data.bill.id) as any
+        ).payment_status,
+        'refunded',
+        'recent #3 bill marked refunded',
+      );
+      assertEqualOrThrow(
+        (db.prepare('SELECT status FROM orders WHERE id = ?').get(keptOrderId) as any).status,
+        keptInitialStatus,
+        'kept baseline order remains untouched after removing the 3 newest orders',
+      );
+
+      // Active orders exclude all 3 removed orders.
+      const activeOrdersRes = await api(baseUrl, '/api/orders?view=active', {
+        headers: cashier,
+      });
+      assertEqualOrThrow(activeOrdersRes.status, 200, 'active orders endpoint succeeds');
+      const activeIds = new Set(activeOrdersRes.data.orders.map((o: any) => Number(o.id)));
+      assertOrThrow(!activeIds.has(r1Id), 'recent #1 absent from active orders');
+      assertOrThrow(!activeIds.has(r2Id), 'recent #2 absent from active orders');
+      assertOrThrow(!activeIds.has(r3Id), 'recent #3 absent from active orders');
+
+      // Cancelled unpaid bill cannot be paid at checkout.
+      const payCancelledBill = await api(baseUrl, `/api/bills/${unpaid.billId}/payment`, {
+        method: 'POST',
+        headers: cashier,
+        body: { method: 'cash', amount: unpaid.total },
+      });
+      assertEqualOrThrow(payCancelledBill.status, 409, 'paying a cancelled order bill is rejected');
+      assertOrThrow(
+        /cancelled/i.test(String(payCancelledBill.data.error || '')),
+        'paying a cancelled bill returns a clear cancelled-bill error message',
+      );
+
+      // Verify shift expected cash, X-report, summary, and shift/day EOD close return to baseline.
+      const shiftAfter = await api(baseUrl, '/api/cash-sessions/current', {
+        headers: cashier,
+      });
+      assertEqualOrThrow(
+        Number(shiftAfter.data.expected_cash_cents),
+        60000,
+        'shift expected cash excludes all 3 removed orders (500 float + 100 kept)',
+      );
+      const xAfter = await api(baseUrl, `/api/reports/x-report?date=${todayDate}`, {
+        headers: owner,
+      });
+      assertEqualOrThrow(
+        Number(xAfter.data.xReport.expectedCashCents),
+        baseExpectedCash,
+        'X-report expected cash returns to exact baseline after removing latest 3 orders',
+      );
+      assertEqualOrThrow(
+        Number(xAfter.data.xReport.netCollected),
+        baseNetCollected,
+        'X-report netCollected returns to exact baseline after removing latest 3 orders',
+      );
+      const summaryAfter = await api(baseUrl, `/api/reports/summary?date=${todayDate}`, {
+        headers: owner,
+      });
+      assertEqualOrThrow(
+        Number(summaryAfter.data.summary.bills.collected),
+        baseSummaryCollected,
+        'summary collected total excludes all 3 removed orders',
+      );
+      assertEqualOrThrow(
+        Number(summaryAfter.data.summary.orders.count),
+        baseSummaryOrderCount,
+        'summary order count excludes all 3 removed orders',
+      );
+
+      // Close the shift and verify immutable shift closure reflects only the kept 100 EGP cash order.
+      const shiftCloseRes = await api(baseUrl, `/api/cash-sessions/${liveShiftId}/close`, {
+        method: 'POST',
+        headers: cashier,
+        body: { counted_cash_cents: 60000 },
+      });
+      assertEqualOrThrow(shiftCloseRes.status, 200, 'shift closes cleanly');
+      assertEqualOrThrow(
+        Number(shiftCloseRes.data.expected_cash_cents),
+        60000,
+        'shift close expected cash excludes removed orders',
+      );
+      assertEqualOrThrow(
+        Number(shiftCloseRes.data.variance_cents),
+        0,
+        'shift close variance is 0 when counting float + kept cash order',
+      );
+      const closureRow = db
+        .prepare('SELECT net_collected_cents, refunded_cents FROM cash_closures WHERE id = ?')
+        .get(shiftCloseRes.data.closure_id) as {
+        net_collected_cents: number;
+        refunded_cents: number;
+      };
+      assertEqualOrThrow(
+        Number(closureRow.net_collected_cents),
+        10000,
+        'shift closure net_collected_cents equals only the 100 EGP kept order',
+      );
+      assertEqualOrThrow(
+        Number(closureRow.refunded_cents),
+        30000,
+        'shift closure preserves audit trail of 300 EGP refunded across removed paid orders',
+      );
+    }
     console.log('Secure order cancellation tests passed');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));

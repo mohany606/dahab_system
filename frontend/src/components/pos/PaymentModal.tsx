@@ -386,9 +386,8 @@ export default function PaymentModal({
   const [applyingDiscount, setApplyingDiscount] = useState(false);
   const [discountAuthorizationOpen, setDiscountAuthorizationOpen] = useState(false);
   const [pendingDiscountValue, setPendingDiscountValue] = useState<number | undefined>(undefined);
-  const [discountAuthorizationOperation, setDiscountAuthorizationOperation] = useState(
-    'order.discount.apply',
-  );
+  const [discountAuthorizationOperation, setDiscountAuthorizationOperation] =
+    useState('order.discount.apply');
   const [freeCompSelected, setFreeCompSelected] = useState(false);
   const [freeCompPin, setFreeCompPin] = useState('');
   const [freeCompApproverId, setFreeCompApproverId] = useState<string | null>(null);
@@ -1497,11 +1496,18 @@ export default function PaymentModal({
         restorePaymentTarget();
       }
       // Refresh bill without closing modal
-      const { data } = await api.get(`/bills/order/${bill.order_id}`, {
-        headers: operationHeaders(operationId),
-      });
-      if (data.bill && onBillUpdate) {
-        onBillUpdate(data.bill);
+      try {
+        const { data } = await api.get(`/bills/order/${bill.order_id}`, {
+          headers: operationHeaders(operationId),
+        });
+        if (data.bill && onBillUpdate) {
+          onBillUpdate(data.bill);
+        }
+      } catch {
+        // Discount already persisted; parent refresh event will reconcile state.
+      }
+      if (typeof window !== 'undefined' && typeof Event === 'function') {
+        window.dispatchEvent(new Event('flo:order-updated'));
       }
     } catch (error) {
       const failure = classifyOrderRequestFailure(error, {
@@ -1523,12 +1529,12 @@ export default function PaymentModal({
       };
       const message = confirmedNoChange
         ? failure.displayCode
-          ? displayMessages[failure.displayCode] || t('operationNotSaved')
+          ? displayMessages[failure.displayCode] || failure.serverError || t('operationNotSaved')
           : failure.serverError === 'Invalid manager PIN'
             ? t('kitchenDeliveryOverrideInvalid')
             : failure.serverError === 'Manager PIN required for discounts'
               ? t('managerPinRequired')
-              : failure.status === 429 && failure.serverError
+              : failure.serverError
                 ? failure.serverError
                 : t('operationNotSaved')
         : t('discountOutcomeUnknown');
@@ -4142,7 +4148,7 @@ export default function PaymentModal({
         open={discountAuthorizationOpen}
         operation={discountAuthorizationOperation}
         orderId={bill.order_id}
-        title="Authorize discount"
+        title={locale.startsWith('ar') ? 'تفويض الخصم' : 'Authorize discount'}
         onClose={() => setDiscountAuthorizationOpen(false)}
         onAuthorized={(authorization) => {
           setDiscountAuthorizationOpen(false);

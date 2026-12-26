@@ -174,6 +174,7 @@ interface OrderCardProps {
   canCancelItems: boolean;
   canRestoreItems: boolean;
   canRefund: boolean;
+  canOwnerCancel?: boolean;
   isWhatsAppReady: boolean;
   printHistory: Record<
     number,
@@ -221,6 +222,7 @@ export function OrderCard({
   canCancelItems,
   canRestoreItems,
   canRefund,
+  canOwnerCancel = false,
   isWhatsAppReady,
   printHistory,
   generatingBillId,
@@ -469,23 +471,24 @@ export function OrderCard({
                   </DropdownMenuItem>
                 )}
 
-                {!['completed', 'cancelled'].includes(order.status) && (
-                  <>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      onClick={() => onCancelOrder(order)}
-                      disabled={cancellingOrderId === order.id}
-                      className="text-red-600 dark:text-red-400 focus:text-red-600 dark:focus:text-red-300 focus:bg-red-50 dark:focus:bg-red-950/40"
-                    >
-                      {!cancelRequiresPin ? (
-                        <XCircle size={14} className="me-2" />
-                      ) : (
-                        <Lock size={14} className="me-2" />
-                      )}
-                      {cancellingOrderId === order.id ? tOrders('cancelling') : tCommon('cancel')}
-                    </DropdownMenuItem>
-                  </>
-                )}
+                {order.status !== 'cancelled' &&
+                  (order.status !== 'completed' || canOwnerCancel) && (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        onClick={() => onCancelOrder(order)}
+                        disabled={cancellingOrderId === order.id}
+                        className="text-red-600 dark:text-red-400 focus:text-red-600 dark:focus:text-red-300 focus:bg-red-50 dark:focus:bg-red-950/40"
+                      >
+                        {!cancelRequiresPin && !canOwnerCancel ? (
+                          <XCircle size={14} className="me-2" />
+                        ) : (
+                          <Lock size={14} className="me-2" />
+                        )}
+                        {cancellingOrderId === order.id ? tOrders('cancelling') : tCommon('cancel')}
+                      </DropdownMenuItem>
+                    </>
+                  )}
               </DropdownMenuContent>
             </DropdownMenu>
           </div>

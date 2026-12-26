@@ -457,6 +457,8 @@ export const usePrinterStore = create<PrinterState>()(
                 showLargeOrderNumber: opts?.showLargeOrderNumber ?? billShowLargeOrderNumber,
                 useUnicode: printerUseUnicode,
                 isReprint,
+                isEdited:
+                  opts?.isEdited === true || Boolean(bill.is_edited || bill.order?.is_edited),
                 trimDecimals: printerTrimDecimals,
               },
               reservedWindow,
@@ -465,6 +467,9 @@ export const usePrinterStore = create<PrinterState>()(
               ? [...browserWarnings, billTemplateWarning]
               : browserWarnings;
           };
+
+          const isEditedBill =
+            opts?.isEdited === true || Boolean(bill.is_edited || bill.order?.is_edited);
 
           const dispatchBillToHost = async (hostPrinter: HardwarePrinter) => {
             try {
@@ -475,6 +480,7 @@ export const usePrinterStore = create<PrinterState>()(
                   useUnicode: printerUseUnicode,
                   arabicShaping: printerArabicShaping,
                   isReprint,
+                  ...(isEditedBill ? { isEdited: true } : {}),
                 },
               );
               if (reservedWindow && !reservedWindow.closed) reservedWindow.close();
@@ -583,6 +589,7 @@ export const usePrinterStore = create<PrinterState>()(
             useUnicode: printerUseUnicode,
             arabicShaping: printerArabicShaping,
             isReprint,
+            isEdited: isEditedBill,
             trimDecimals: printerTrimDecimals,
             languages,
             capabilities: useElectronRaster
@@ -903,6 +910,9 @@ export const usePrinterStore = create<PrinterState>()(
                   useUnicode: printerUseUnicode,
                   arabicShaping: printerArabicShaping,
                   showLargeOrderNumber: opts?.showLargeOrderNumber ?? billShowLargeOrderNumber,
+                  ...(opts?.isEdited === true || order.is_edited === true
+                    ? { isEdited: true }
+                    : {}),
                 },
               );
               throwIfTenantChanged();
@@ -1006,6 +1016,9 @@ export const usePrinterStore = create<PrinterState>()(
                     columns: layoutColumnsForTextSize(kotColumns, rasterKotTextSize),
                     language: kotLanguage,
                     showLargeOrderNumber: opts?.showLargeOrderNumber ?? hydratedLargeOrderNumber,
+                    ...(opts?.isEdited === true || rasterOrder.is_edited === true
+                      ? { isEdited: true }
+                      : {}),
                     ...((tenantTimezone ?? opts?.timezone)
                       ? { timezone: tenantTimezone ?? opts?.timezone }
                       : {}),
@@ -1092,6 +1105,7 @@ export const usePrinterStore = create<PrinterState>()(
             stationName: opts?.stationName ?? 'Kitchen',
             timezone: tenantTimezone ?? opts?.timezone,
             showLargeOrderNumber: opts?.showLargeOrderNumber ?? hydratedLargeOrderNumber,
+            isEdited: opts?.isEdited === true || orderForPrint.is_edited === true,
           });
           await printerService.printViaBrowser(html, paperWidth);
           throwIfTenantChanged();

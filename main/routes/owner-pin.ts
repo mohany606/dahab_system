@@ -6,14 +6,7 @@ import {
   verifyPinAsync,
 } from '../db';
 import { dayBoundsInTimezone } from '../../shared/business-date';
-import {
-  authRateLimit,
-  checkPinRateLimit,
-  clearPinRateLimit,
-  isPinRateLimited,
-  normalizeIpForPinRateLimit,
-  withPinVerificationLock,
-} from '../middleware/security';
+import { normalizeIpForPinRateLimit, withPinVerificationLock } from '../middleware/security';
 import { asyncHandler } from '../middleware/async-handler';
 import {
   bindOwnerPinAuthorization,
@@ -24,7 +17,7 @@ import { getOrderWithItems } from './bills';
 
 const router = Router();
 const OPERATION_PATTERN = /^[a-z][a-z0-9]*(?:[._:-][a-z0-9]+)*$/;
-const PIN_PATTERN = /^\d{4}$/;
+const PIN_PATTERN = /^\d{4,6}$/;
 
 interface AuthenticatedUser {
   userId?: string;
@@ -38,7 +31,6 @@ interface OwnerPinCandidate {
 
 router.post(
   '/authorize',
-  authRateLimit(),
   asyncHandler(async (req: Request, res: Response) => {
     const user = (req as Request & { user?: AuthenticatedUser }).user;
     if (
@@ -68,13 +60,9 @@ router.post(
     }
 
     const clientIp = normalizeIpForPinRateLimit(req.ip || req.socket.remoteAddress || 'unknown');
-    const rateLimitKey = `pin:${clientIp}:owner-authorization`;
+    const verificationKey = `pin:${clientIp}:owner-authorization`;
     const tenant = getDatabase();
-    const result = await withPinVerificationLock(rateLimitKey, async () => {
-      if (isPinRateLimited(rateLimitKey)) {
-        return { status: 429, error: 'Too many PIN attempts. Try again later.' } as const;
-      }
-
+    const result = await withPinVerificationLock(verificationKey, async () => {
       let verifiedOwnerId: string | null = null;
       if (typeof pin === 'string' && PIN_PATTERN.test(pin)) {
         const owners = tenant
@@ -91,15 +79,12 @@ router.post(
       }
 
       if (!verifiedOwnerId) {
-        checkPinRateLimit(rateLimitKey);
-        const locked = isPinRateLimited(rateLimitKey);
         return {
-          status: locked ? 429 : 403,
-          error: locked ? 'Too many PIN attempts. Try again later.' : 'Invalid Owner PIN',
+          status: 403,
+          error: 'Invalid Owner PIN',
         } as const;
       }
 
-      clearPinRateLimit(rateLimitKey);
       const grant = createOwnerPinAuthorization(
         {
           userId: authenticatedUserId,
@@ -122,6 +107,210 @@ router.post(
       expiresAt: result.grant.expiresAt,
       todayDate: getCurrentInvoiceSequenceContext(getDatabase()).todayDate,
     });
+  }),
+);
+
+function buildOrderLookupPayload(order: any, bill: any | null) {
+  return {
+    invoiceNumber: bill?.bill_number ? String(bill.bill_number) : null,
+    order: {
+      id: String(order.id),
+      orderNumber: String(order.order_number || ''),
+      date: String(order.created_at || ''),
+      status: String(order.status || ''),
+      type: String(order.type || 'takeaway'),
+      items: (order.items || []).map((item: any) => ({
+        id: String(item.id),
+        name: item.product_name,
+        quantity: Number(item.quantity || 0),
+        unitPrice: Number(item.unit_price || item.price || 0),
+        total: Number(item.subtotal || item.line_total || 0),
+        status: item.status,
+      })),
+    },
+    bill: bill
+      ? {
+          id: String(bill.id),
+          subtotal: Number(bill.subtotal || 0),
+          discountAmount: Number(bill.discount_amount || 0),
+          taxAmount: Number(bill.tax_amount || 0),
+          total: Number(bill.total || 0),
+          paidAmount: Number(bill.paid_amount || 0),
+          balance: Number(bill.balance || 0),
+          paymentStatus: bill.payment_status || 'unpaid',
+        }
+      : {
+          id: '',
+          subtotal: Number(order.subtotal || 0),
+          discountAmount: Number(order.discount_amount || 0),
+          taxAmount: Number(order.tax_amount || 0),
+          total: Number(order.total || 0),
+          paidAmount: 0,
+          balance: Number(order.total || 0),
+          paymentStatus: 'unpaid',
+        },
+  };
+}
+
+router.post(
+  '/recent-orders',
+  asyncHandler(async (req: Request, res: Response) => {
+    const user = (req as Request & { user?: AuthenticatedUser }).user;
+    if (
+      typeof user?.userId !== 'string' ||
+      !user.userId ||
+      typeof user.jti !== 'string' ||
+      !user.jti
+    ) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+
+    const { authorization, operation, limit } = req.body ?? {};
+    if (typeof authorization !== 'string' || typeof operation !== 'string') {
+      res.status(400).json({ error: 'Invalid recent orders request' });
+      return;
+    }
+    if (!['order.edit', 'order.cancel'].includes(operation)) {
+      res.status(403).json({ error: 'This authorization does not allow order lookup' });
+      return;
+    }
+
+    const db = getDatabase();
+    const authContext = {
+      userId: user.userId,
+      sessionId: user.jti,
+      operation,
+      ...(operation === 'order.cancel' ? { tenant: db } : {}),
+    };
+    if (!validateOwnerPinAuthorization(authorization, authContext)) {
+      res.status(403).json({
+        error: 'Valid Owner authorization is required',
+        code: 'owner_authorization_invalid',
+      });
+      return;
+    }
+
+    const parsedLimit = Number(limit);
+    const resolvedLimit =
+      Number.isInteger(parsedLimit) && parsedLimit >= 1 ? Math.min(parsedLimit, 20) : 10;
+
+    const recentRows = db
+      .prepare(
+        `
+        SELECT id FROM orders
+        WHERE status NOT IN ('cancelled', 'voided')
+        ORDER BY created_at DESC, id DESC
+        LIMIT ?
+      `,
+      )
+      .all(resolvedLimit) as Array<{ id: number }>;
+
+    const orders = recentRows
+      .map((row) => {
+        const bills = db
+          .prepare('SELECT * FROM bills WHERE order_id = ? ORDER BY id')
+          .all(row.id) as any[];
+        const primaryBill =
+          bills.length === 1 && !bills[0].split_group_id ? bills[0] : (bills[0] ?? null);
+        const order = getOrderWithItems(
+          db,
+          Number(row.id),
+          primaryBill ? Number(primaryBill.id) : undefined,
+        );
+        if (!order) return null;
+        return buildOrderLookupPayload(order, primaryBill);
+      })
+      .filter((entry): entry is ReturnType<typeof buildOrderLookupPayload> => entry !== null);
+
+    res.json({
+      todayDate: getCurrentInvoiceSequenceContext(db).todayDate,
+      orders,
+    });
+  }),
+);
+
+router.post(
+  '/select-order',
+  asyncHandler(async (req: Request, res: Response) => {
+    const user = (req as Request & { user?: AuthenticatedUser }).user;
+    if (
+      typeof user?.userId !== 'string' ||
+      !user.userId ||
+      typeof user.jti !== 'string' ||
+      !user.jti
+    ) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+
+    const { authorization, orderId, operation } = req.body ?? {};
+    const rawOrderId =
+      typeof orderId === 'number' && Number.isSafeInteger(orderId) && orderId > 0
+        ? String(orderId)
+        : typeof orderId === 'string' && /^\d+$/.test(orderId.trim())
+          ? String(Number(orderId.trim()))
+          : '';
+    if (
+      typeof authorization !== 'string' ||
+      typeof operation !== 'string' ||
+      !rawOrderId ||
+      Number(rawOrderId) <= 0
+    ) {
+      res.status(400).json({ error: 'Invalid order selection request' });
+      return;
+    }
+    if (!['order.edit', 'order.cancel'].includes(operation)) {
+      res.status(403).json({ error: 'This authorization does not allow order lookup' });
+      return;
+    }
+
+    const db = getDatabase();
+    const authContext = {
+      userId: user.userId,
+      sessionId: user.jti,
+      operation,
+      ...(operation === 'order.cancel' ? { tenant: db } : {}),
+    };
+    if (!validateOwnerPinAuthorization(authorization, authContext)) {
+      res.status(403).json({
+        error: 'Valid Owner authorization is required',
+        code: 'owner_authorization_invalid',
+      });
+      return;
+    }
+
+    const bills = db
+      .prepare('SELECT * FROM bills WHERE order_id = ? ORDER BY id')
+      .all(Number(rawOrderId)) as any[];
+    const primaryBill =
+      bills.length === 1 && !bills[0].split_group_id ? bills[0] : (bills[0] ?? null);
+    const order = getOrderWithItems(
+      db,
+      Number(rawOrderId),
+      primaryBill ? Number(primaryBill.id) : undefined,
+    );
+    if (!order) {
+      res.status(404).json({ code: 'invoice_not_found', error: 'Order not found' });
+      return;
+    }
+    if (order.status === 'cancelled' || order.status === 'voided') {
+      res.status(409).json({
+        code: 'order_already_cancelled',
+        error: 'This order has already been cancelled.',
+      });
+      return;
+    }
+
+    if (!bindOwnerPinAuthorization(authorization, authContext, String(order.id))) {
+      res.status(403).json({
+        error: 'Valid Owner authorization is required',
+        code: 'owner_authorization_invalid',
+      });
+      return;
+    }
+
+    res.json(buildOrderLookupPayload(order, primaryBill));
   }),
 );
 
@@ -250,12 +439,10 @@ router.post(
       return;
     }
     if (order.status === 'cancelled' || order.status === 'voided') {
-      res
-        .status(409)
-        .json({
-          code: 'order_already_cancelled',
-          error: 'This invoice belongs to a cancelled order.',
-        });
+      res.status(409).json({
+        code: 'order_already_cancelled',
+        error: 'This invoice belongs to a cancelled order.',
+      });
       return;
     }
 
@@ -267,33 +454,7 @@ router.post(
       return;
     }
 
-    res.json({
-      invoiceNumber: bill.bill_number,
-      order: {
-        id: String(order.id),
-        orderNumber: order.order_number,
-        date: order.created_at,
-        status: order.status,
-        items: (order.items || []).map((item: any) => ({
-          id: String(item.id),
-          name: item.product_name,
-          quantity: Number(item.quantity || 0),
-          unitPrice: Number(item.unit_price || item.price || 0),
-          total: Number(item.subtotal || item.line_total || 0),
-          status: item.status,
-        })),
-      },
-      bill: {
-        id: String(bill.id),
-        subtotal: Number(bill.subtotal || 0),
-        discountAmount: Number(bill.discount_amount || 0),
-        taxAmount: Number(bill.tax_amount || 0),
-        total: Number(bill.total || 0),
-        paidAmount: Number(bill.paid_amount || 0),
-        balance: Number(bill.balance || 0),
-        paymentStatus: bill.payment_status || 'unpaid',
-      },
-    });
+    res.json(buildOrderLookupPayload(order, bill));
   }),
 );
 

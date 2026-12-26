@@ -41,11 +41,17 @@ Module._load = function (request: string, parent: unknown, isMain: boolean) {
 const express = require('express');
 const { initDatabase, getDatabase, closeDatabase, now } = require('../main/db');
 const { orderRoutes } = require('../main/routes/orders');
+const { billRoutes } = require('../main/routes/bills');
 const { createOwnerPinAuthorization } = require('../main/services/owner-pin-authorization');
 
 function grant(operation: string, orderId: string): string {
   return createOwnerPinAuthorization(
-    { userId: 'owner-disc-test', sessionId: 'owner-disc-test-session', operation, orderId: String(orderId) },
+    {
+      userId: 'owner-disc-test',
+      sessionId: 'owner-disc-test-session',
+      operation,
+      orderId: String(orderId),
+    },
     'owner-disc-test',
   ).token;
 }
@@ -228,6 +234,7 @@ async function main() {
     next();
   });
   app.use('/api/orders', orderRoutes);
+  app.use('/api/bills', billRoutes);
   const server = await listen(app);
   const addr = server.address() as any;
   const baseUrl = `http://127.0.0.1:${addr.port}`;
@@ -254,7 +261,9 @@ async function main() {
         body: JSON.stringify({ discount_type: 'percentage', discount_value: 10 }),
       });
       assertEqual(unauthorized.status, 403, 'missing Owner authorization is rejected');
-      const unchanged = getDatabase().prepare('SELECT total FROM orders WHERE id = ?').get(orderId) as any;
+      const unchanged = getDatabase()
+        .prepare('SELECT total FROM orders WHERE id = ?')
+        .get(orderId) as any;
       assertEqual(unchanged.total, 500, 'unauthorized request does not modify the order');
 
       const res = await request(baseUrl, `/api/orders/${orderId}/discount`, {
@@ -488,6 +497,378 @@ async function main() {
         }),
       });
       assertEqual(res.status, 200, 'returns 200 (zero removes discount)');
+    }
+
+    // ── Test 14: Order & bill stay consistent across apply, change, and remove ──
+    console.log('\n14. Order & bill consistency across apply, change, and remove');
+    {
+      const db = getDatabase();
+      db.prepare('UPDATE settings SET value = ? WHERE key = ?').run('both', 'discount_mode');
+      const ts = now();
+      const orderRes = db
+        .prepare(
+          `INSERT INTO orders (order_number, type, status, subtotal, tax_amount, total, created_at, updated_at)
+           VALUES ('ORD-DISC-SYNC', 'takeaway', 'pending', 500, 0, 500, ?, ?)`,
+        )
+        .run(ts, ts);
+      const syncOrderId = Number(orderRes.lastInsertRowid);
+      db.prepare(
+        `INSERT INTO order_items (order_id, product_id, product_name, unit_price, quantity, subtotal, tax_amount, total, status, created_at, updated_at)
+         VALUES (?, 'prod-disc', 'Test Item', 500, 1, 500, 0, 500, 'pending', ?, ?)`,
+      ).run(syncOrderId, ts, ts);
+      const billRes = db
+        .prepare(
+          `INSERT INTO bills (bill_number, order_id, subtotal, total, paid_amount, balance, payment_status, created_at, updated_at)
+           VALUES ('INV-DISC-SYNC', ?, 500, 500, 0, 500, 'unpaid', ?, ?)`,
+        )
+        .run(syncOrderId, ts, ts);
+      const syncBillId = Number(billRes.lastInsertRowid);
+
+      // Apply 10% order discount
+      const applyRes = await request(baseUrl, `/api/orders/${syncOrderId}/discount`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          discount_type: 'percentage',
+          discount_value: 10,
+          discount_reason: 'VIP',
+          authorization: grant('order.discount.apply', String(syncOrderId)),
+        }),
+      });
+      assertEqual(applyRes.status, 200, 'apply percentage discount returns 200');
+      let orderRow = db.prepare('SELECT * FROM orders WHERE id = ?').get(syncOrderId) as any;
+      let billRow = db.prepare('SELECT * FROM bills WHERE id = ?').get(syncBillId) as any;
+      assertEqual(orderRow.discount_amount, 50, 'order discount_amount persisted as 50');
+      assertEqual(orderRow.total, 450, 'order total persisted as 450');
+      assertEqual(billRow.discount_amount, 50, 'bill discount_amount synced as 50');
+      assertEqual(billRow.discount_type, 'percentage', 'bill discount_type synced');
+      assertEqual(billRow.discount_value, 10, 'bill discount_value synced');
+      assertEqual(billRow.total, 450, 'bill total synced as 450');
+      assertEqual(billRow.balance, 450, 'bill balance synced as 450');
+
+      // Change to flat amount discount
+      const changeRes = await request(baseUrl, `/api/orders/${syncOrderId}/discount`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          discount_type: 'amount',
+          discount_value: 80,
+          discount_reason: 'Manager comp',
+          authorization: grant('order.discount.apply', String(syncOrderId)),
+        }),
+      });
+      assertEqual(changeRes.status, 200, 'change to flat discount returns 200');
+      orderRow = db.prepare('SELECT * FROM orders WHERE id = ?').get(syncOrderId) as any;
+      billRow = db.prepare('SELECT * FROM bills WHERE id = ?').get(syncBillId) as any;
+      assertEqual(orderRow.discount_type, 'amount', 'order discount_type changed to amount');
+      assertEqual(orderRow.discount_amount, 80, 'order discount_amount changed to 80');
+      assertEqual(orderRow.total, 420, 'order total updated to 420');
+      assertEqual(billRow.discount_type, 'amount', 'bill discount_type changed to amount');
+      assertEqual(billRow.discount_amount, 80, 'bill discount_amount changed to 80');
+      assertEqual(billRow.total, 420, 'bill total updated to 420');
+      assertEqual(billRow.balance, 420, 'bill balance updated to 420');
+
+      // Remove discount via bill endpoint even when discount_mode is 'none'
+      db.prepare('UPDATE settings SET value = ? WHERE key = ?').run('none', 'discount_mode');
+      const removeBillRes = await request(baseUrl, `/api/bills/${syncBillId}/applyDiscount`, {
+        method: 'POST',
+        body: JSON.stringify({
+          type: 'amount',
+          value: 0,
+          reason: 'Removed',
+          authorization: grant('bill.discount.apply', String(syncOrderId)),
+        }),
+      });
+      assertEqual(
+        removeBillRes.status,
+        200,
+        'bill discount removal succeeds even when discount_mode is none',
+      );
+      orderRow = db.prepare('SELECT * FROM orders WHERE id = ?').get(syncOrderId) as any;
+      billRow = db.prepare('SELECT * FROM bills WHERE id = ?').get(syncBillId) as any;
+      assertEqual(orderRow.discount_amount, 0, 'order discount_amount cleared to 0');
+      assertEqual(orderRow.discount_type, null, 'order discount_type cleared to null');
+      assertEqual(orderRow.discount_value, null, 'order discount_value cleared to null');
+      assertEqual(orderRow.discount_reason, null, 'order discount_reason cleared to null');
+      assertEqual(orderRow.total, 500, 'order total restored to 500');
+      assertEqual(billRow.discount_amount, 0, 'bill discount_amount cleared to 0');
+      assertEqual(billRow.discount_type, null, 'bill discount_type cleared to null');
+      assertEqual(billRow.discount_value, null, 'bill discount_value cleared to null');
+      assertEqual(billRow.discount_reason, null, 'bill discount_reason cleared to null');
+      assertEqual(billRow.total, 500, 'bill total restored to 500');
+      assertEqual(billRow.balance, 500, 'bill balance restored to 500');
+      db.prepare('UPDATE settings SET value = ? WHERE key = ?').run('both', 'discount_mode');
+    }
+
+    // ── Test 15: Multi-item Free/Comp atomicity with single-use Owner grant ──
+    console.log('\n15. Multi-item Free/Comp atomicity & free_comp_enabled guard');
+    {
+      const db = getDatabase();
+      const ts = now();
+      const orderRes = db
+        .prepare(
+          `INSERT INTO orders (order_number, type, status, subtotal, tax_amount, total, created_at, updated_at)
+           VALUES ('ORD-DISC-COMP', 'takeaway', 'pending', 1000, 0, 1000, ?, ?)`,
+        )
+        .run(ts, ts);
+      const compOrderId = Number(orderRes.lastInsertRowid);
+      const item1Id = Number(
+        db
+          .prepare(
+            `INSERT INTO order_items (order_id, product_id, product_name, unit_price, quantity, subtotal, tax_amount, total, status, created_at, updated_at)
+             VALUES (?, 'prod-disc', 'Item 1', 500, 1, 500, 0, 500, 'pending', ?, ?)`,
+          )
+          .run(compOrderId, ts, ts).lastInsertRowid,
+      );
+      const item2Id = Number(
+        db
+          .prepare(
+            `INSERT INTO order_items (order_id, product_id, product_name, unit_price, quantity, subtotal, tax_amount, total, status, created_at, updated_at)
+             VALUES (?, 'prod-disc', 'Item 2', 500, 1, 500, 0, 500, 'pending', ?, ?)`,
+          )
+          .run(compOrderId, ts, ts).lastInsertRowid,
+      );
+      const compBillId = Number(
+        db
+          .prepare(
+            `INSERT INTO bills (bill_number, order_id, subtotal, total, paid_amount, balance, payment_status, created_at, updated_at)
+             VALUES ('INV-DISC-COMP', ?, 1000, 1000, 0, 1000, 'unpaid', ?, ?)`,
+          )
+          .run(compOrderId, ts, ts).lastInsertRowid,
+      );
+
+      // Disabled Free/Comp rejects cleanly without mutating DB
+      db.prepare('INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)').run(
+        'free_comp_enabled',
+        'false',
+        now(),
+      );
+      const disabledGrant = grant('order.item.discount.apply', String(compOrderId));
+      const disabledRes = await request(baseUrl, `/api/orders/${compOrderId}/discount`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          discount_type: 'percentage',
+          discount_value: 100,
+          free_comp: true,
+          authorization: disabledGrant,
+        }),
+      });
+      assertEqual(disabledRes.status, 403, 'disabled Free/Comp returns 403');
+      assertEqual(disabledRes.data.code, 'FREE_COMP_DISABLED', 'returns FREE_COMP_DISABLED code');
+      assertEqual(
+        (db.prepare('SELECT total FROM orders WHERE id = ?').get(compOrderId) as any).total,
+        1000,
+        'disabled Free/Comp leaves order total untouched',
+      );
+
+      // Re-enable Free/Comp and apply atomically to both items with one single-use grant
+      db.prepare('INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)').run(
+        'free_comp_enabled',
+        'true',
+        now(),
+      );
+      const compRes = await request(baseUrl, `/api/orders/${compOrderId}/discount`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          discount_type: 'percentage',
+          discount_value: 100,
+          free_comp: true,
+          authorization: disabledGrant,
+        }),
+      });
+      assertEqual(compRes.status, 200, 'multi-item Free/Comp succeeds with single-use grant');
+      const itemsAfter = db
+        .prepare(
+          'SELECT id, subtotal, total, discount_amount FROM order_items WHERE id IN (?, ?) ORDER BY id',
+        )
+        .all(item1Id, item2Id) as any[];
+      assertEqual(itemsAfter[0].total, 0, 'first item zeroed by atomic Free/Comp');
+      assertEqual(itemsAfter[1].total, 0, 'second item zeroed by atomic Free/Comp');
+      assertEqual(itemsAfter[0].discount_amount, 500, 'first item discount_amount recorded');
+      assertEqual(itemsAfter[1].discount_amount, 500, 'second item discount_amount recorded');
+      const compOrderAfter = db
+        .prepare('SELECT total, subtotal, discount_amount, discount_type FROM orders WHERE id = ?')
+        .get(compOrderId) as any;
+      const compBillAfter = db
+        .prepare('SELECT total, balance, discount_amount, discount_type FROM bills WHERE id = ?')
+        .get(compBillId) as any;
+      assertEqual(compOrderAfter.total, 0, 'order total zeroed');
+      assertEqual(
+        compOrderAfter.discount_type,
+        null,
+        'order-level discount_type cleared on Free/Comp',
+      );
+      assertEqual(compBillAfter.total, 0, 'bill total zeroed');
+      assertEqual(compBillAfter.balance, 0, 'bill balance zeroed');
+
+      // Reusing the consumed grant fails with 403
+      const reuseRes = await request(baseUrl, `/api/orders/${compOrderId}/discount`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          discount_type: 'percentage',
+          discount_value: 0,
+          authorization: disabledGrant,
+        }),
+      });
+      assertEqual(reuseRes.status, 403, 'consumed Free/Comp grant cannot be reused');
+      assertEqual(
+        reuseRes.data.code,
+        'owner_authorization_invalid',
+        'reused grant returns owner_authorization_invalid',
+      );
+    }
+
+    // ── Test 16: Item discount removal restores item, order, and bill totals ──
+    console.log('\n16. Item discount apply & remove keeps item, order, and bill consistent');
+    {
+      const db = getDatabase();
+      const ts = now();
+      const itemOrderId = Number(
+        db
+          .prepare(
+            `INSERT INTO orders (order_number, type, status, subtotal, tax_amount, total, created_at, updated_at)
+             VALUES ('ORD-ITEM-REM', 'takeaway', 'pending', 500, 0, 500, ?, ?)`,
+          )
+          .run(ts, ts).lastInsertRowid,
+      );
+      const targetItemId = Number(
+        db
+          .prepare(
+            `INSERT INTO order_items (order_id, product_id, product_name, unit_price, quantity, subtotal, tax_amount, total, status, created_at, updated_at)
+             VALUES (?, 'prod-disc', 'Test Item', 500, 1, 500, 0, 500, 'pending', ?, ?)`,
+          )
+          .run(itemOrderId, ts, ts).lastInsertRowid,
+      );
+      const targetBillId = Number(
+        db
+          .prepare(
+            `INSERT INTO bills (bill_number, order_id, subtotal, total, paid_amount, balance, payment_status, created_at, updated_at)
+             VALUES ('INV-ITEM-REM', ?, 500, 500, 0, 500, 'unpaid', ?, ?)`,
+          )
+          .run(itemOrderId, ts, ts).lastInsertRowid,
+      );
+
+      const applyItemRes = await request(
+        baseUrl,
+        `/api/orders/${itemOrderId}/items/${targetItemId}/discount`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            discount_type: 'percentage',
+            discount_value: 20,
+            authorization: grant('order.item.discount.apply', String(itemOrderId)),
+          }),
+        },
+      );
+      assertEqual(applyItemRes.status, 200, 'apply 20% item discount returns 200');
+      assertEqual(
+        (db.prepare('SELECT total FROM bills WHERE id = ?').get(targetBillId) as any).total,
+        400,
+        'bill total synced to 400 after item discount',
+      );
+
+      const removeItemRes = await request(
+        baseUrl,
+        `/api/orders/${itemOrderId}/items/${targetItemId}/discount`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            discount_type: 'percentage',
+            discount_value: 0,
+            authorization: grant('order.item.discount.apply', String(itemOrderId)),
+          }),
+        },
+      );
+      assertEqual(removeItemRes.status, 200, 'remove item discount with 0 returns 200');
+      const restoredItem = db
+        .prepare('SELECT discount_amount, subtotal, total FROM order_items WHERE id = ?')
+        .get(targetItemId) as any;
+      const restoredOrder = db
+        .prepare('SELECT subtotal, total FROM orders WHERE id = ?')
+        .get(itemOrderId) as any;
+      const restoredBill = db
+        .prepare('SELECT subtotal, total, balance FROM bills WHERE id = ?')
+        .get(targetBillId) as any;
+      assertEqual(restoredItem.discount_amount, 0, 'item discount_amount restored to 0');
+      assertEqual(restoredItem.total, 500, 'item total restored to 500');
+      assertEqual(restoredOrder.total, 500, 'order total restored to 500');
+      assertEqual(restoredBill.total, 500, 'bill total restored to 500');
+      assertEqual(restoredBill.balance, 500, 'bill balance restored to 500');
+    }
+
+    // ── Test 17: Failed discount transaction preserves grant for retry ──
+    console.log('\n17. Failed discount rollback retains Owner PIN grant for one valid retry');
+    {
+      const db = getDatabase();
+      const ts = now();
+      const partialOrderId = Number(
+        db
+          .prepare(
+            `INSERT INTO orders (order_number, type, status, subtotal, tax_amount, total, created_at, updated_at)
+             VALUES ('ORD-PARTIAL-GRANT', 'takeaway', 'pending', 500, 0, 500, ?, ?)`,
+          )
+          .run(ts, ts).lastInsertRowid,
+      );
+      db.prepare(
+        `INSERT INTO order_items (order_id, product_id, product_name, unit_price, quantity, subtotal, tax_amount, total, status, created_at, updated_at)
+         VALUES (?, 'prod-disc', 'Test Item', 500, 1, 500, 0, 500, 'pending', ?, ?)`,
+      ).run(partialOrderId, ts, ts);
+      const partialBillId = Number(
+        db
+          .prepare(
+            `INSERT INTO bills (bill_number, order_id, subtotal, total, paid_amount, balance, payment_status, created_at, updated_at)
+             VALUES ('INV-PARTIAL-GRANT', ?, 500, 500, 450, 50, 'partial', ?, ?)`,
+          )
+          .run(partialOrderId, ts, ts).lastInsertRowid,
+      );
+
+      const retryGrant = grant('order.discount.apply', String(partialOrderId));
+      const tooDeep = await request(baseUrl, `/api/orders/${partialOrderId}/discount`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          discount_type: 'percentage',
+          discount_value: 20, // 400 < 450 collected
+          authorization: retryGrant,
+        }),
+      });
+      assertEqual(tooDeep.status, 409, 'discount below collected funds rejected with 409');
+      assertEqual(
+        (db.prepare('SELECT total FROM orders WHERE id = ?').get(partialOrderId) as any).total,
+        500,
+        'rolled-back discount leaves order total unchanged',
+      );
+      assertEqual(
+        (db.prepare('SELECT total, balance FROM bills WHERE id = ?').get(partialBillId) as any)
+          .total,
+        500,
+        'rolled-back discount leaves bill total unchanged',
+      );
+
+      // Same grant succeeds on valid retry (5% = 25 -> total 475 >= 450 collected)
+      const validRetry = await request(baseUrl, `/api/orders/${partialOrderId}/discount`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          discount_type: 'percentage',
+          discount_value: 5,
+          authorization: retryGrant,
+        }),
+      });
+      assertEqual(validRetry.status, 200, 'grant retained after rollback succeeds on valid retry');
+      assertEqual(
+        (db.prepare('SELECT total, balance FROM bills WHERE id = ?').get(partialBillId) as any)
+          .balance,
+        25,
+        'bill balance updated to 25 after retry',
+      );
+
+      // Now consumed: second use is rejected
+      const secondUse = await request(baseUrl, `/api/orders/${partialOrderId}/discount`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          discount_type: 'percentage',
+          discount_value: 0,
+          authorization: retryGrant,
+        }),
+      });
+      assertEqual(secondUse.status, 403, 'grant consumed after committed retry');
     }
   } finally {
     server.close();

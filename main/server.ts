@@ -269,7 +269,7 @@ export function startServer(): Promise<void> {
     app.use('/api', databaseMaintenanceMiddleware);
 
     // ── Global API rate limiting ───────────────────────────────────────
-    // Protect all API routes with express-rate-limit and LAN bypass.
+    // Owner PIN retries stay unrestricted; other API routes retain the LAN-aware request budget.
     app.use(
       '/api',
       expressRateLimit({
@@ -277,7 +277,9 @@ export function startServer(): Promise<void> {
         limit: 100,
         standardHeaders: true,
         legacyHeaders: false,
-        skip: (req: Request) => isAllowedPrivateIp(req.ip || req.socket.remoteAddress || ''),
+        skip: (req: Request) =>
+          (req.method === 'POST' && /^\/owner-pin\/authorize\/?$/i.test(req.path)) ||
+          isAllowedPrivateIp(req.ip || req.socket.remoteAddress || ''),
       }),
     );
 

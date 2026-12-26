@@ -6,6 +6,8 @@ import { Label } from '@/components/ui/label';
 import type { Product } from '@/lib/types';
 import {
   getPaidOrderAdjustmentMessage,
+  secureEditLineUnitTotal,
+  secureEditLineVariantName,
   type SecureEditLine,
   type SecurePaidOrderEditPreview,
 } from '@/lib/secure-order-edit';
@@ -26,6 +28,7 @@ interface Props {
   formatCurrency: (amount: number) => string;
   onQuantityChange: (key: string, quantity: number) => void;
   onNotesChange: (key: string, notes: string) => void;
+  onCustomizeLine?: (line: SecureEditLine) => void;
   onRemove: (key: string) => void;
   onProductSearchChange: (value: string) => void;
   onSelectProduct: (product: Product) => void;
@@ -47,6 +50,7 @@ export default function SecureOrderEditEditor({
   formatCurrency,
   onQuantityChange,
   onNotesChange,
+  onCustomizeLine,
   onRemove,
   onProductSearchChange,
   onSelectProduct,
@@ -79,7 +83,24 @@ export default function SecureOrderEditEditor({
           >
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">
-                <div className="truncate text-sm font-medium">{line.name}</div>
+                <div className="truncate text-sm font-medium">
+                  {line.name}
+                  {secureEditLineVariantName(line.variantSelection) && (
+                    <span className="ms-1 text-xs font-normal text-muted-foreground">
+                      ({secureEditLineVariantName(line.variantSelection)})
+                    </span>
+                  )}
+                </div>
+                {line.addons.length > 0 && (
+                  <div className="text-xs text-muted-foreground">
+                    +{' '}
+                    {line.addons
+                      .map((addon) =>
+                        (addon.quantity ?? 1) > 1 ? `${addon.name} ×${addon.quantity}` : addon.name,
+                      )
+                      .join(', ')}
+                  </div>
+                )}
                 {line.status && (
                   <div className="text-xs text-muted-foreground">
                     {isArabic ? 'حالة المطبخ' : 'Kitchen'}: {line.status}
@@ -88,16 +109,30 @@ export default function SecureOrderEditEditor({
                   </div>
                 )}
               </div>
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                onClick={() => onRemove(line.key)}
-                disabled={uncertain || saving}
-                data-testid="secure-order-edit-remove"
-              >
-                {isArabic ? 'إزالة' : 'Remove'}
-              </Button>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {onCustomizeLine && (!line.status || line.status === 'pending') && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => onCustomizeLine(line)}
+                    disabled={uncertain || saving}
+                    data-testid="secure-order-edit-customize"
+                  >
+                    {isArabic ? 'تعديل الإضافات' : 'Options'}
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={() => onRemove(line.key)}
+                  disabled={uncertain || saving}
+                  data-testid="secure-order-edit-remove"
+                >
+                  {isArabic ? 'إزالة' : 'Remove'}
+                </Button>
+              </div>
             </div>
             <div className="grid grid-cols-[1fr_auto] items-end gap-2">
               <div>
@@ -114,7 +149,7 @@ export default function SecureOrderEditEditor({
                 />
               </div>
               <div className="pb-2 text-sm font-semibold tabular-nums">
-                {formatCurrency(line.quantity * line.unitPrice)}
+                {formatCurrency(line.quantity * secureEditLineUnitTotal(line))}
               </div>
             </div>
             <div>
@@ -169,12 +204,20 @@ export default function SecureOrderEditEditor({
         >
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <div className="text-muted-foreground">{isArabic ? 'الإجمالي الأصلي' : 'Original total'}</div>
-              <div className="font-semibold tabular-nums">{formatCurrency(preview.originalTotal)}</div>
+              <div className="text-muted-foreground">
+                {isArabic ? 'الإجمالي الأصلي' : 'Original total'}
+              </div>
+              <div className="font-semibold tabular-nums">
+                {formatCurrency(preview.originalTotal)}
+              </div>
             </div>
             <div>
-              <div className="text-muted-foreground">{isArabic ? 'الإجمالي المحدث' : 'Updated total'}</div>
-              <div className="font-semibold tabular-nums">{formatCurrency(preview.updatedTotal)}</div>
+              <div className="text-muted-foreground">
+                {isArabic ? 'الإجمالي المحدث' : 'Updated total'}
+              </div>
+              <div className="font-semibold tabular-nums">
+                {formatCurrency(preview.updatedTotal)}
+              </div>
             </div>
           </div>
           <p className="font-semibold" role="status">
@@ -196,7 +239,9 @@ export default function SecureOrderEditEditor({
         <>
           <div className="grid grid-cols-2 gap-2 border-t pt-3 text-sm">
             <div>
-              <div className="text-muted-foreground">{isArabic ? 'الإجمالي الأصلي' : 'Original total'}</div>
+              <div className="text-muted-foreground">
+                {isArabic ? 'الإجمالي الأصلي' : 'Original total'}
+              </div>
               <div className="font-semibold tabular-nums">{formatCurrency(originalTotal)}</div>
             </div>
             {!paidEditCandidate && (

@@ -16,6 +16,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import api from '@/lib/api';
 import { getCurrencyMinorUnitFactor } from '@/lib/countries';
+import type { Order } from '@/lib/types';
 import {
   buildOrderCancellationCommitPayload,
   finishOrderCancellationRequest,
@@ -33,12 +34,13 @@ import {
 import { useFormatCurrency } from '@/hooks/useFormatCurrency';
 
 interface InvoiceLookupResult {
-  invoiceNumber: string;
+  invoiceNumber: string | null;
   order: {
     id: string;
     orderNumber: string;
     date: string;
     status: string;
+    type?: string;
     items: Array<{
       id: string;
       name: string;
@@ -63,6 +65,53 @@ interface InvoiceLookupResult {
 interface OwnerOrderCancellationProps {
   open: boolean;
   onClose: () => void;
+  /** Optional pre-selected order (e.g. chosen from /orders) to remove after Owner PIN. */
+  initialOrder?: Order | null;
+  /** Optional callback notified with the cancelled order ID after commit. */
+  onCancelled?: (orderId: string) => void;
+}
+
+function buildLookupFromOrder(order: Order): InvoiceLookupResult {
+  const bill = order.bill ?? order.bills?.[0] ?? null;
+  return {
+    invoiceNumber: bill?.bill_number ? String(bill.bill_number) : null,
+    order: {
+      id: String(order.id),
+      orderNumber: String(order.order_number || ''),
+      date: String(order.created_at || ''),
+      status: String(order.status || ''),
+      type: String(order.type || 'takeaway'),
+      items: (order.items || []).map((item) => ({
+        id: String(item.id),
+        name: item.product_name,
+        quantity: Number(item.quantity || 0),
+        unitPrice: Number(item.unit_price || 0),
+        total: Number(item.subtotal ?? item.total ?? 0),
+        status: String(item.status || 'pending'),
+      })),
+    },
+    bill: bill
+      ? {
+          id: String(bill.id),
+          subtotal: Number(bill.subtotal || 0),
+          discountAmount: Number(bill.discount_amount || 0),
+          taxAmount: Number(bill.tax_amount || 0),
+          total: Number(bill.total || 0),
+          paidAmount: Number(bill.paid_amount || 0),
+          balance: Number(bill.balance || 0),
+          paymentStatus: bill.payment_status || 'unpaid',
+        }
+      : {
+          id: '',
+          subtotal: Number(order.subtotal || 0),
+          discountAmount: Number(order.discount_amount || 0),
+          taxAmount: Number(order.tax_amount || 0),
+          total: Number(order.total || 0),
+          paidAmount: 0,
+          balance: Number(order.total || 0),
+          paymentStatus: 'unpaid',
+        },
+  };
 }
 
 interface CancellationRequestError {
@@ -72,7 +121,7 @@ interface CancellationRequestError {
   };
 }
 
-type RenewalAction = 'lookup' | 'preview' | 'commit' | null;
+type RenewalAction = 'lookup' | 'select' | 'preview' | 'commit' | null;
 
 function requestError(error: unknown): CancellationRequestError['response'] {
   return (error as CancellationRequestError | null)?.response;
@@ -102,7 +151,12 @@ function readPreview(value: unknown): SecureOrderCancellationPreview | null {
   return preview as SecureOrderCancellationPreview;
 }
 
-export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCancellationProps) {
+export default function OwnerOrderCancellation({
+  open,
+  onClose,
+  initialOrder = null,
+  onCancelled,
+}: OwnerOrderCancellationProps) {
   const locale = useLocale();
   const tCommon = useTranslations('common');
   const tOrders = useTranslations('orders');
@@ -112,6 +166,9 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
   const [authorization, setAuthorization] = useState<string | null>(null);
   const [todayDate, setTodayDate] = useState<string | null>(null);
   const [sequenceNumber, setSequenceNumber] = useState('');
+  const [recentOrders, setRecentOrders] = useState<InvoiceLookupResult[]>([]);
+  const [recentLoading, setRecentLoading] = useState(false);
+  const [pendingSelectOrderId, setPendingSelectOrderId] = useState<string | null>(null);
   const [lookupLoading, setLookupLoading] = useState(false);
   const [lookupResult, setLookupResult] = useState<InvoiceLookupResult | null>(null);
   const [lookupError, setLookupError] = useState<string | null>(null);
@@ -129,6 +186,7 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
   const acceptedPin = useRef(false);
   const authorizationRef = useRef<string | null>(null);
   const renewalAction = useRef<RenewalAction>(null);
+  const pendingSelectOrderIdRef = useRef<string | null>(null);
 
   const setActiveAuthorization = (grant: string | null) => {
     authorizationRef.current = grant;
@@ -144,12 +202,16 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
     idempotencyKey.current = null;
   };
 
-  const handleClose = () => {
+  const resetFlowState = () => {
     setReason('');
     setActiveAuthorization(null);
     renewalAction.current = null;
+    pendingSelectOrderIdRef.current = null;
+    setPendingSelectOrderId(null);
     setTodayDate(null);
     setSequenceNumber('');
+    setRecentOrders([]);
+    setRecentLoading(false);
     setLookupResult(null);
     setLookupError(null);
     clearPreview();
@@ -157,7 +219,30 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
     setCompletionMessage(null);
     setError(null);
     setRenewPinOpen(false);
+  };
+
+  const handleClose = () => {
+    resetFlowState();
     onClose();
+  };
+
+  const fetchRecentOrders = async (grant: string) => {
+    setRecentLoading(true);
+    try {
+      const response = await api.post('/owner-pin/recent-orders', {
+        authorization: grant,
+        operation: 'order.cancel',
+        limit: 10,
+      });
+      const list = Array.isArray(response.data?.orders)
+        ? (response.data.orders as InvoiceLookupResult[])
+        : [];
+      setRecentOrders(list);
+    } catch {
+      setRecentOrders([]);
+    } finally {
+      setRecentLoading(false);
+    }
   };
 
   const showError = (errorCode: unknown, fallback?: unknown) => {
@@ -308,10 +393,76 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
     }
   };
 
-  const requestPreview = async (authorizationOverride?: string) => {
+  const selectRecentOrder = async (orderId: string, authorizationOverride?: string) => {
     const activeAuthorization = authorizationOverride ?? authorizationRef.current ?? authorization;
     if (
-      !lookupResult ||
+      lookupLoading ||
+      saving ||
+      uncertainRequest ||
+      !activeAuthorization ||
+      !tryBeginOrderCancellationRequest(requestLock.current)
+    ) {
+      return;
+    }
+    setLookupLoading(true);
+    setLookupError(null);
+    setError(null);
+    setLookupResult(null);
+    clearPreview();
+    setSaved(false);
+    pendingSelectOrderIdRef.current = orderId;
+    setPendingSelectOrderId(orderId);
+    let selected: InvoiceLookupResult | null = null;
+    try {
+      const response = await api.post('/owner-pin/select-order', {
+        authorization: activeAuthorization,
+        orderId,
+        operation: 'order.cancel',
+      });
+      selected = response.data as InvoiceLookupResult;
+      setLookupResult(selected);
+      pendingSelectOrderIdRef.current = null;
+      setPendingSelectOrderId(null);
+    } catch (requestFailure: unknown) {
+      const response = requestError(requestFailure);
+      if (!authorizationOverride && isAuthorizationFailure(response)) {
+        renewalAction.current = 'select';
+        setRenewPinOpen(true);
+        setLookupError(
+          isArabic
+            ? 'أدخل رمز المالك لتفويض إلغاء الطلب المحدد.'
+            : 'Enter the Owner PIN to authorize cancelling the selected order.',
+        );
+      } else {
+        setLookupError(
+          response?.data?.code === 'order_already_cancelled'
+            ? isArabic
+              ? 'تم إلغاء هذا الطلب بالفعل.'
+              : 'This order has already been cancelled.'
+            : typeof response?.data?.error === 'string'
+              ? response.data.error
+              : isArabic
+                ? 'تعذر تحميل تفاصيل الطلب المحدد.'
+                : 'Unable to load the selected order.',
+        );
+      }
+    } finally {
+      finishOrderCancellationRequest(requestLock.current);
+      setLookupLoading(false);
+    }
+    if (selected) {
+      await requestPreview(activeAuthorization, selected);
+    }
+  };
+
+  const requestPreview = async (
+    authorizationOverride?: string,
+    targetLookup?: InvoiceLookupResult,
+  ) => {
+    const target = targetLookup ?? lookupResult;
+    const activeAuthorization = authorizationOverride ?? authorizationRef.current ?? authorization;
+    if (
+      !target ||
       !activeAuthorization ||
       saving ||
       !tryBeginOrderCancellationRequest(requestLock.current)
@@ -323,17 +474,13 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
     clearPreview();
     try {
       const response = await api.post(
-        `/orders/${encodeURIComponent(lookupResult.order.id)}/cancel/preview`,
+        `/orders/${encodeURIComponent(target.order.id)}/cancel/preview`,
         { authorization: activeAuthorization },
       );
       const result = readPreview(response.data);
       if (
         !result ||
-        !isMatchingOrderCancellationPreview(
-          result,
-          lookupResult.order.id,
-          lookupResult.invoiceNumber,
-        )
+        !isMatchingOrderCancellationPreview(result, target.order.id, target.invoiceNumber)
       ) {
         throw new Error('The server returned an invalid cancellation preview.');
       }
@@ -357,7 +504,7 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
     }
   };
 
-  const applyCancellation = (message?: string) => {
+  const applyCancellation = (cancelledOrderId?: string, message?: string) => {
     setUncertainRequest(null);
     setPreview(null);
     setSaved(true);
@@ -365,6 +512,10 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
       message ?? (isArabic ? 'تم إلغاء الطلب بنجاح.' : 'The order was cancelled successfully.'),
     );
     setError(null);
+    if (cancelledOrderId) {
+      setRecentOrders((prev) => prev.filter((entry) => entry.order.id !== cancelledOrderId));
+      onCancelled?.(cancelledOrderId);
+    }
     idempotencyKey.current = null;
     window.dispatchEvent(new Event('flo:order-updated'));
   };
@@ -375,6 +526,7 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
       const status = response.data?.order?.status;
       if (isCancelledOrderStatus(status)) {
         applyCancellation(
+          pending.orderId,
           isArabic
             ? 'الطلب ملغى بالفعل. لن يُرسل طلب استرداد إضافي.'
             : 'The order is already cancelled. No additional refund will be submitted.',
@@ -414,7 +566,7 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
     if (String(response.data?.order?.id) !== pending.orderId) {
       throw new Error('The server returned an invalid cancellation result.');
     }
-    applyCancellation();
+    applyCancellation(pending.orderId);
   };
 
   const confirmCancellation = async (renewed?: string) => {
@@ -517,16 +669,28 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
       <OwnerPinAuthorizationModal
         open={pinDialogOpen}
         operation="order.cancel"
+        orderId={initialOrder ? String(initialOrder.id) : undefined}
         title={isArabic ? 'تأكيد إلغاء الطلب' : 'Authorize order cancellation'}
         description={
-          isArabic
-            ? 'أدخل PIN المالك لتفويض إلغاء الطلب المحدد.'
-            : 'Enter the Owner PIN to authorize cancellation of the selected order.'
+          initialOrder
+            ? isArabic
+              ? `أدخل PIN المالك لتفويض إلغاء الطلب #${initialOrder.order_number}.`
+              : `Enter the Owner PIN to authorize cancellation of order #${initialOrder.order_number}.`
+            : isArabic
+              ? 'أدخل PIN المالك لتفويض إلغاء الطلب المحدد.'
+              : 'Enter the Owner PIN to authorize cancellation of the selected order.'
         }
         onAuthorized={(grant, context) => {
           acceptedPin.current = true;
           setActiveAuthorization(grant);
           setTodayDate(context?.todayDate ?? null);
+          if (initialOrder) {
+            const preselected = buildLookupFromOrder(initialOrder);
+            setLookupResult(preselected);
+            void requestPreview(grant, preselected);
+          } else {
+            void fetchRecentOrders(grant);
+          }
         }}
         onClose={() => {
           if (acceptedPin.current) {
@@ -539,7 +703,7 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
       <OwnerPinAuthorizationModal
         open={renewPinOpen}
         operation="order.cancel"
-        orderId={lookupResult?.order.id}
+        orderId={pendingSelectOrderId ?? lookupResult?.order.id}
         title={isArabic ? 'تجديد تفويض المالك' : 'Renew Owner authorization'}
         description={
           isArabic
@@ -548,11 +712,13 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
         }
         onAuthorized={(grant) => {
           const action = renewalAction.current;
+          const selectId = pendingSelectOrderIdRef.current;
           renewalAction.current = null;
           setActiveAuthorization(grant);
           setRenewPinOpen(false);
           if (action === 'commit') void confirmCancellation(grant);
           if (action === 'lookup') void lookupInvoice(grant);
+          if (action === 'select' && selectId) void selectRecentOrder(selectId, grant);
           if (action === 'preview') void requestPreview(grant);
         }}
         onClose={() => setRenewPinOpen(false)}
@@ -601,60 +767,151 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
               </Button>
             </div>
           ) : saved ? (
-            <p role="status" className="rounded-md bg-success-light p-3 text-sm">
-              {completionMessage}
-            </p>
+            <div className="space-y-3">
+              <p role="status" className="rounded-md bg-success-light p-3 text-sm">
+                {completionMessage}
+              </p>
+              {!initialOrder && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={resetFlowState}
+                  data-testid="secure-order-cancel-another"
+                >
+                  {isArabic ? 'إلغاء طلب آخر' : 'Remove another order'}
+                </Button>
+              )}
+            </div>
           ) : (
             <>
-              <div className="space-y-2">
-                <Label htmlFor="owner-order-cancel-invoice">{tPrint('invoiceNumber')}</Label>
-                <div className="flex flex-wrap gap-2">
-                  <Input
-                    id="owner-order-cancel-invoice"
-                    data-testid="owner-order-cancel-invoice"
-                    dir="ltr"
-                    inputMode="numeric"
-                    pattern="[0-9]*"
-                    value={sequenceNumber}
-                    onChange={(event) => {
-                      setSequenceNumber(event.target.value.replace(/[^0-9]/g, ''));
-                      setLookupResult(null);
-                      setLookupError(null);
-                      setError(null);
-                      clearPreview();
-                      setSaved(false);
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter') {
-                        event.preventDefault();
-                        void lookupInvoice();
-                      }
-                    }}
-                    placeholder={
-                      isArabic
-                        ? 'أدخل رقم تسلسل فاتورة اليوم، مثال: 15'
-                        : "Enter today's invoice sequence number, e.g. 15"
-                    }
-                    disabled={lookupLoading || saving}
-                  />
-                  <Button
-                    type="button"
-                    onClick={() => void lookupInvoice()}
-                    disabled={lookupLoading || saving || !sequenceNumber.trim()}
-                  >
-                    {lookupLoading
-                      ? tCommon('loading')
-                      : isArabic
-                        ? 'بحث عن الفاتورة'
-                        : 'Find invoice'}
-                  </Button>
+              {!initialOrder && (
+                <div className="space-y-2" data-testid="owner-order-cancel-recent-list">
+                  <Label>{isArabic ? 'أحدث الطلبات' : 'Recent orders'}</Label>
+                  {recentLoading ? (
+                    <p className="text-xs text-muted-foreground">{tCommon('loading')}</p>
+                  ) : recentOrders.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">
+                      {isArabic
+                        ? 'لا توجد طلبات حديثة متاحة للإلغاء.'
+                        : 'No recent cancellable orders found.'}
+                    </p>
+                  ) : (
+                    <div className="max-h-48 space-y-1.5 overflow-y-auto rounded-md border p-2">
+                      {recentOrders.map((entry) => {
+                        const isSelected = lookupResult?.order.id === entry.order.id;
+                        return (
+                          <div
+                            key={entry.order.id}
+                            data-testid={`owner-order-cancel-recent-${entry.order.id}`}
+                            className={`flex items-center justify-between gap-2 rounded border px-2.5 py-2 text-xs ${
+                              isSelected
+                                ? 'border-destructive/50 bg-destructive/5'
+                                : 'border-border'
+                            }`}
+                          >
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-2 font-medium">
+                                <span dir="ltr">#{entry.order.orderNumber}</span>
+                                {entry.invoiceNumber && (
+                                  <span dir="ltr" className="text-muted-foreground">
+                                    {entry.invoiceNumber}
+                                  </span>
+                                )}
+                                <span className="rounded bg-muted px-1.5 py-0.5 text-[10px]">
+                                  {entry.order.status} · {entry.bill.paymentStatus}
+                                </span>
+                              </div>
+                              <div className="text-muted-foreground tabular-nums">
+                                {fmt(entry.bill.total)} ·{' '}
+                                {entry.order.items
+                                  .filter(
+                                    (item) =>
+                                      ![
+                                        'cancelled',
+                                        'voided',
+                                        'void_adjustment',
+                                        'refunded',
+                                      ].includes(String(item.status || '').toLowerCase()),
+                                  )
+                                  .map((item) => `${item.name} × ${item.quantity}`)
+                                  .join(', ')}
+                              </div>
+                            </div>
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant={isSelected ? 'default' : 'outline'}
+                              disabled={lookupLoading || saving}
+                              data-testid={`owner-order-cancel-select-${entry.order.id}`}
+                              onClick={() => void selectRecentOrder(entry.order.id)}
+                            >
+                              {isSelected
+                                ? isArabic
+                                  ? 'محدد'
+                                  : 'Selected'
+                                : isArabic
+                                  ? 'اختيار'
+                                  : 'Select'}
+                            </Button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
-                {lookupError && (
-                  <p role="alert" className="text-sm font-medium text-destructive">
-                    {lookupError}
-                  </p>
-                )}
-              </div>
+              )}
+
+              {!initialOrder && (
+                <div className="space-y-2">
+                  <Label htmlFor="owner-order-cancel-invoice">{tPrint('invoiceNumber')}</Label>
+                  <div className="flex flex-wrap gap-2">
+                    <Input
+                      id="owner-order-cancel-invoice"
+                      data-testid="owner-order-cancel-invoice"
+                      dir="ltr"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      value={sequenceNumber}
+                      onChange={(event) => {
+                        setSequenceNumber(event.target.value.replace(/[^0-9]/g, ''));
+                        setLookupResult(null);
+                        setLookupError(null);
+                        setError(null);
+                        clearPreview();
+                        setSaved(false);
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') {
+                          event.preventDefault();
+                          void lookupInvoice();
+                        }
+                      }}
+                      placeholder={
+                        isArabic
+                          ? 'أدخل رقم تسلسل فاتورة اليوم، مثال: 15'
+                          : "Enter today's invoice sequence number, e.g. 15"
+                      }
+                      disabled={lookupLoading || saving}
+                    />
+                    <Button
+                      type="button"
+                      onClick={() => void lookupInvoice()}
+                      disabled={lookupLoading || saving || !sequenceNumber.trim()}
+                    >
+                      {lookupLoading
+                        ? tCommon('loading')
+                        : isArabic
+                          ? 'بحث عن الفاتورة'
+                          : 'Find invoice'}
+                    </Button>
+                  </div>
+                  {lookupError && (
+                    <p role="alert" className="text-sm font-medium text-destructive">
+                      {lookupError}
+                    </p>
+                  )}
+                </div>
+              )}
 
               {lookupResult && (
                 <div
@@ -663,8 +920,15 @@ export default function OwnerOrderCancellation({ open, onClose }: OwnerOrderCanc
                 >
                   <div className="grid grid-cols-2 gap-2 text-sm">
                     <div>
+                      <span className="font-medium">{isArabic ? 'الطلب' : 'Order'}:</span>{' '}
+                      <span dir="ltr">#{lookupResult.order.orderNumber}</span>
+                    </div>
+                    <div>
                       <span className="font-medium">{isArabic ? 'الفاتورة' : 'Invoice'}:</span>{' '}
-                      <span dir="ltr">{lookupResult.invoiceNumber}</span>
+                      <span dir="ltr">
+                        {lookupResult.invoiceNumber ??
+                          (isArabic ? 'بلا فاتورة بعد' : 'No invoice yet')}
+                      </span>
                     </div>
                     <div>
                       <span className="font-medium">{isArabic ? 'الحالة' : 'Status'}:</span>{' '}

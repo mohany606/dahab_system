@@ -49,8 +49,27 @@ export interface SecureEditLine {
   variantSelection?: unknown;
   modifierSelection?: unknown;
   addons: Array<{ id?: string | number | null; name: string; price?: number; quantity?: number }>;
+  optionsEdited?: boolean;
   removed?: boolean;
   isNew?: boolean;
+}
+
+export function secureEditLineUnitTotal(
+  line: Pick<SecureEditLine, 'unitPrice' | 'addons'>,
+): number {
+  const addonsPerUnit = (line.addons ?? []).reduce(
+    (sum, addon) => sum + Number(addon.price || 0) * Number(addon.quantity ?? 1),
+    0,
+  );
+  return Number(line.unitPrice || 0) + addonsPerUnit;
+}
+
+export function secureEditLineVariantName(variantSelection: unknown): string | null {
+  if (!variantSelection || typeof variantSelection !== 'object') return null;
+  const candidate =
+    (variantSelection as { name?: unknown; label?: unknown }).name ??
+    (variantSelection as { label?: unknown }).label;
+  return typeof candidate === 'string' && candidate.trim().length > 0 ? candidate.trim() : null;
 }
 
 export interface PendingPaidOrderEditPreview extends SecurePaidOrderEditPreview {
@@ -68,15 +87,9 @@ export interface UncertainPaidOrderEdit {
 
 export type SecureEditRequestLock = { current: boolean };
 
-export function isSupportedSecureEditStatus(
-  orderStatus: string,
-  paymentStatus: string,
-): boolean {
+export function isSupportedSecureEditStatus(orderStatus: string, paymentStatus: string): boolean {
   if (orderStatus === 'completed') return paymentStatus === 'paid';
-  return (
-    !['cancelled', 'voided'].includes(orderStatus) &&
-    paymentStatus === 'unpaid'
-  );
+  return !['cancelled', 'voided'].includes(orderStatus) && paymentStatus === 'unpaid';
 }
 
 export function isStalePaidOrderEditPreview(errorCode: unknown): boolean {

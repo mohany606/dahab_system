@@ -45,6 +45,8 @@ export interface KotOptions {
   timezone?: string;
   /** Print the Order Number in a large bold callout banner on KOT. Default: true */
   showLargeOrderNumber?: boolean;
+  /** Print the Arabic "متغير" banner when the order was modified after creation. */
+  isEdited?: boolean;
   /** Selected thermal text capabilities; defaults to generic ESC/POS safety. */
   capabilities?: ThermalPrinterCapabilities;
 }
@@ -156,6 +158,19 @@ export function buildKotBytes(
   // KOT Banner
   enc.align('center').bold(true);
   writeKotHeaderText(label('print.kot.banner'), 'KITCHEN ORDER TICKET', { isBanner: true });
+  if (opts.isEdited === true || order.is_edited === true) {
+    enc.align('center').bold(true).height(2);
+    safePrinterText(
+      enc,
+      '** متغير **',
+      warnings,
+      false,
+      arabicShaping,
+      cols,
+      cols,
+      language,
+    ).newline();
+  }
   enc.width(1).height(1).bold(false);
 
   const showLargeOrderNumber = opts.showLargeOrderNumber !== false;

@@ -1,7 +1,8 @@
 export interface SecureOrderCancellationPreview {
   orderId: string;
-  invoiceNumber?: string;
-  invoice?: string;
+  orderNumber?: string;
+  invoiceNumber?: string | null;
+  invoice?: string | null;
   paymentStatus?: string;
   reversals?: { method: string; amountCents: number; cash: boolean }[];
   refundAmountMinor: number;
@@ -22,12 +23,14 @@ export interface SecureOrderCancellationCommitPayload {
 export function isMatchingOrderCancellationPreview(
   preview: SecureOrderCancellationPreview,
   lookupOrderId: string | number,
-  lookupInvoiceNumber: string,
+  lookupInvoiceNumber: string | null | undefined,
 ): boolean {
   const invoiceNumber = preview.invoiceNumber ?? preview.invoice;
   return (
     String(preview.orderId) === String(lookupOrderId) &&
-    (typeof invoiceNumber !== 'string' || invoiceNumber === lookupInvoiceNumber)
+    (typeof invoiceNumber !== 'string' ||
+      invoiceNumber.length === 0 ||
+      invoiceNumber === lookupInvoiceNumber)
   );
 }
 

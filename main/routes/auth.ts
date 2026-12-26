@@ -1331,7 +1331,11 @@ export async function handlePinChange(req: Request, res: Response): Promise<void
   }
 }
 
-router.post('/pin/change', authRateLimit(), asyncHandler(handlePinChange));
+router.post(
+  '/pin/change',
+  authRateLimit({ skipSuccessfulRequests: true }),
+  asyncHandler(handlePinChange),
+);
 
 /** Writes the recovered password and audit trail; shared by Master PIN and cloud email recovery. */
 function applyOwnerRecovery(

@@ -346,12 +346,12 @@ export function CashCloseModal({
                     <div className="grid grid-cols-2 gap-3">
                       <div className="rounded-lg border border-border p-3 bg-muted/40">
                         <p className="text-xs text-muted-foreground">{t('xReportSales')}</p>
-                        {/* grossCollected is already display MAJOR units
+                        {/* netCollected is already display MAJOR units
                       (backend divides by minorFactor at the response
                       boundary, same convention as paymentMethods[].total
-                      below) — do NOT divide again here. */}
+                      below) — reflects net sales after refunds/cancellations. */}
                         <p className="text-lg font-semibold text-foreground ltr-island">
-                          <Ltr>{fmt(xReport.grossCollected)}</Ltr>
+                          <Ltr>{fmt(xReport.netCollected)}</Ltr>
                         </p>
                         <p className="text-[11px] text-muted-foreground mt-1">
                           {t('billsCount', { count: xReport.billCount })}

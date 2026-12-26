@@ -27,7 +27,11 @@ async function main() {
     previewFingerprint: 'paid-preview-fingerprint',
   };
   const paidPayload = buildOrderCancellationCommitPayload('owner-grant', paidPreview);
-  assertEqualOrThrow(paidPayload.authorization, 'owner-grant', 'commit preserves Owner authorization');
+  assertEqualOrThrow(
+    paidPayload.authorization,
+    'owner-grant',
+    'commit preserves Owner authorization',
+  );
   assertEqualOrThrow(
     paidPayload.financial_confirmation.refundAmountMinor,
     1250,
@@ -85,8 +89,28 @@ async function main() {
     'preview accepts the backend string order ID against the lookup numeric order ID',
   );
   assertOrThrow(
-    !isMatchingOrderCancellationPreview({ ...paidPreview, orderId: '7' }, 6, paidPreview.invoiceNumber),
+    !isMatchingOrderCancellationPreview(
+      { ...paidPreview, orderId: '7' },
+      6,
+      paidPreview.invoiceNumber,
+    ),
     'preview still rejects a preview for a different order',
+  );
+  assertOrThrow(
+    isMatchingOrderCancellationPreview(
+      { ...paidPreview, orderId: '8', invoiceNumber: null },
+      '8',
+      null,
+    ),
+    'preview accepts a bill-less unpaid order when orderId matches',
+  );
+  assertOrThrow(
+    !isMatchingOrderCancellationPreview(
+      { ...paidPreview, orderId: '9', invoiceNumber: null },
+      '8',
+      null,
+    ),
+    'preview rejects a bill-less order when orderId differs',
   );
   for (const code of [
     'order_already_cancelled',
@@ -99,7 +123,10 @@ async function main() {
   }
   assertOrThrow(isCancelledOrderStatus('cancelled'), 'cancelled status verifies completion');
   assertOrThrow(isCancelledOrderStatus('voided'), 'voided status blocks a duplicate cancellation');
-  assertOrThrow(!isCancelledOrderStatus('pending'), 'active orders remain eligible for verification');
+  assertOrThrow(
+    !isCancelledOrderStatus('pending'),
+    'active orders remain eligible for verification',
+  );
 
   const lock = { current: false };
   assertOrThrow(tryBeginOrderCancellationRequest(lock), 'first submit acquires the request lock');
@@ -146,6 +173,26 @@ async function main() {
   assertOrThrow(
     /isStaleOrderCancellationPreview\(errorCode\)/.test(componentSource),
     'stale backend previews are handled',
+  );
+  assertOrThrow(
+    /\/owner-pin\/recent-orders/.test(componentSource),
+    'cancellation dialog fetches recent orders so cashier can pick any of the latest orders',
+  );
+  assertOrThrow(
+    /\/owner-pin\/select-order/.test(componentSource),
+    'selecting a recent order binds Owner PIN authorization to that exact order',
+  );
+  assertOrThrow(
+    /data-testid="secure-order-cancel-another"/.test(componentSource),
+    'cashier can start a fresh authorized removal for another recent order',
+  );
+  const cashSessionSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'frontend/src/hooks/useCashSession.ts'),
+    'utf8',
+  );
+  assertOrThrow(
+    /flo:order-updated/.test(cashSessionSource),
+    'live cash session hook refreshes expected cash after order removal',
   );
 
   console.log('Secure order cancellation UI tests passed.');

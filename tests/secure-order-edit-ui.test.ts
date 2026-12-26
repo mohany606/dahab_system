@@ -22,13 +22,12 @@ const {
   getPaidOrderAdjustmentMessage,
   isStalePaidOrderEditPreview,
   isSupportedSecureEditStatus,
+  secureEditLineUnitTotal,
+  secureEditLineVariantName,
   tryBeginSecureEditRequest,
   finishSecureEditRequest,
 } = require('../frontend/src/lib/secure-order-edit');
-const {
-  assertEqualOrThrow,
-  assertOrThrow,
-} = require('./helpers/test-setup');
+const { assertEqualOrThrow, assertOrThrow } = require('./helpers/test-setup');
 
 async function main() {
   const payload = buildSecureOrderEditPayload(
@@ -65,11 +64,7 @@ async function main() {
     !payload.items.some((item: any) => String(item.id) === '102'),
     'removed existing item is not submitted',
   );
-  assertEqualOrThrow(
-    payload.items[2].variant_id,
-    'variant-d',
-    'new item variant is preserved',
-  );
+  assertEqualOrThrow(payload.items[2].variant_id, 'variant-d', 'new item variant is preserved');
   assertEqualOrThrow(
     payload.items[2].special_instructions,
     'Table 2',
@@ -177,10 +172,52 @@ async function main() {
   );
   const requestLock = { current: false };
   assertOrThrow(tryBeginSecureEditRequest(requestLock), 'first save acquires the request lock');
-  assertOrThrow(!tryBeginSecureEditRequest(requestLock), 'duplicate save is blocked while in flight');
+  assertOrThrow(
+    !tryBeginSecureEditRequest(requestLock),
+    'duplicate save is blocked while in flight',
+  );
   finishSecureEditRequest(requestLock);
   assertOrThrow(tryBeginSecureEditRequest(requestLock), 'a finished request releases the lock');
   finishSecureEditRequest(requestLock);
+
+  const optionEditPayload = buildSecureOrderEditPayload(
+    'owner-token',
+    [
+      {
+        id: 201,
+        productId: 'prod-juice',
+        quantity: 2,
+        variantId: 'var-large',
+        variantSelection: { id: 'var-large', name: 'Large', price: 80 },
+        addons: [{ id: 'addon-honey', quantity: 1 }],
+        specialInstructions: 'Less ice',
+      },
+    ],
+    [],
+  );
+  assertEqualOrThrow(
+    optionEditPayload.items[0].variant_id,
+    'var-large',
+    'edited existing item forwards variant_id',
+  );
+  assertEqualOrThrow(
+    (optionEditPayload.items[0].addons as any[])[0].id,
+    'addon-honey',
+    'edited existing item forwards addons',
+  );
+  assertEqualOrThrow(
+    secureEditLineUnitTotal({
+      unitPrice: 80,
+      addons: [{ id: 'addon-honey', name: 'Extra Honey', price: 15, quantity: 2 }],
+    }),
+    110,
+    'line unit total includes addon prices and quantities',
+  );
+  assertEqualOrThrow(
+    secureEditLineVariantName({ id: 'var-large', name: 'Large' }),
+    'Large',
+    'variant display name is extracted from variant selection',
+  );
 
   console.log('Secure order edit UI payload tests passed.');
 }

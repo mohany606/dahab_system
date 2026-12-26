@@ -2,6 +2,7 @@
 
 import { useMemo, useReducer, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
+import { Pencil } from 'lucide-react';
 import { OwnerPinAuthorizationModal } from '@/components/auth/OwnerPinAuthorizationModal';
 import { Button } from '@/components/ui/button';
 import {
@@ -14,10 +15,10 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import api from '@/lib/api';
-import AddonModal from '@/components/pos/AddonModal';
+import OwnerOrderProductConfiguration from '@/components/pos/OwnerOrderProductConfiguration';
 import { useConfirm } from '@/hooks/use-confirm';
 import { useFormatCurrency } from '@/hooks/useFormatCurrency';
-import type { Addon, Product, ProductVariant } from '@/lib/types';
+import type { Addon, Bill, Order, Product, ProductVariant } from '@/lib/types';
 import OwnerOrderCancellation from '@/components/pos/OwnerOrderCancellation';
 import SecureOrderEditEditor from '@/components/pos/SecureOrderEditEditor';
 import {
@@ -27,12 +28,16 @@ import {
   finishSecureEditRequest,
   isStalePaidOrderEditPreview,
   isSupportedSecureEditStatus,
+  secureEditLineUnitTotal,
   tryBeginSecureEditRequest,
   type PendingPaidOrderEditPreview,
   type SecureEditLine,
   type SecurePaidOrderEditPreview,
   type UncertainPaidOrderEdit,
 } from '@/lib/secure-order-edit';
+import { generateBillHtml } from '@/lib/printer/web-print';
+import { printerService } from '@/lib/printer/PrinterService';
+import type { Language } from '@/lib/i18n/languages';
 import { useAuthStore } from '@/store/auth';
 import { tenantCan } from '@/lib/permissions';
 import {
@@ -99,9 +104,9 @@ interface SecureEditLookupItem {
 }
 
 interface SecureEditResponse {
-  order?: {
-    items?: SecureEditLookupItem[];
-  };
+  invoiceNumber?: string;
+  order?: Order & { items?: SecureEditLookupItem[] };
+  bill?: Bill;
 }
 
 export default function OwnerOrderActions() {
@@ -125,12 +130,19 @@ export default function OwnerOrderActions() {
   const [saved, setSaved] = useState(false);
   const [renewPinOpen, setRenewPinOpen] = useState(false);
   const [authorizationOverride, setAuthorizationOverride] = useState<string | null>(null);
-  const [financialPreview, setFinancialPreview] = useState<PendingPaidOrderEditPreview | null>(null);
+  const [financialPreview, setFinancialPreview] = useState<PendingPaidOrderEditPreview | null>(
+    null,
+  );
   const [uncertainPaidEdit, setUncertainPaidEdit] = useState<UncertainPaidOrderEdit | null>(null);
   const [pendingLookupOrderId, setPendingLookupOrderId] = useState<string | null>(null);
   const [productSearch, setProductSearch] = useState('');
   const [products, setProducts] = useState<Product[]>([]);
   const [customizingProduct, setCustomizingProduct] = useState<Product | null>(null);
+  const [customizingLine, setCustomizingLine] = useState<SecureEditLine | null>(null);
+  const [savedReceiptBill, setSavedReceiptBill] = useState<Bill | null>(null);
+  const [receiptPreviewHtml, setReceiptPreviewHtml] = useState<string | null>(null);
+  const [printingReceipt, setPrintingReceipt] = useState(false);
+  const [printFeedback, setPrintFeedback] = useState<string | null>(null);
   const inFlightRef = useRef(false);
   const unresolvedPaidEditsRef = useRef(new Map<string, UncertainPaidOrderEdit>());
   const idempotencyRef = useRef<string | null>(null);
@@ -143,29 +155,28 @@ export default function OwnerOrderActions() {
     if (!lookupResult) return null;
     const subtotal = editLines
       .filter((line) => !line.removed)
-      .reduce((sum, line) => sum + line.quantity * line.unitPrice, 0);
+      .reduce((sum, line) => sum + line.quantity * secureEditLineUnitTotal(line), 0);
     const originalSubtotal = Number(lookupResult.bill.subtotal || 0);
     const discount = Number(lookupResult.bill.discountAmount || 0);
     const tax =
       originalSubtotal > 0
         ? Number(lookupResult.bill.taxAmount || 0) * (subtotal / originalSubtotal)
         : Number(lookupResult.bill.taxAmount || 0);
-    const charges = Number(lookupResult.bill.total || 0)
-      - originalSubtotal
-      - Number(lookupResult.bill.taxAmount || 0)
-      + discount;
+    const charges =
+      Number(lookupResult.bill.total || 0) -
+      originalSubtotal -
+      Number(lookupResult.bill.taxAmount || 0) +
+      discount;
     return {
       subtotal,
       total: Math.max(0, subtotal - Math.min(discount, subtotal) + tax + charges),
     };
   }, [editLines, lookupResult]);
   const paidEditCandidate = Boolean(
-    lookupResult?.order.status === 'completed' &&
-      lookupResult.bill.paymentStatus === 'paid',
+    lookupResult?.order.status === 'completed' && lookupResult.bill.paymentStatus === 'paid',
   );
   const currentEditIsUncertain =
-    !!lookupResult &&
-    uncertainPaidEdit?.orderId === lookupResult.order.id;
+    !!lookupResult && uncertainPaidEdit?.orderId === lookupResult.order.id;
 
   const closeAll = () => {
     setLookupError(null);
@@ -180,6 +191,10 @@ export default function OwnerOrderActions() {
     setAuthorizationOverride(null);
     setRenewPinOpen(false);
     setCustomizingProduct(null);
+    setCustomizingLine(null);
+    setSavedReceiptBill(null);
+    setReceiptPreviewHtml(null);
+    setPrintFeedback(null);
     idempotencyRef.current = null;
     dispatch({ type: 'operation-closed' });
   };
@@ -187,15 +202,16 @@ export default function OwnerOrderActions() {
   const invalidateEditPreview = () => {
     setFinancialPreview(null);
     setSaved(false);
+    setSavedReceiptBill(null);
+    setReceiptPreviewHtml(null);
+    setPrintFeedback(null);
     idempotencyRef.current = null;
   };
 
   const updateLineQuantity = (key: string, quantity: number) => {
     if (!Number.isFinite(quantity) || quantity <= 0) return;
     invalidateEditPreview();
-    setEditLines((lines) =>
-      lines.map((line) => (line.key === key ? { ...line, quantity } : line)),
-    );
+    setEditLines((lines) => lines.map((line) => (line.key === key ? { ...line, quantity } : line)));
   };
 
   const updateLineNotes = (key: string, notes: string) => {
@@ -260,6 +276,65 @@ export default function OwnerOrderActions() {
     return idempotencyRef.current;
   };
 
+  const customizeExistingLine = (line: SecureEditLine) => {
+    const product = products.find((candidate) => String(candidate.id) === String(line.productId));
+    if (!product) {
+      setEditError(
+        locale.startsWith('ar')
+          ? 'تعذر تحميل خيارات هذا المنتج.'
+          : 'Options could not be loaded for this product.',
+      );
+      return;
+    }
+    setCustomizingLine(line);
+    setCustomizingProduct(product);
+  };
+
+  const saveCustomizedLine = (
+    product: Product,
+    quantity: number,
+    addons: Addon[],
+    specialInstructions: string,
+    variant: ProductVariant | null,
+  ) => {
+    if (!customizingLine) {
+      addProduct(product, quantity, addons, specialInstructions, variant);
+      return;
+    }
+    const targetKey = customizingLine.key;
+    invalidateEditPreview();
+    setEditLines((lines) =>
+      lines.map((line) =>
+        line.key === targetKey
+          ? {
+              ...line,
+              quantity,
+              unitPrice: variant ? Number(variant.price) : Number(product.price),
+              notes: specialInstructions || null,
+              variantId: variant?.id ?? null,
+              variantSelection: variant
+                ? {
+                    id: variant.id,
+                    name: variant.name,
+                    price: Number(variant.price),
+                    sku: variant.sku,
+                  }
+                : null,
+              addons: addons.map((addon) => ({
+                id: addon.id,
+                name: addon.name,
+                price: Number(addon.price),
+                quantity: Number(addon.quantity ?? 1),
+              })),
+              optionsEdited: true,
+            }
+          : line,
+      ),
+    );
+    setCustomizingLine(null);
+    setCustomizingProduct(null);
+  };
+
   const buildCurrentEditPayload = (authorization: string) => {
     const existingItems = editLines
       .filter((line) => line.existingId)
@@ -267,7 +342,22 @@ export default function OwnerOrderActions() {
         id: line.existingId!,
         productId: line.productId,
         quantity: line.quantity,
-        ...(line.notes !== line.originalNotes ? { specialInstructions: line.notes } : {}),
+        ...(line.notes !== line.originalNotes || line.optionsEdited
+          ? { specialInstructions: line.notes }
+          : {}),
+        ...(line.optionsEdited
+          ? {
+              variantId: line.variantId ?? null,
+              variantSelection: line.variantSelection ?? null,
+              modifierSelection: line.modifierSelection ?? null,
+              addons: line.addons
+                .filter((addon) => addon.id !== undefined && addon.id !== null)
+                .map((addon) => ({
+                  id: String(addon.id),
+                  quantity: addon.quantity ?? 1,
+                })),
+            }
+          : {}),
         removed: line.removed,
       }));
     const newItems = editLines
@@ -288,6 +378,35 @@ export default function OwnerOrderActions() {
     return buildSecureOrderEditPayload(authorization, existingItems, newItems);
   };
 
+  const printUpdatedReceipt = async (billToPrint: Bill, auto = false) => {
+    if (!currentTenant || printingReceipt) return;
+    setPrintingReceipt(true);
+    setPrintFeedback(null);
+    const reservedWindow = !auto ? printerService.reserveBrowserPrintWindow() : undefined;
+    try {
+      const { usePrinterStore } = await import('@/hooks/usePrinter');
+      const printerState = usePrinterStore.getState();
+      if (auto && !printerState.hardwarePrinter && !printerService.isConnected) {
+        return;
+      }
+      await printerState.printBill(billToPrint, currentTenant, { isEdited: true }, reservedWindow);
+      setPrintFeedback(
+        locale.startsWith('ar')
+          ? 'تم إرسال الإيصال المعدّل (متغير) للطباعة.'
+          : 'Updated receipt (متغير) sent to printer.',
+      );
+    } catch {
+      if (reservedWindow && !reservedWindow.closed) reservedWindow.close();
+      setPrintFeedback(
+        locale.startsWith('ar')
+          ? 'تم حفظ التعديل، لكن تعذرت الطباعة التلقائية. يمكنك إعادة الطباعة أو عرض المعاينة أدناه.'
+          : 'Changes saved, but automatic printing failed. Use Print receipt or the preview below.',
+      );
+    } finally {
+      setPrintingReceipt(false);
+    }
+  };
+
   const applyEditResponse = (result: unknown) => {
     const response = result as SecureEditResponse | null;
     setSaved(true);
@@ -298,8 +417,9 @@ export default function OwnerOrderActions() {
     if (response?.order) {
       const refreshedItems = Array.isArray(response.order.items)
         ? response.order.items
-            .filter((item) =>
-              !['cancelled', 'voided', 'void_adjustment'].includes(item.status ?? ''),
+            .filter(
+              (item) =>
+                !['cancelled', 'voided', 'void_adjustment', 'refunded'].includes(item.status ?? ''),
             )
             .map((item: SecureEditLookupItem) => ({
               key: `existing:${item.id}`,
@@ -325,14 +445,93 @@ export default function OwnerOrderActions() {
             }))
         : editLines;
       setEditLines(refreshedItems);
+      const updatedOrderWithFlag: Order = {
+        ...response.order,
+        is_edited: true,
+      };
+      const billForPrint: Bill | null = response.bill
+        ? {
+            ...response.bill,
+            is_edited: true,
+            order: updatedOrderWithFlag,
+          }
+        : lookupResult
+          ? {
+              id: Number(lookupResult.bill.id) || 0,
+              bill_number: response.invoiceNumber ?? lookupResult.invoiceNumber,
+              order_id: Number(response.order.id) || Number(lookupResult.order.id),
+              subtotal: Number(response.order.subtotal ?? lookupResult.bill.subtotal),
+              tax_amount: Number(response.order.tax_amount ?? lookupResult.bill.taxAmount),
+              discount_amount: Number(
+                response.order.discount_amount ?? lookupResult.bill.discountAmount,
+              ),
+              service_charge: Number(response.order.service_charge ?? 0),
+              delivery_charge: Number(response.order.delivery_charge ?? 0),
+              packaging_charge: Number(response.order.packaging_charge ?? 0),
+              total: Number(response.order.total ?? lookupResult.bill.total),
+              paid_amount: Number(lookupResult.bill.paidAmount),
+              balance: Number(lookupResult.bill.balance),
+              payment_status: lookupResult.bill.paymentStatus as Bill['payment_status'],
+              payment_details: null,
+              is_edited: true,
+              order: updatedOrderWithFlag,
+            }
+          : null;
+      setSavedReceiptBill(billForPrint);
+      if (billForPrint && currentTenant) {
+        try {
+          const html = generateBillHtml(billForPrint, currentTenant, {
+            isEdited: true,
+            showLargeOrderNumber: true,
+            language: (locale.startsWith('ar') ? 'ar' : 'en') as Language,
+          });
+          setReceiptPreviewHtml(html);
+        } catch {
+          setReceiptPreviewHtml(null);
+        }
+        void printUpdatedReceipt(billForPrint, true);
+      }
+      setLookupResult((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          order: {
+            ...prev.order,
+            status: response.order?.status ?? prev.order.status,
+            items: refreshedItems.map((line) => ({
+              id: line.existingId ?? line.key,
+              name: line.name,
+              quantity: line.quantity,
+              unitPrice: line.unitPrice,
+              total: line.quantity * line.unitPrice,
+              status: line.status ?? 'pending',
+            })),
+          },
+          bill: response.bill
+            ? {
+                ...prev.bill,
+                subtotal: Number(response.bill.subtotal ?? prev.bill.subtotal),
+                discountAmount: Number(response.bill.discount_amount ?? prev.bill.discountAmount),
+                taxAmount: Number(response.bill.tax_amount ?? prev.bill.taxAmount),
+                total: Number(response.bill.total ?? prev.bill.total),
+                paidAmount: Number(response.bill.paid_amount ?? prev.bill.paidAmount),
+                balance: Number(response.bill.balance ?? prev.bill.balance),
+                paymentStatus: response.bill.payment_status ?? prev.bill.paymentStatus,
+              }
+            : {
+                ...prev.bill,
+                subtotal: Number(response.order?.subtotal ?? prev.bill.subtotal),
+                discountAmount: Number(response.order?.discount_amount ?? prev.bill.discountAmount),
+                taxAmount: Number(response.order?.tax_amount ?? prev.bill.taxAmount),
+                total: Number(response.order?.total ?? prev.bill.total),
+              },
+        };
+      });
     }
     window.dispatchEvent(new Event('flo:order-updated'));
   };
 
-  const handleEditRequestError = (
-    error: unknown,
-    pendingPreview?: PendingPaidOrderEditPreview,
-  ) => {
+  const handleEditRequestError = (error: unknown, pendingPreview?: PendingPaidOrderEditPreview) => {
     const response = (
       error as {
         response?: {
@@ -414,12 +613,7 @@ export default function OwnerOrderActions() {
 
   const saveEdit = async () => {
     if (!lookupResult || saving || !tryBeginSecureEditRequest(inFlightRef)) return;
-    if (
-      !isSupportedSecureEditStatus(
-        lookupResult.order.status,
-        lookupResult.bill.paymentStatus,
-      )
-    ) {
+    if (!isSupportedSecureEditStatus(lookupResult.order.status, lookupResult.bill.paymentStatus)) {
       finishSecureEditRequest(inFlightRef);
       setEditError(
         locale.startsWith('ar')
@@ -482,11 +676,9 @@ export default function OwnerOrderActions() {
         }
         setFinancialPreview({ ...preview, payload });
       } else {
-        const response = await api.patch(
-          `/orders/${lookupResult.order.id}/edit`,
-          payload,
-          { headers: { 'Idempotency-Key': idempotencyKey } },
-        );
+        const response = await api.patch(`/orders/${lookupResult.order.id}/edit`, payload, {
+          headers: { 'Idempotency-Key': idempotencyKey },
+        });
         applyEditResponse(response.data);
       }
     } catch (error: unknown) {
@@ -498,12 +690,7 @@ export default function OwnerOrderActions() {
   };
 
   const confirmPaidEdit = async () => {
-    if (
-      !lookupResult ||
-      !financialPreview ||
-      saving ||
-      !tryBeginSecureEditRequest(inFlightRef)
-    ) {
+    if (!lookupResult || !financialPreview || saving || !tryBeginSecureEditRequest(inFlightRef)) {
       return;
     }
     setSaving(true);
@@ -539,7 +726,9 @@ export default function OwnerOrderActions() {
         ? 'تحققت من الفاتورة ومن عدم تحصيل أو رد أي مبلغ في المحاولة السابقة. هل تريد السماح بمعاينة جديدة؟'
         : 'I verified the invoice is unchanged and no cash was collected or returned for the previous request. Allow a new preview?',
       {
-        title: locale.startsWith('ar') ? 'تأكيد نتيجة المحاولة السابقة' : 'Resolve previous request',
+        title: locale.startsWith('ar')
+          ? 'تأكيد نتيجة المحاولة السابقة'
+          : 'Resolve previous request',
         confirmLabel: locale.startsWith('ar') ? 'تم التحقق' : 'I verified',
       },
     );
@@ -602,8 +791,7 @@ export default function OwnerOrderActions() {
       if (flow.operation === 'edit') {
         const unresolved = unresolvedPaidEditsRef.current.get(lookup.order.id);
         const previousCommitApplied =
-          !!unresolved &&
-          Math.abs(Number(lookup.bill.total) - unresolved.updatedTotal) < 0.005;
+          !!unresolved && Math.abs(Number(lookup.bill.total) - unresolved.updatedTotal) < 0.005;
         if (unresolved) {
           if (previousCommitApplied) {
             unresolvedPaidEditsRef.current.delete(lookup.order.id);
@@ -626,10 +814,7 @@ export default function OwnerOrderActions() {
         }
         if (
           !previousCommitApplied &&
-          !isSupportedSecureEditStatus(
-            lookup.order.status,
-            lookup.bill.paymentStatus,
-          )
+          !isSupportedSecureEditStatus(lookup.order.status, lookup.bill.paymentStatus)
         ) {
           setEditError(
             locale.startsWith('ar')
@@ -650,7 +835,12 @@ export default function OwnerOrderActions() {
           }
           setEditLines(
             sourceItems
-              .filter((item) => item.status !== 'cancelled' && item.status !== 'voided' && item.status !== 'void_adjustment')
+              .filter(
+                (item) =>
+                  !['cancelled', 'voided', 'void_adjustment', 'refunded'].includes(
+                    item.status ?? '',
+                  ),
+              )
               .map((item: SecureEditLookupItem) => ({
                 key: `existing:${item.id}`,
                 existingId: String(item.id),
@@ -658,9 +848,7 @@ export default function OwnerOrderActions() {
                 name: item.name ?? item.product_name ?? '',
                 quantity: Number(item.quantity),
                 unitPrice: Number(
-                  item.unitPrice ??
-                    item.unit_price ??
-                    ((item.total ?? 0) / (item.quantity || 1)),
+                  item.unitPrice ?? item.unit_price ?? (item.total ?? 0) / (item.quantity || 1),
                 ),
                 status: item.status,
                 notes: item.special_instructions ?? item.notes ?? null,
@@ -720,11 +908,13 @@ export default function OwnerOrderActions() {
       <div className="flex shrink-0 items-center gap-1" data-testid="owner-order-actions">
         <Button
           type="button"
-          size="xs"
-          variant="outline"
+          size="sm"
+          variant="default"
           data-testid="owner-order-edit-button"
+          className="font-semibold shadow-sm"
           onClick={() => openAction('edit')}
         >
+          <Pencil aria-hidden="true" />
           {tOrders('editItemTitle', { name: tAudit('entity.order') })}
         </Button>
         {tenantCan(currentTenant, 'orders.cancel.owner-approved') && (
@@ -757,10 +947,7 @@ export default function OwnerOrderActions() {
         open={renewPinOpen}
         operation="order.edit"
         orderId={
-          lookupResult?.order.id ??
-          uncertainPaidEdit?.orderId ??
-          pendingLookupOrderId ??
-          undefined
+          lookupResult?.order.id ?? uncertainPaidEdit?.orderId ?? pendingLookupOrderId ?? undefined
         }
         title={locale.startsWith('ar') ? 'تجديد تفويض المالك' : 'Renew Owner authorization'}
         description={
@@ -770,6 +957,8 @@ export default function OwnerOrderActions() {
         }
         onAuthorized={(renewedAuthorization) => {
           setAuthorizationOverride(renewedAuthorization);
+          setEditError(null);
+          setLookupError(null);
           setRenewPinOpen(false);
         }}
         onClose={() => setRenewPinOpen(false)}
@@ -854,12 +1043,24 @@ export default function OwnerOrderActions() {
                 </p>
               )}
               {lookupResult && (
-                <div className="space-y-3 rounded-md border p-3" data-testid="owner-order-invoice-result">
+                <div
+                  className="space-y-3 rounded-md border p-3"
+                  data-testid="owner-order-invoice-result"
+                >
                   <div className="grid grid-cols-2 gap-2 text-sm">
-                    <div><span className="font-medium">Invoice:</span> {lookupResult.invoiceNumber}</div>
-                    <div><span className="font-medium">Status:</span> {lookupResult.order.status}</div>
-                    <div><span className="font-medium">Date:</span> {lookupResult.order.date}</div>
-                    <div><span className="font-medium">Payment:</span> {lookupResult.bill.paymentStatus}</div>
+                    <div>
+                      <span className="font-medium">Invoice:</span> {lookupResult.invoiceNumber}
+                    </div>
+                    <div>
+                      <span className="font-medium">Status:</span> {lookupResult.order.status}
+                    </div>
+                    <div>
+                      <span className="font-medium">Date:</span> {lookupResult.order.date}
+                    </div>
+                    <div>
+                      <span className="font-medium">Payment:</span>{' '}
+                      {lookupResult.bill.paymentStatus}
+                    </div>
                   </div>
                   {flow.operation === 'edit' ? (
                     <SecureOrderEditEditor
@@ -878,23 +1079,76 @@ export default function OwnerOrderActions() {
                       formatCurrency={fmt}
                       onQuantityChange={updateLineQuantity}
                       onNotesChange={updateLineNotes}
+                      onCustomizeLine={customizeExistingLine}
                       onRemove={removeLine}
                       onProductSearchChange={setProductSearch}
-                      onSelectProduct={(product) =>
-                        product.variants?.length || product.addon_group_ids?.length
-                          ? setCustomizingProduct(product)
-                          : addProduct(product, 1, [], '', null)
-                      }
+                      onSelectProduct={(product) => {
+                        setCustomizingLine(null);
+                        if (product.variants?.length || product.addon_group_ids?.length) {
+                          setCustomizingProduct(product);
+                        } else {
+                          addProduct(product, 1, [], '', null);
+                        }
+                      }}
                     />
                   ) : (
                     <div className="space-y-1 text-sm">
                       {lookupResult.order.items.map((item) => (
                         <div key={item.id} className="flex justify-between gap-3">
-                          <span>{item.name} x {item.quantity}</span>
-                          <span>{item.unitPrice} each · {item.total}</span>
+                          <span>
+                            {item.name} x {item.quantity}
+                          </span>
+                          <span>
+                            {item.unitPrice} each · {item.total}
+                          </span>
                         </div>
                       ))}
                     </div>
+                  )}
+                </div>
+              )}
+              {saved && (receiptPreviewHtml || printFeedback) && (
+                <div
+                  className="space-y-2 rounded-md border p-3"
+                  data-testid="secure-order-edit-receipt-preview"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold">
+                      {locale.startsWith('ar')
+                        ? 'معاينة الإيصال المعدّل (متغير)'
+                        : 'Updated receipt preview (متغير)'}
+                    </span>
+                    {savedReceiptBill && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        disabled={printingReceipt}
+                        onClick={() => void printUpdatedReceipt(savedReceiptBill, false)}
+                        data-testid="secure-order-edit-print-receipt"
+                      >
+                        {printingReceipt
+                          ? tCommon('loading')
+                          : locale.startsWith('ar')
+                            ? 'طباعة الإيصال'
+                            : 'Print receipt'}
+                      </Button>
+                    )}
+                  </div>
+                  {printFeedback && (
+                    <p role="status" className="text-xs text-muted-foreground">
+                      {printFeedback}
+                    </p>
+                  )}
+                  {receiptPreviewHtml && (
+                    <iframe
+                      title={
+                        locale.startsWith('ar') ? 'معاينة الإيصال المعدّل' : 'Updated receipt preview'
+                      }
+                      srcDoc={receiptPreviewHtml}
+                      className="h-80 w-full rounded border bg-white"
+                      sandbox="allow-same-origin"
+                    />
                   )}
                 </div>
               )}
@@ -974,19 +1228,23 @@ export default function OwnerOrderActions() {
                 </Button>
               )}
             </div>
+            {customizingProduct && lookupResult && (
+              <OwnerOrderProductConfiguration
+                product={customizingProduct}
+                currency={currentTenant?.currency ?? ''}
+                country={currentTenant?.country}
+                line={customizingLine}
+                onAdd={saveCustomizedLine}
+                onClose={() => {
+                  setCustomizingLine(null);
+                  setCustomizingProduct(null);
+                }}
+              />
+            )}
           </DialogContent>
         )}
       </Dialog>
       <OwnerOrderCancellation open={cancellationOpen} onClose={() => setCancellationOpen(false)} />
-      {customizingProduct && lookupResult && (
-        <AddonModal
-          product={customizingProduct}
-          currency={currentTenant?.currency ?? ''}
-          country={currentTenant?.country}
-          onAdd={addProduct}
-          onClose={() => setCustomizingProduct(null)}
-        />
-      )}
       {ConfirmDialog}
     </>
   );

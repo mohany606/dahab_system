@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -47,20 +47,26 @@ function OwnerPinAuthorizationDialog({
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const inFlight = useRef(false);
+  const completed = useRef(false);
 
   const handleClose = () => {
+    if (inFlight.current) return;
     setPin('');
     setError(null);
     onClose();
   };
 
   const handleSubmit = async () => {
-    if (submitting) return;
-    if (!/^\d{4}$/.test(pin)) {
-      setError(arabic ? 'أدخل رمز المالك المكون من أربعة أرقام.' : 'Enter a 4-digit Owner PIN.');
+    if (inFlight.current || completed.current) return;
+    if (!/^\d{4,6}$/.test(pin)) {
+      setError(
+        arabic ? 'أدخل رمز المالك المكون من 4 إلى 6 أرقام.' : 'Enter a 4 to 6 digit Owner PIN.',
+      );
       return;
     }
 
+    inFlight.current = true;
     setSubmitting(true);
     setError(null);
     let authorization: unknown;
@@ -80,21 +86,25 @@ function OwnerPinAuthorizationDialog({
         arabic
           ? status === 403
             ? 'رمز المالك غير صحيح.'
-            : status === 429
-              ? 'محاولات كثيرة. انتظر قبل المحاولة مجددًا.'
-              : 'تعذر التحقق من رمز المالك.'
+            : 'تعذر التحقق من رمز المالك. حاول مجددًا.'
           : responseError(requestError) || 'Owner authorization failed. Try again.',
       );
       return;
     } finally {
+      inFlight.current = false;
       setSubmitting(false);
     }
     if (typeof authorization !== 'string' || authorization.length === 0) {
       setPin('');
-      setError('Owner authorization failed. Try again.');
+      setError(
+        arabic
+          ? 'تعذر التحقق من رمز المالك. حاول مجددًا.'
+          : 'Owner authorization failed. Try again.',
+      );
       return;
     }
     setPin('');
+    completed.current = true;
     onAuthorized(authorization, typeof todayDate === 'string' ? { todayDate } : undefined);
     onClose();
   };
@@ -107,38 +117,45 @@ function OwnerPinAuthorizationDialog({
         showCloseButton={false}
       >
         <DialogHeader>
-          <DialogTitle>{title || 'Owner authorization'}</DialogTitle>
+          <DialogTitle>{title || (arabic ? 'تفويض المالك' : 'Owner authorization')}</DialogTitle>
           <DialogDescription>
             {description ||
-              'Enter an active Owner account PIN to authorize this operation. You will remain signed in.'}
+              (arabic
+                ? 'أدخل رمز حساب مالك نشط لتفويض هذه العملية. ستبقى مسجلاً للدخول.'
+                : 'Enter an active Owner account PIN to authorize this operation. You will remain signed in.')}
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-2">
-          <Label htmlFor="owner-authorization-pin">Owner PIN</Label>
+          <Label htmlFor="owner-authorization-pin">{arabic ? 'رمز المالك' : 'Owner PIN'}</Label>
           <Input
             id="owner-authorization-pin"
             type="password"
             inputMode="numeric"
             pattern="[0-9]*"
-            maxLength={4}
+            maxLength={6}
             autoComplete="off"
             autoFocus
+            disabled={submitting}
             value={pin}
-            onChange={(event) => setPin(event.target.value.replace(/\D/g, '').slice(0, 4))}
+            onChange={(event) => setPin(event.target.value.replace(/\D/g, '').slice(0, 6))}
             onKeyDown={(event) => event.key === 'Enter' && handleSubmit()}
             placeholder="••••"
             className="text-center text-lg tracking-[0.5em]"
           />
-          {error && <p className="text-sm font-medium text-red-600">{error}</p>}
+          {error && (
+            <p role="alert" className="text-sm font-medium text-destructive">
+              {error}
+            </p>
+          )}
         </div>
 
         <DialogFooter>
           <Button variant="outline" onClick={handleClose} disabled={submitting}>
             {tCommon('cancel')}
           </Button>
-          <Button onClick={handleSubmit} disabled={submitting || pin.length !== 4}>
-            {submitting ? tCommon('loading') : 'Authorize'}
+          <Button onClick={handleSubmit} disabled={submitting || pin.length < 4 || pin.length > 6}>
+            {submitting ? tCommon('loading') : arabic ? 'تفويض' : 'Authorize'}
           </Button>
         </DialogFooter>
       </DialogContent>

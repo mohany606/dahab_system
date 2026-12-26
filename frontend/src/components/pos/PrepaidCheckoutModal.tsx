@@ -855,8 +855,15 @@ export default function PrepaidCheckoutModal({
         return;
       }
     }
+    const removingCommittedOrderDiscount =
+      Boolean(orderId) &&
+      hasInitialDiscount &&
+      !discountCommitted &&
+      !freeCompSelected &&
+      preview.discountAmount === 0;
     const discountNeedsOwnerAuthorization =
-      (freeCompSelected || preview.discountAmount > 0) && !committedInitialDiscountUnchanged;
+      ((freeCompSelected || preview.discountAmount > 0) && !committedInitialDiscountUnchanged) ||
+      removingCommittedOrderDiscount;
     if (discountNeedsOwnerAuthorization && !discountAuthorization) {
       setDiscountAuthorizationOperation(
         freeCompSelected ? 'order.item.discount.apply' : 'order.discount.apply',
@@ -902,7 +909,13 @@ export default function PrepaidCheckoutModal({
             reason: discountReason || undefined,
             authorization: discountAuthorization,
           }
-        : null;
+        : removingCommittedOrderDiscount && discountAuthorization
+          ? {
+              type: discountType,
+              value: 0,
+              authorization: discountAuthorization,
+            }
+          : null;
 
     const submission: [PrepaidPayment[], number, PrepaidDiscount | null] = [
       splitLines,
@@ -2291,7 +2304,7 @@ export default function PrepaidCheckoutModal({
         open={discountAuthorizationOpen}
         operation={discountAuthorizationOperation}
         orderId={orderId ?? undefined}
-        title="Authorize discount"
+        title={locale.startsWith('ar') ? 'تفويض الخصم' : 'Authorize discount'}
         onClose={() => setDiscountAuthorizationOpen(false)}
         onAuthorized={(authorization) => {
           setDiscountAuthorizationOpen(false);

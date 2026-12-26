@@ -102,6 +102,8 @@ export interface WebPrintOptions {
   useUnicode?: boolean;
   /** Show a large "REPRINT" banner so a reprinted bill can't be mistaken for the original. */
   isReprint?: boolean;
+  /** Show the Arabic "متغير" banner when the order was modified after creation. */
+  isEdited?: boolean;
   /** Hide trailing .00 on printed amounts while keeping non-zero decimals. */
   trimDecimals?: boolean;
   /** UI language used when resolving an inherited receipt language policy. */
@@ -305,6 +307,7 @@ export function generateBillHtml(
     deliveryShowCustomerPhoneAlways,
     showTableNumber = true,
     isReprint = false,
+    isEdited = false,
     trimDecimals = false,
   } = opts;
 
@@ -331,6 +334,7 @@ export function generateBillHtml(
     showTableNumber,
     showLargeOrderNumber: opts.showLargeOrderNumber,
     isReprint,
+    isEdited,
     trimDecimals,
     languages,
   });
@@ -397,8 +401,8 @@ export function generateBillHtml(
 
   const hasTax = totals?.tax != null || (breakdown != null && breakdown.lines.length > 0);
   const largeOrderNumber =
-    meta?.showLargeOrderNumber === true
-      ? (meta.orderNumber?.text ?? '').trim().replace(/^#/, '')
+    meta?.showLargeOrderNumber === true || Boolean(messages?.editedBanner)
+      ? (meta?.orderNumber?.text ?? '').trim().replace(/^#/, '')
       : '';
 
   return `<!DOCTYPE html>
@@ -417,6 +421,7 @@ export function generateBillHtml(
 <body>
   <div class="bill-container">
     ${messages?.reprintBanner ? `<div class="reprint-banner">${escapeHtml(messages.reprintBanner.primary)}</div>` : ''}
+    ${messages?.editedBanner ? `<div class="edited-banner" dir="rtl" lang="ar">${escapeHtml(messages.editedBanner.text)}</div>` : ''}
     ${messages?.onlineOrderBanner ? `<div class="online-order-banner">${escapeHtml(messages.onlineOrderBanner.label.primary)}${messages.onlineOrderBanner.platform.text ? `<div class="online-order-detail">${escapeHtml(messages.onlineOrderBanner.platform.text)}</div>` : ''}${messages.onlineOrderBanner.externalOrderId.text ? `<div class="online-order-detail">#${escapeHtml(messages.onlineOrderBanner.externalOrderId.text)}</div>` : ''}</div>` : ''}
     <!-- Header -->
     <div class="header">
@@ -611,6 +616,7 @@ export function getPaperStyles(size: PaperSize, textSize?: PrinterTextSize): str
     body:lang(zh-TW) { font-family: -apple-system, 'Segoe UI', Tahoma, 'Noto Naskh Arabic', 'PingFang TC', 'Microsoft JhengHei', 'Noto Sans CJK TC', 'Noto Sans TC', 'Helvetica Neue', Arial, sans-serif; }
     .bill-container { max-width: 100%; margin: 0 auto; color: #000; }
     .reprint-banner { text-align: center; font-size: 20px; font-weight: 700; letter-spacing: 2px; color: #000; border: 2px solid #000; padding: 6px; margin-bottom: 12px; }
+    .edited-banner { text-align: center; font-size: 20px; font-weight: 800; letter-spacing: normal; direction: rtl; unicode-bidi: isolate; font-family: 'Noto Naskh Arabic', Tahoma, 'Segoe UI', Arial, sans-serif; color: #000; border: 2px solid #000; padding: 6px; margin-bottom: 10px; }
     .online-order-banner { text-align: center; font-size: 18px; font-weight: 700; letter-spacing: 1px; color: #000; border: 2px solid #000; padding: 6px; margin-bottom: 12px; }
     .online-order-banner .online-order-detail { font-size: 13px; font-weight: 600; letter-spacing: normal; margin-top: 2px; color: #000; }
     .header { text-align: center; margin-bottom: 12px; padding-bottom: 8px; color: #000; border-bottom: 1px solid #000; }

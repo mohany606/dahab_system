@@ -33,6 +33,8 @@ interface Props {
   mode?: 'add' | 'edit';
   /** Quote the variant's online platform price, matching the order this line becomes. */
   onlinePlatformSelected?: boolean;
+  /** Let a containing dialog own the portal, overlay, and focus management. */
+  embedded?: boolean;
 }
 
 function RepeatButton({
@@ -137,6 +139,27 @@ function addonStockBadges(
   );
 }
 
+function AddonModalSurface({
+  embedded,
+  children,
+}: {
+  embedded: boolean;
+  children: React.ReactNode;
+}) {
+  return embedded ? (
+    children
+  ) : (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="addon-modal-title"
+      className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
+    >
+      {children}
+    </div>
+  );
+}
+
 export default function AddonModal({
   product,
   currency,
@@ -149,6 +172,7 @@ export default function AddonModal({
   initialVariant = null,
   mode = 'add',
   onlinePlatformSelected = false,
+  embedded = false,
 }: Props) {
   const t = useTranslations('pos');
   const tenantFmt = useFormatCurrency();
@@ -302,12 +326,7 @@ export default function AddonModal({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="addon-modal-title"
-      className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
-    >
+    <AddonModalSurface embedded={embedded}>
       <div
         data-tour="pos-addon-modal"
         className="bg-card dark:bg-popover border border-border rounded-2xl w-full max-w-lg max-h-[92vh] flex flex-col shadow-2xl"
@@ -677,6 +696,6 @@ export default function AddonModal({
           </Button>
         </div>
       </div>
-    </div>
+    </AddonModalSurface>
   );
 }

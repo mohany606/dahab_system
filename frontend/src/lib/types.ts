@@ -202,6 +202,8 @@ export interface Customer {
 export interface Order {
   id: number;
   order_number: string;
+  /** True when the order has been modified after creation. */
+  is_edited?: boolean;
   table_id: string | null;
   customer_id: number | string | null;
   /** Address confirmed for this delivery; printed in full on the courier slip. */
@@ -288,6 +290,8 @@ export interface Bill {
   id: number;
   bill_number: string;
   order_id: number;
+  /** True when the underlying order has been modified after creation. */
+  is_edited?: boolean;
   customer_id?: number | string | null;
   subtotal: number;
   tax_amount: number;

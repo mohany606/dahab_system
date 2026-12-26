@@ -126,6 +126,16 @@ export function registerRoutes(app: Express): void {
   app.use('/api/products', productRoutes);
   app.use('/api/addon-groups', addonGroupRoutes);
   app.patch(
+    '/api/orders/:id/discount',
+    requirePermission('orders.discount.apply'),
+    requireFreeCompEnabled,
+  );
+  app.post(
+    '/api/orders/:id/discount',
+    requirePermission('orders.discount.apply'),
+    requireFreeCompEnabled,
+  );
+  app.patch(
     '/api/orders/:id/items/:itemId/discount',
     requirePermission('orders.discount.apply'),
     requireFreeCompEnabled,
