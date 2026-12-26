@@ -217,6 +217,20 @@ export function renderBillDocumentToCompactLines(
     messageSourceLines.push(...bannerLines.map((line) => line.replace(/\{[^}]+\}/g, '')));
     messageSourceControlLines.push(...bannerLines);
   }
+  if (messages?.editedBanner) {
+    const bannerLines = compactBannerLines(
+      { primary: messages.editedBanner.text },
+      {
+        logicalColumns: cols,
+        direction: 'rtl',
+        languages: document.languages,
+        capabilities: options.capabilities,
+      },
+    );
+    lines.push(...bannerLines);
+    messageSourceLines.push(...bannerLines.map((line) => line.replace(/\{[^}]+\}/g, '')));
+    messageSourceControlLines.push(...bannerLines);
+  }
 
   // Online-order banner (#284, MessageBlock).
   if (messages?.onlineOrderBanner) {
@@ -283,7 +297,10 @@ export function renderBillDocumentToCompactLines(
   const metaSourceLines: string[] = [];
   if (meta) {
     const cleanOrderNumber = meta.orderNumber?.text.trim().replace(/^#/, '') ?? '';
-    if (meta.showLargeOrderNumber === true && cleanOrderNumber.length > 0) {
+    if (
+      (meta.showLargeOrderNumber === true || Boolean(messages?.editedBanner)) &&
+      cleanOrderNumber.length > 0
+    ) {
       const orderBannerText = `#${cleanOrderNumber}`;
       const layout = layoutStyledUnit(
         { text: orderBannerText, widthMultiplier: 2, field: 'order number banner' },

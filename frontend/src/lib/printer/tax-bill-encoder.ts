@@ -75,6 +75,8 @@ export interface TaxBillOptions {
   showTableNumber?: boolean;
   /** Print the Order Number in a large bold callout banner on customer receipts. */
   showLargeOrderNumber?: boolean;
+  /** Print the Arabic "متغير" banner when the order was modified after creation. */
+  isEdited?: boolean;
   /** State code for tax calculation */
   stateCode?: string;
   /** If false (default), replace ₹/€/£/etc. with ASCII (Rs, EUR, GBP…). */
@@ -298,7 +300,22 @@ export function buildTaxBillBytes(
   enc.newline();
 
   // ── Bill Details ─────────────────────────────────────────────────────────
-  if (opts.showLargeOrderNumber === true && order?.order_number) {
+  const isEdited = opts.isEdited === true || Boolean(bill.is_edited || order?.is_edited);
+  if (isEdited) {
+    enc.align('center').bold(true).height(2);
+    safePrinterText(
+      enc,
+      '** متغير **',
+      warnings,
+      false,
+      arabicShaping,
+      cols,
+      undefined,
+      language,
+    ).newline();
+    enc.height(1).bold(false);
+  }
+  if ((opts.showLargeOrderNumber === true || isEdited) && order?.order_number) {
     const cleanOrderNum = String(order.order_number).trim().replace(/^#/, '');
     if (cleanOrderNum.length > 0) {
       const bannerText = `#${cleanOrderNum}`;

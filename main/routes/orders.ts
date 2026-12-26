@@ -2010,7 +2010,14 @@ router.get(
 
       // Hydrate relations using batchHydrateOrders.
       const [hydrated] = batchHydrateOrders(db, [order]);
-      res.json({ order: hydrated });
+      const editedRow = db
+        .prepare(
+          `SELECT 1 AS edited FROM order_audit_log
+           WHERE order_id = ? AND action IN ('order_edited', 'item_edited')
+           LIMIT 1`,
+        )
+        .get(order.id) as { edited?: number } | undefined;
+      res.json({ order: { ...hydrated, is_edited: editedRow?.edited === 1 } });
     } catch (error: unknown) {
       res.locals.postHogError = error;
       console.error('[API] Internal error:', error);
@@ -7328,10 +7335,13 @@ router.patch('/:orderId/edit', orderWriteRateLimit, (req: Request, res: Response
         );
       }
 
-      const activeOldItems = db
-        .prepare('SELECT * FROM order_items WHERE order_id = ?')
-        .all(orderId)
-        .map(parseItemJson) as (OrderItemRow & { id: number })[];
+      const activeOldItems = attachEffectiveAddons(
+        db,
+        db
+          .prepare('SELECT * FROM order_items WHERE order_id = ?')
+          .all(orderId)
+          .map(parseItemJson) as (OrderItemRow & { id: number })[],
+      ) as (OrderItemRow & { id: number; addons?: any[] })[];
       const originalById = new Map(
         activeOldItems
           .filter((item) => !isTerminalItemStatus(item.status))
@@ -7405,7 +7415,14 @@ router.patch('/:orderId/edit', orderWriteRateLimit, (req: Request, res: Response
         }
         validateProductQuantity(product, quantity);
 
-        const oldParsed = existingItem ? parseItemJson(existingItem) : null;
+        const oldParsed = existingItem
+          ? {
+              ...parseItemJson(existingItem),
+              addons: Array.isArray((existingItem as any).addons)
+                ? (existingItem as any).addons
+                : parseItemJson(existingItem)?.addons,
+            }
+          : null;
         const specialInstructions =
           item.special_instructions === undefined
             ? (oldParsed?.special_instructions ?? null)
@@ -7526,6 +7543,66 @@ router.patch('/:orderId/edit', orderWriteRateLimit, (req: Request, res: Response
           continue;
         }
 
+        if (existingItem.status === 'pending' && optionsChanged) {
+          cancelOrderItemAndRestoreStock(
+            db,
+            existingItem,
+            actorId,
+            'Secure whole-order option edit',
+            { skipStockRestore: deferUnreleased },
+          );
+          const replacementVariant = resolveOrderItemVariant(
+            db,
+            product,
+            {
+              variant_id: requestedVariantId,
+            },
+            !!currentOrder.online_platform,
+          );
+          insertOrderItems(
+            db,
+            orderId,
+            [
+              {
+                product_id: productId,
+                quantity,
+                variant_id: replacementVariant?.id ?? requestedVariantId,
+                variant_selection: variantSelection,
+                modifier_selection: modifierSelection,
+                special_instructions: specialInstructions,
+                addons: resolvedAddons,
+                unit_price: replacementVariant
+                  ? variantUnitPrice(replacementVariant, !!currentOrder.online_platform)
+                  : Number(product.price),
+              },
+            ],
+            {
+              tenantInfo,
+              customer,
+              isOnlineOrder: !!currentOrder.online_platform,
+              actorUserId: actorId,
+              initialStatus: 'pending',
+              preserveUnitPrice: false,
+              canOverridePrice: false,
+              deferStockDeduction: deferUnreleased,
+            },
+          );
+          recordOrderAudit(db, {
+            orderId,
+            orderItemId: existingItem.id,
+            actorUserId: actorId,
+            action: 'item_edited',
+            details: {
+              kind: 'replacement',
+              ...(quantityChanged ? { from_quantity: oldQuantity, to_quantity: quantity } : {}),
+              superseded: true,
+              authorizing_owner_id: validatedAuthorization.ownerId,
+              secure_edit: true,
+            },
+          });
+          continue;
+        }
+
         if (existingItem.status === 'pending' && quantityChanged) {
           cancelOrderItemAndRestoreStock(
             db,
@@ -7588,65 +7665,6 @@ router.patch('/:orderId/edit', orderWriteRateLimit, (req: Request, res: Response
               kind: 'quantity',
               from_quantity: oldQuantity,
               to_quantity: quantity,
-              superseded: true,
-              authorizing_owner_id: validatedAuthorization.ownerId,
-              secure_edit: true,
-            },
-          });
-          continue;
-        }
-
-        if (existingItem.status === 'pending' && optionsChanged) {
-          cancelOrderItemAndRestoreStock(
-            db,
-            existingItem,
-            actorId,
-            'Secure whole-order option edit',
-            { skipStockRestore: deferUnreleased },
-          );
-          const replacementVariant = resolveOrderItemVariant(
-            db,
-            product,
-            {
-              variant_id: requestedVariantId,
-            },
-            !!currentOrder.online_platform,
-          );
-          insertOrderItems(
-            db,
-            orderId,
-            [
-              {
-                product_id: productId,
-                quantity,
-                variant_id: replacementVariant?.id ?? requestedVariantId,
-                variant_selection: variantSelection,
-                modifier_selection: modifierSelection,
-                special_instructions: specialInstructions,
-                addons: resolvedAddons,
-                unit_price: replacementVariant
-                  ? variantUnitPrice(replacementVariant, !!currentOrder.online_platform)
-                  : Number(product.price),
-              },
-            ],
-            {
-              tenantInfo,
-              customer,
-              isOnlineOrder: !!currentOrder.online_platform,
-              actorUserId: actorId,
-              initialStatus: 'pending',
-              preserveUnitPrice: false,
-              canOverridePrice: false,
-              deferStockDeduction: deferUnreleased,
-            },
-          );
-          recordOrderAudit(db, {
-            orderId,
-            orderItemId: existingItem.id,
-            actorUserId: actorId,
-            action: 'item_edited',
-            details: {
-              kind: 'replacement',
               superseded: true,
               authorizing_owner_id: validatedAuthorization.ownerId,
               secure_edit: true,
@@ -8247,8 +8265,8 @@ router.patch('/:orderId/edit', orderWriteRateLimit, (req: Request, res: Response
         : null;
       const invoiceNumber = primaryBill ? String(primaryBill.bill_number) : null;
       const response = {
-        order: { ...updatedOrder, items: updatedItems },
-        ...(updatedBill ? { bill: updatedBill } : {}),
+        order: { ...updatedOrder, is_edited: true, items: updatedItems },
+        ...(updatedBill ? { bill: { ...updatedBill, is_edited: true } } : {}),
         ...(invoiceNumber ? { invoiceNumber } : {}),
         ...(paidAdjustment
           ? {

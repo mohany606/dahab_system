@@ -92,6 +92,7 @@ import { useOrdersLayoutPreference } from '@/hooks/useOrdersLayout';
 import { useManagerApprovers } from '@/hooks/useManagerApprovers';
 import { ApproverSelect } from '@/components/ApproverSelect';
 import { OwnerPinAuthorizationModal } from '@/components/auth/OwnerPinAuthorizationModal';
+import OwnerOrderCancellation from '@/components/pos/OwnerOrderCancellation';
 
 type OrdersKey = keyof AppConfig['Messages']['orders'];
 
@@ -315,6 +316,7 @@ export default function OrdersPage() {
 
   // Consolidated cancel modal state
   const [cancelModal, setCancelModal] = useState<CancelModal | null>(null);
+  const [ownerCancelOrder, setOwnerCancelOrder] = useState<Order | null>(null);
   const [cancellingOrderId, setCancellingOrderId] = useState<number | null>(null);
   const [convertingOrderId, setConvertingOrderId] = useState<number | null>(null);
 
@@ -567,6 +569,7 @@ export default function OrdersPage() {
   const selectedOrderLookupInProgressRef = useRef<number | null>(null);
   const canCancelItems = tenantCan(currentTenant, 'orders.item.cancel');
   const canEditItems = tenantCan(currentTenant, 'orders.item.edit');
+  const canOwnerCancel = tenantCan(currentTenant, 'orders.cancel.owner-approved');
   const canOverridePrice = tenantCan(currentTenant, 'orders.item.price_override');
   const canRestoreItems = tenantCan(currentTenant, 'orders.item.restore');
   const canRefund = tenantCan(currentTenant, 'refunds.initiate');
@@ -1137,6 +1140,15 @@ export default function OrdersPage() {
   useEffect(() => {
     const interval = setInterval(() => setNow(Date.now()), 30000);
     return () => clearInterval(interval);
+  }, []);
+
+  useEffect(() => {
+    const handleOrderUpdated = () => {
+      fetchOrders(undefined, { refreshLoadedPages: true });
+    };
+    window.addEventListener('flo:order-updated', handleOrderUpdated);
+    return () => window.removeEventListener('flo:order-updated', handleOrderUpdated);
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -2167,6 +2179,25 @@ export default function OrdersPage() {
     }
   };
 
+  const openCancelOrderFlow = (ord: Order) => {
+    const useSecureOwnerCancellation =
+      canOwnerCancel &&
+      (currentTenant?.role === 'cashier' ||
+        ord.status === 'completed' ||
+        orderHasCollectedPayment(ord));
+    if (useSecureOwnerCancellation) {
+      setOwnerCancelOrder(ord);
+      return;
+    }
+    setCancelModal({
+      order: ord,
+      reason: '',
+      freeTable: true,
+      overridePin: '',
+      approverId: null,
+    });
+  };
+
   // Helper to update cancel modal state
   const updateCancelModal = (updates: Partial<Omit<CancelModal, 'order'>>) => {
     if (cancelModal) {
@@ -2526,6 +2557,7 @@ export default function OrdersPage() {
               onOverridePrice={(order, item) => setPriceOverrideTarget({ order, item })}
               canRestoreItems={canRestoreItems}
               canRefund={canRefund}
+              canOwnerCancel={canOwnerCancel}
               isWhatsAppReady={isWhatsAppReady}
               printHistory={printHistory}
               generatingBillId={generatingBill}
@@ -2551,15 +2583,7 @@ export default function OrdersPage() {
                   : undefined
               }
               onConvertToTakeaway={handleConvertToTakeaway}
-              onCancelOrder={(ord) =>
-                setCancelModal({
-                  order: ord,
-                  reason: '',
-                  freeTable: true,
-                  overridePin: '',
-                  approverId: null,
-                })
-              }
+              onCancelOrder={openCancelOrderFlow}
               onPrint={(billId) => setConfirmPrintBillId(billId)}
               onPrintOrder={
                 tenantCan(currentTenant, 'bills.generate') ? handlePrintOrder : undefined
@@ -2616,6 +2640,7 @@ export default function OrdersPage() {
               onOverridePrice={(order, item) => setPriceOverrideTarget({ order, item })}
               canRestoreItems={canRestoreItems}
               canRefund={canRefund}
+              canOwnerCancel={canOwnerCancel}
               isWhatsAppReady={isWhatsAppReady}
               printHistory={printHistory}
               generatingBillId={generatingBill}
@@ -2633,15 +2658,7 @@ export default function OrdersPage() {
               onAddItems={openAddItemsModal}
               onRefund={(ord, bills) => setRefundModal({ order: ord, bills })}
               onConvertToTakeaway={handleConvertToTakeaway}
-              onCancelOrder={(ord) =>
-                setCancelModal({
-                  order: ord,
-                  reason: '',
-                  freeTable: true,
-                  overridePin: '',
-                  approverId: null,
-                })
-              }
+              onCancelOrder={openCancelOrderFlow}
               onPrint={(billId) => setConfirmPrintBillId(billId)}
               onPrintOrder={
                 tenantCan(currentTenant, 'bills.generate') ? handlePrintOrder : undefined
@@ -3388,6 +3405,23 @@ export default function OrdersPage() {
           }}
         />
       )}
+      <OwnerOrderCancellation
+        open={ownerCancelOrder !== null}
+        initialOrder={ownerCancelOrder}
+        onClose={() => setOwnerCancelOrder(null)}
+        onCancelled={(cancelledIdStr) => {
+          const cancelledId = Number(cancelledIdStr);
+          if (Number.isInteger(cancelledId) && cancelledId > 0) {
+            invalidateInFlightOrderReads(cancelledId);
+            if (ordersLayout === 'split' && selectedOrderIdRef.current === cancelledId) {
+              const nextOrderId = computeNextListOrderId(orders, cancelledId);
+              setSettledTransition({ orderId: cancelledId, kind: 'cancelled', nextOrderId });
+              void refreshSelectedOrder(cancelledId);
+            }
+          }
+          fetchOrders(undefined, { refreshLoadedPages: true });
+        }}
+      />
       {ConfirmDialog}
     </div>
   );

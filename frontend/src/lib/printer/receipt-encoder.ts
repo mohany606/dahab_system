@@ -110,6 +110,8 @@ export interface ReceiptOptions {
   arabicShaping?: boolean;
   /** Print a large "REPRINT" banner at the top so a reprinted receipt can't be mistaken for the original. */
   isReprint?: boolean;
+  /** Print the Arabic "متغير" banner when the order was modified after creation. */
+  isEdited?: boolean;
   /** Hide trailing .00 on printed amounts while keeping non-zero decimals. */
   trimDecimals?: boolean;
   /** Ordered receipt languages (primary first) resolved from policy. */
@@ -370,6 +372,7 @@ function buildReceiptEnvironment(
     showTableNumber: opts.showTableNumber,
     showLargeOrderNumber: opts.showLargeOrderNumber,
     isReprint: opts.isReprint,
+    isEdited: opts.isEdited,
     trimDecimals: opts.trimDecimals,
     languages,
   });
@@ -595,6 +598,17 @@ export function buildClassicReceiptBytes(
     printReprintBanner(
       enc,
       messages.reprintBanner,
+      warnings,
+      arabicShaping,
+      cols,
+      primaryLang,
+      useUnicode,
+      opts.capabilities,
+    );
+  if (messages?.editedBanner)
+    printReprintBanner(
+      enc,
+      { primary: messages.editedBanner.text },
       warnings,
       arabicShaping,
       cols,
@@ -1136,6 +1150,17 @@ export function buildCompactReceiptBytes(
     printReprintBanner(
       enc,
       messages.reprintBanner,
+      warnings,
+      arabicShaping,
+      cols,
+      primaryLang,
+      useUnicode,
+      opts.capabilities,
+    );
+  if (messages?.editedBanner)
+    printReprintBanner(
+      enc,
+      { primary: messages.editedBanner.text },
       warnings,
       arabicShaping,
       cols,

@@ -176,6 +176,16 @@ export function useCashSession() {
     };
   }, [fetchState, user?.id]);
 
+  // Refresh live expected cash when an order is paid, edited, or cancelled.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onOrderUpdated = () => {
+      void refresh();
+    };
+    window.addEventListener('flo:order-updated', onOrderUpdated);
+    return () => window.removeEventListener('flo:order-updated', onOrderUpdated);
+  }, [refresh]);
+
   const activeSession =
     (selectedSessionId !== null
       ? openSessions.find((s) => s.id === selectedSessionId)

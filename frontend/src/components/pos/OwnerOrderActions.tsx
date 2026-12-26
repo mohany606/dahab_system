@@ -17,7 +17,7 @@ import api from '@/lib/api';
 import AddonModal from '@/components/pos/AddonModal';
 import { useConfirm } from '@/hooks/use-confirm';
 import { useFormatCurrency } from '@/hooks/useFormatCurrency';
-import type { Addon, Product, ProductVariant } from '@/lib/types';
+import type { Addon, Bill, Order, Product, ProductVariant } from '@/lib/types';
 import OwnerOrderCancellation from '@/components/pos/OwnerOrderCancellation';
 import SecureOrderEditEditor from '@/components/pos/SecureOrderEditEditor';
 import {
@@ -27,12 +27,16 @@ import {
   finishSecureEditRequest,
   isStalePaidOrderEditPreview,
   isSupportedSecureEditStatus,
+  secureEditLineUnitTotal,
   tryBeginSecureEditRequest,
   type PendingPaidOrderEditPreview,
   type SecureEditLine,
   type SecurePaidOrderEditPreview,
   type UncertainPaidOrderEdit,
 } from '@/lib/secure-order-edit';
+import { generateBillHtml } from '@/lib/printer/web-print';
+import { printerService } from '@/lib/printer/PrinterService';
+import type { Language } from '@/lib/i18n/languages';
 import { useAuthStore } from '@/store/auth';
 import { tenantCan } from '@/lib/permissions';
 import {
@@ -99,24 +103,9 @@ interface SecureEditLookupItem {
 }
 
 interface SecureEditResponse {
-  order?: {
-    status?: string;
-    subtotal?: number;
-    discount_amount?: number;
-    tax_amount?: number;
-    total?: number;
-    items?: SecureEditLookupItem[];
-  };
-  bill?: {
-    id?: string | number;
-    subtotal?: number;
-    discount_amount?: number;
-    tax_amount?: number;
-    total?: number;
-    paid_amount?: number;
-    balance?: number;
-    payment_status?: string;
-  };
+  invoiceNumber?: string;
+  order?: Order & { items?: SecureEditLookupItem[] };
+  bill?: Bill;
 }
 
 export default function OwnerOrderActions() {
@@ -148,6 +137,11 @@ export default function OwnerOrderActions() {
   const [productSearch, setProductSearch] = useState('');
   const [products, setProducts] = useState<Product[]>([]);
   const [customizingProduct, setCustomizingProduct] = useState<Product | null>(null);
+  const [customizingLine, setCustomizingLine] = useState<SecureEditLine | null>(null);
+  const [savedReceiptBill, setSavedReceiptBill] = useState<Bill | null>(null);
+  const [receiptPreviewHtml, setReceiptPreviewHtml] = useState<string | null>(null);
+  const [printingReceipt, setPrintingReceipt] = useState(false);
+  const [printFeedback, setPrintFeedback] = useState<string | null>(null);
   const inFlightRef = useRef(false);
   const unresolvedPaidEditsRef = useRef(new Map<string, UncertainPaidOrderEdit>());
   const idempotencyRef = useRef<string | null>(null);
@@ -160,7 +154,7 @@ export default function OwnerOrderActions() {
     if (!lookupResult) return null;
     const subtotal = editLines
       .filter((line) => !line.removed)
-      .reduce((sum, line) => sum + line.quantity * line.unitPrice, 0);
+      .reduce((sum, line) => sum + line.quantity * secureEditLineUnitTotal(line), 0);
     const originalSubtotal = Number(lookupResult.bill.subtotal || 0);
     const discount = Number(lookupResult.bill.discountAmount || 0);
     const tax =
@@ -196,6 +190,10 @@ export default function OwnerOrderActions() {
     setAuthorizationOverride(null);
     setRenewPinOpen(false);
     setCustomizingProduct(null);
+    setCustomizingLine(null);
+    setSavedReceiptBill(null);
+    setReceiptPreviewHtml(null);
+    setPrintFeedback(null);
     idempotencyRef.current = null;
     dispatch({ type: 'operation-closed' });
   };
@@ -203,6 +201,9 @@ export default function OwnerOrderActions() {
   const invalidateEditPreview = () => {
     setFinancialPreview(null);
     setSaved(false);
+    setSavedReceiptBill(null);
+    setReceiptPreviewHtml(null);
+    setPrintFeedback(null);
     idempotencyRef.current = null;
   };
 
@@ -274,6 +275,65 @@ export default function OwnerOrderActions() {
     return idempotencyRef.current;
   };
 
+  const customizeExistingLine = (line: SecureEditLine) => {
+    const product = products.find((candidate) => String(candidate.id) === String(line.productId));
+    if (!product) {
+      setEditError(
+        locale.startsWith('ar')
+          ? 'تعذر تحميل خيارات هذا المنتج.'
+          : 'Options could not be loaded for this product.',
+      );
+      return;
+    }
+    setCustomizingLine(line);
+    setCustomizingProduct(product);
+  };
+
+  const saveCustomizedLine = (
+    product: Product,
+    quantity: number,
+    addons: Addon[],
+    specialInstructions: string,
+    variant: ProductVariant | null,
+  ) => {
+    if (!customizingLine) {
+      addProduct(product, quantity, addons, specialInstructions, variant);
+      return;
+    }
+    const targetKey = customizingLine.key;
+    invalidateEditPreview();
+    setEditLines((lines) =>
+      lines.map((line) =>
+        line.key === targetKey
+          ? {
+              ...line,
+              quantity,
+              unitPrice: variant ? Number(variant.price) : Number(product.price),
+              notes: specialInstructions || null,
+              variantId: variant?.id ?? null,
+              variantSelection: variant
+                ? {
+                    id: variant.id,
+                    name: variant.name,
+                    price: Number(variant.price),
+                    sku: variant.sku,
+                  }
+                : null,
+              addons: addons.map((addon) => ({
+                id: addon.id,
+                name: addon.name,
+                price: Number(addon.price),
+                quantity: Number(addon.quantity ?? 1),
+              })),
+              optionsEdited: true,
+            }
+          : line,
+      ),
+    );
+    setCustomizingLine(null);
+    setCustomizingProduct(null);
+  };
+
   const buildCurrentEditPayload = (authorization: string) => {
     const existingItems = editLines
       .filter((line) => line.existingId)
@@ -281,7 +341,22 @@ export default function OwnerOrderActions() {
         id: line.existingId!,
         productId: line.productId,
         quantity: line.quantity,
-        ...(line.notes !== line.originalNotes ? { specialInstructions: line.notes } : {}),
+        ...(line.notes !== line.originalNotes || line.optionsEdited
+          ? { specialInstructions: line.notes }
+          : {}),
+        ...(line.optionsEdited
+          ? {
+              variantId: line.variantId ?? null,
+              variantSelection: line.variantSelection ?? null,
+              modifierSelection: line.modifierSelection ?? null,
+              addons: line.addons
+                .filter((addon) => addon.id !== undefined && addon.id !== null)
+                .map((addon) => ({
+                  id: String(addon.id),
+                  quantity: addon.quantity ?? 1,
+                })),
+            }
+          : {}),
         removed: line.removed,
       }));
     const newItems = editLines
@@ -300,6 +375,35 @@ export default function OwnerOrderActions() {
           })),
       }));
     return buildSecureOrderEditPayload(authorization, existingItems, newItems);
+  };
+
+  const printUpdatedReceipt = async (billToPrint: Bill, auto = false) => {
+    if (!currentTenant || printingReceipt) return;
+    setPrintingReceipt(true);
+    setPrintFeedback(null);
+    const reservedWindow = !auto ? printerService.reserveBrowserPrintWindow() : undefined;
+    try {
+      const { usePrinterStore } = await import('@/hooks/usePrinter');
+      const printerState = usePrinterStore.getState();
+      if (auto && !printerState.hardwarePrinter && !printerService.isConnected) {
+        return;
+      }
+      await printerState.printBill(billToPrint, currentTenant, { isEdited: true }, reservedWindow);
+      setPrintFeedback(
+        locale.startsWith('ar')
+          ? 'تم إرسال الإيصال المعدّل (متغير) للطباعة.'
+          : 'Updated receipt (متغير) sent to printer.',
+      );
+    } catch {
+      if (reservedWindow && !reservedWindow.closed) reservedWindow.close();
+      setPrintFeedback(
+        locale.startsWith('ar')
+          ? 'تم حفظ التعديل، لكن تعذرت الطباعة التلقائية. يمكنك إعادة الطباعة أو عرض المعاينة أدناه.'
+          : 'Changes saved, but automatic printing failed. Use Print receipt or the preview below.',
+      );
+    } finally {
+      setPrintingReceipt(false);
+    }
   };
 
   const applyEditResponse = (result: unknown) => {
@@ -340,6 +444,52 @@ export default function OwnerOrderActions() {
             }))
         : editLines;
       setEditLines(refreshedItems);
+      const updatedOrderWithFlag: Order = {
+        ...response.order,
+        is_edited: true,
+      };
+      const billForPrint: Bill | null = response.bill
+        ? {
+            ...response.bill,
+            is_edited: true,
+            order: updatedOrderWithFlag,
+          }
+        : lookupResult
+          ? {
+              id: Number(lookupResult.bill.id) || 0,
+              bill_number: response.invoiceNumber ?? lookupResult.invoiceNumber,
+              order_id: Number(response.order.id) || Number(lookupResult.order.id),
+              subtotal: Number(response.order.subtotal ?? lookupResult.bill.subtotal),
+              tax_amount: Number(response.order.tax_amount ?? lookupResult.bill.taxAmount),
+              discount_amount: Number(
+                response.order.discount_amount ?? lookupResult.bill.discountAmount,
+              ),
+              service_charge: Number(response.order.service_charge ?? 0),
+              delivery_charge: Number(response.order.delivery_charge ?? 0),
+              packaging_charge: Number(response.order.packaging_charge ?? 0),
+              total: Number(response.order.total ?? lookupResult.bill.total),
+              paid_amount: Number(lookupResult.bill.paidAmount),
+              balance: Number(lookupResult.bill.balance),
+              payment_status: lookupResult.bill.paymentStatus as Bill['payment_status'],
+              payment_details: null,
+              is_edited: true,
+              order: updatedOrderWithFlag,
+            }
+          : null;
+      setSavedReceiptBill(billForPrint);
+      if (billForPrint && currentTenant) {
+        try {
+          const html = generateBillHtml(billForPrint, currentTenant, {
+            isEdited: true,
+            showLargeOrderNumber: true,
+            language: (locale.startsWith('ar') ? 'ar' : 'en') as Language,
+          });
+          setReceiptPreviewHtml(html);
+        } catch {
+          setReceiptPreviewHtml(null);
+        }
+        void printUpdatedReceipt(billForPrint, true);
+      }
       setLookupResult((prev) => {
         if (!prev) return prev;
         return {
@@ -926,13 +1076,17 @@ export default function OwnerOrderActions() {
                       formatCurrency={fmt}
                       onQuantityChange={updateLineQuantity}
                       onNotesChange={updateLineNotes}
+                      onCustomizeLine={customizeExistingLine}
                       onRemove={removeLine}
                       onProductSearchChange={setProductSearch}
-                      onSelectProduct={(product) =>
-                        product.variants?.length || product.addon_group_ids?.length
-                          ? setCustomizingProduct(product)
-                          : addProduct(product, 1, [], '', null)
-                      }
+                      onSelectProduct={(product) => {
+                        setCustomizingLine(null);
+                        if (product.variants?.length || product.addon_group_ids?.length) {
+                          setCustomizingProduct(product);
+                        } else {
+                          addProduct(product, 1, [], '', null);
+                        }
+                      }}
                     />
                   ) : (
                     <div className="space-y-1 text-sm">
@@ -947,6 +1101,51 @@ export default function OwnerOrderActions() {
                         </div>
                       ))}
                     </div>
+                  )}
+                </div>
+              )}
+              {saved && (receiptPreviewHtml || printFeedback) && (
+                <div
+                  className="space-y-2 rounded-md border p-3"
+                  data-testid="secure-order-edit-receipt-preview"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold">
+                      {locale.startsWith('ar')
+                        ? 'معاينة الإيصال المعدّل (متغير)'
+                        : 'Updated receipt preview (متغير)'}
+                    </span>
+                    {savedReceiptBill && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        disabled={printingReceipt}
+                        onClick={() => void printUpdatedReceipt(savedReceiptBill, false)}
+                        data-testid="secure-order-edit-print-receipt"
+                      >
+                        {printingReceipt
+                          ? tCommon('loading')
+                          : locale.startsWith('ar')
+                            ? 'طباعة الإيصال'
+                            : 'Print receipt'}
+                      </Button>
+                    )}
+                  </div>
+                  {printFeedback && (
+                    <p role="status" className="text-xs text-muted-foreground">
+                      {printFeedback}
+                    </p>
+                  )}
+                  {receiptPreviewHtml && (
+                    <iframe
+                      title={
+                        locale.startsWith('ar') ? 'معاينة الإيصال المعدّل' : 'Updated receipt preview'
+                      }
+                      srcDoc={receiptPreviewHtml}
+                      className="h-80 w-full rounded border bg-white"
+                      sandbox="allow-same-origin"
+                    />
                   )}
                 </div>
               )}
@@ -1035,8 +1234,37 @@ export default function OwnerOrderActions() {
           product={customizingProduct}
           currency={currentTenant?.currency ?? ''}
           country={currentTenant?.country}
-          onAdd={addProduct}
-          onClose={() => setCustomizingProduct(null)}
+          initialQuantity={customizingLine ? customizingLine.quantity : 1}
+          initialVariant={
+            customizingLine?.variantId
+              ? (customizingProduct.variants?.find(
+                  (v) => String(v.id) === String(customizingLine.variantId),
+                ) ?? null)
+              : null
+          }
+          initialAddons={
+            customizingLine
+              ? customizingLine.addons.map((addon) => ({
+                  id: String(addon.id ?? ''),
+                  name: addon.name,
+                  price: Number(addon.price ?? 0),
+                  quantity: Number(addon.quantity ?? 1),
+                  addon_group_id: '',
+                  track_inventory: false,
+                  stock_quantity: 0,
+                  low_stock_threshold: 0,
+                  is_active: true,
+                  sort_order: 0,
+                }))
+              : []
+          }
+          initialInstructions={customizingLine?.notes ?? ''}
+          mode={customizingLine ? 'edit' : 'add'}
+          onAdd={saveCustomizedLine}
+          onClose={() => {
+            setCustomizingLine(null);
+            setCustomizingProduct(null);
+          }}
         />
       )}
       {ConfirmDialog}

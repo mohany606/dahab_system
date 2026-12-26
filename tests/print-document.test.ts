@@ -1599,4 +1599,121 @@ console.log('\n▶ Large bold Order Number banner on customer receipts');
   ok('raster divider lines are drawn as full-width dashes');
 }
 
+// ---------------------------------------------------------------------------
+// 8. Edited-order receipt & KOT Arabic "متغير" banner and original order number
+// ---------------------------------------------------------------------------
+
+console.log('\n▶ Edited-order Arabic "متغير" badge on receipts and KOT');
+{
+  const { order, bill, business } = buildParityFixtures();
+  const editedOrder = { ...order, order_number: 'ORD-EDIT-42', is_edited: true };
+  const editedBill = { ...bill, is_edited: true };
+
+  const classicData = buildBillPrintData(
+    editedOrder,
+    editedBill,
+    { ...business, show_large_order_number: false },
+    false,
+  );
+  const classicDoc = buildBillDocument(classicData, makeContext());
+  const classicMessages = getBlock(classicDoc, 'message');
+  assert.equal(
+    classicMessages?.editedBanner?.text,
+    'متغير',
+    'PrintDocument carries Arabic متغير editedBanner',
+  );
+  assert.equal(classicMessages?.editedBanner?.direction, 'rtl', 'editedBanner direction is RTL');
+
+  const classicLines = renderBillDocumentToClassicLines(classicDoc, {
+    columns: 42,
+    language: 'en',
+    locale: 'en-US',
+    currency: 'EGP',
+    currencySymbol: 'EGP',
+    trimDecimals: false,
+    useUnicode: true,
+    arabicShaping: true,
+    cutMode: 'full',
+  });
+  assert.ok(
+    classicLines.some((line) => line.includes('متغير')),
+    'classic thermal receipt renders Arabic متغير banner',
+  );
+  assert.ok(
+    classicLines.some((line) => line.includes('#ORD-EDIT-42')),
+    'classic thermal receipt displays original order number for edited orders',
+  );
+
+  const compactLines = renderBillDocumentToCompactLines(classicDoc, {
+    columns: 42,
+    language: 'en',
+    locale: 'en-US',
+    currency: 'EGP',
+    currencySymbol: 'EGP',
+    trimDecimals: false,
+    useUnicode: true,
+    arabicShaping: true,
+    cutMode: 'full',
+  });
+  assert.ok(
+    compactLines.some((line) => line.includes('متغير')),
+    'compact thermal receipt renders Arabic متغير banner',
+  );
+  assert.ok(
+    compactLines.some((line) => line.includes('#ORD-EDIT-42')),
+    'compact thermal receipt displays original order number for edited orders',
+  );
+
+  const { buildKotPrintData, renderKotDocumentToLines } = require('../main/printers/document-kot');
+  const kotDoc = buildKotDocument(
+    buildKotPrintData(editedOrder, editedOrder.items, 'Juice Bar'),
+    makeContext({ languages: ['ar'], baseDirection: 'rtl' }),
+  );
+  const kotLines = renderKotDocumentToLines(kotDoc, {
+    columns: 42,
+    language: 'ar',
+    useUnicode: true,
+    arabicShaping: true,
+    cutMode: 'full',
+  });
+  assert.ok(
+    kotLines.some((line) => line.includes('متغير')),
+    'KOT thermal ticket renders Arabic متغير banner',
+  );
+  assert.ok(
+    kotLines.some((line) => line.includes('ORD-EDIT-42')),
+    'KOT thermal ticket keeps original order number',
+  );
+  ok('backend classic, compact, and KOT renderers display متغير and original order number');
+
+  // Verify frontend HTML bill & KOT renderers keep Arabic cursive joining intact (letter-spacing: normal, dir="rtl")
+  const webPrintSource = fs.readFileSync(
+    path.resolve(__dirname, '../frontend/src/lib/printer/web-print.ts'),
+    'utf8',
+  );
+  assert.match(
+    webPrintSource,
+    /\.edited-banner\s*\{[^}]*letter-spacing:\s*normal[^}]*direction:\s*rtl[^}]*unicode-bidi:\s*isolate/,
+    'HTML bill .edited-banner preserves Arabic letter joining with letter-spacing: normal and RTL isolation',
+  );
+  assert.match(
+    webPrintSource,
+    /<div class="edited-banner" dir="rtl" lang="ar">/,
+    'HTML bill renders editedBanner with dir="rtl" lang="ar"',
+  );
+
+  const kotWebSource = fs.readFileSync(
+    path.resolve(__dirname, '../frontend/src/lib/printer/kot-web-print.ts'),
+    'utf8',
+  );
+  assert.match(
+    kotWebSource,
+    /class="kot-edited-banner" dir="rtl" lang="ar"[^>]*letter-spacing:normal/,
+    'HTML KOT renders Arabic متغير banner with dir="rtl" lang="ar" and letter-spacing:normal',
+  );
+  ok(
+    'frontend HTML receipt and KOT layouts render Arabic متغير with RTL isolation and connected letter-spacing',
+  );
+}
+
 console.log(`\nPrintDocument unit tests: ${passed} checks passed.`);

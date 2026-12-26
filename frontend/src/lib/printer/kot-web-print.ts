@@ -4,7 +4,12 @@ import type { Order } from '@/lib/types';
 import { LANGUAGES, getLanguageDirection, type Language } from '@/lib/i18n/languages';
 import { awaitPrintPolicyBootstrap } from '@/lib/print-policy-bootstrap';
 import { defaultPrintLanguagePolicy, resolveKotLanguage } from '@print/policy';
-import { directionalText, isKotItemPending, type DirectionalText } from '@print/document';
+import {
+  directionalText,
+  EDITED_ORDER_BADGE_AR,
+  isKotItemPending,
+  type DirectionalText,
+} from '@print/document';
 import { containsRtlScript } from '@print/direction';
 import { normalizePrinterTextSize, type PrinterTextSize } from '@print/text-size';
 import type { TextDirection } from '@print/types';
@@ -28,6 +33,8 @@ export interface KotWebPrintOptions {
   timezone?: string;
   /** Print the Order Number in a large bold callout banner on KOT. Default: true */
   showLargeOrderNumber?: boolean;
+  /** Show the Arabic "متغير" banner when the order was modified after creation. */
+  isEdited?: boolean;
 }
 
 /** Resolve the KOT ticket language: fixed policy language or the UI language. */
@@ -238,9 +245,11 @@ export function generateKotHtml(order: Order, opts: KotWebPrintOptions = {}): st
           .join('')
       : `<div style="margin:${padding} 0;">${escapeHtml(tr('print.kot.noPendingItems'))}</div>`;
 
+  const isEdited = opts.isEdited === true || order.is_edited === true;
   return `
     <div class="kot-container" lang="${escapeHtml(locale)}" dir="${base}" style="width:100%;max-width:${paperWidthCss};min-width:0;box-sizing:border-box;overflow-wrap:anywhere;word-break:break-word;text-align:start;padding:${padding};font-family:${fontFamily};font-size:${fontSize};line-height:1.4;color:#000;font-weight:600;">
       <h2 style="margin:0 0 ${padding} 0;font-size:${headingFontSize};text-align:center;color:#000;font-weight:700;">${escapeHtml(tr('print.kot.banner'))}</h2>
+      ${isEdited ? `<div class="kot-edited-banner" dir="rtl" lang="ar" style="direction:rtl;unicode-bidi:isolate;letter-spacing:normal;font-family:'Noto Naskh Arabic',Tahoma,'Segoe UI',Arial,sans-serif;font-size:1.35em;font-weight:800;text-align:center;border:2px solid #000;padding:4px 8px;margin:4px 0;">${escapeHtml(EDITED_ORDER_BADGE_AR)}</div>` : ''}
       ${showLargeOrderNumber && cleanOrderNumber.length > 0 ? `<div class="kot-order-banner" dir="ltr" style="direction:ltr;unicode-bidi:isolate;font-size:1.5em;font-weight:800;text-align:center;border:2px solid #000;padding:4px 8px;margin:4px 0;">#${escapeHtml(cleanOrderNumber)}</div>` : ''}
       ${stationName ? `<p style="margin:2px 0;">${escapeHtml(tr('print.kot.station'))}: ${directionalValue(directionalText(stationName, base), base)}</p>` : ''}
       <p style="margin:2px 0;font-weight:bold;">${formatOrderNumberLabel(tr('pos.orderNumber'), orderNumber, base)}</p>

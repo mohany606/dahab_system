@@ -136,8 +136,10 @@ export function buildBillPrintData(
     safePrinterText(String(value ?? '').replace(/[\r\n\t]+/g, ' '));
   const safeMultiline = (value: unknown): string => safeMultilinePrinterText(String(value ?? ''));
   const resolvedContact = resolveOrderDeliveryContact(order, bill?.customer);
+  const isEdited = Boolean(order?.is_edited || bill?.is_edited);
   return {
     isReprint,
+    ...(isEdited ? { isEdited: true } : {}),
     order: {
       orderNumber: safeLine(order?.order_number),
       createdAt: String(order?.created_at ?? ''),
@@ -677,8 +679,14 @@ export function renderBillDocumentToClassicLines(
         segment.main.push(dash);
         segment.sourceLines.main.push(dash);
         segment.sourceControlLines.main.push(dash);
+        const hasEditedBanner = Boolean(
+          document.blocks.find((b) => b.kind === 'message')?.editedBanner,
+        );
         const cleanOrderNumber = block.orderNumber?.text.trim().replace(/^#/, '') ?? '';
-        if (block.showLargeOrderNumber === true && cleanOrderNumber.length > 0) {
+        if (
+          (block.showLargeOrderNumber === true || hasEditedBanner) &&
+          cleanOrderNumber.length > 0
+        ) {
           const orderBannerText = `#${cleanOrderNumber}`;
           const layout = layoutStyledUnit(
             { text: orderBannerText, widthMultiplier: 2, field: 'order number banner' },
@@ -1114,6 +1122,22 @@ export function renderBillDocumentToClassicLines(
             languages: document.languages,
             capabilities: options.capabilities,
           });
+          segment.pre.push(...bannerLines);
+          segment.sourceLines.pre.push(
+            ...bannerLines.map((line) => line.replace(/\{[^}]+\}/g, '')),
+          );
+          segment.sourceControlLines.pre.push(...bannerLines);
+        }
+        if (block.editedBanner) {
+          const bannerLines = classicBannerLines(
+            { primary: block.editedBanner.text },
+            {
+              logicalColumns: cols,
+              direction: 'rtl',
+              languages: document.languages,
+              capabilities: options.capabilities,
+            },
+          );
           segment.pre.push(...bannerLines);
           segment.sourceLines.pre.push(
             ...bannerLines.map((line) => line.replace(/\{[^}]+\}/g, '')),

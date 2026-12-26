@@ -296,6 +296,22 @@ function getDefaultPrinter(db: ReturnType<typeof getDatabase>): DefaultPrinter |
     | undefined;
 }
 
+function hasOrderBeenEdited(db: ReturnType<typeof getDatabase>, orderId: unknown): boolean {
+  if (orderId === undefined || orderId === null || String(orderId).trim() === '') return false;
+  try {
+    const row = db
+      .prepare(
+        `SELECT 1 AS edited FROM order_audit_log
+         WHERE order_id = ? AND action IN ('order_edited', 'item_edited')
+         LIMIT 1`,
+      )
+      .get(orderId) as { edited?: number } | undefined;
+    return row?.edited === 1;
+  } catch {
+    return false;
+  }
+}
+
 // Hydrates order items with add-ons from normalized order_item_addons.
 export function getEffectiveOrderItems(db: any, orderId: string): any[] {
   return attachEffectiveAddons(
@@ -1131,7 +1147,14 @@ router.post(
       });
     }
     try {
-      const { billId, orderId, useUnicode = false, isReprint = false, preview = false } = req.body;
+      const {
+        billId,
+        orderId,
+        useUnicode = false,
+        isReprint = false,
+        isEdited = false,
+        preview = false,
+      } = req.body;
       // Renderer's global "Arabic/Persian shaping" setting (#437). Only an
       // explicit boolean overrides the printer profile's declared capability.
       const arabicShapingOverride =
@@ -1222,6 +1245,10 @@ router.post(
           payment_details: null,
         };
       }
+
+      const orderEdited = isEdited === true || hasOrderBeenEdited(db, order.id);
+      order.is_edited = orderEdited;
+      bill.is_edited = orderEdited;
 
       // Fetch table info
       if (order.table_id && !order.table) {
@@ -1503,7 +1530,7 @@ router.post(
       });
     }
     try {
-      const { orderId, stationName, items, useUnicode = false } = req.body;
+      const { orderId, stationName, items, useUnicode = false, isEdited = false } = req.body;
       // Global text shaping setting; explicit boolean overrides printer profile capability.
       const arabicShapingOverride =
         typeof req.body?.arabicShaping === 'boolean' ? req.body.arabicShaping : undefined;
@@ -1574,6 +1601,7 @@ router.post(
       }
       order.show_large_order_number =
         tenantSettingValue(db, 'bill_show_large_order_number') !== 'false';
+      order.is_edited = isEdited === true || hasOrderBeenEdited(db, order.id);
 
       // Specific station prints one ticket; unassigned item overrides route by station.
       let success = true;

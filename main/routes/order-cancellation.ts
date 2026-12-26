@@ -30,6 +30,7 @@ type Database = ReturnType<typeof getDatabase>;
 
 interface CancellationOrderRow extends Record<string, unknown> {
   id: number;
+  order_number?: string | null;
   status: string;
   table_id: string | null;
   release_status?: string | null;
@@ -48,7 +49,7 @@ interface CancellationBillRow extends Record<string, unknown> {
 
 interface CancellationSnapshot {
   order: CancellationOrderRow;
-  bill: CancellationBillRow;
+  bill: CancellationBillRow | null;
   items: OrderItemRow[];
   refundAmountMinor: number;
   currency: string;
@@ -137,7 +138,7 @@ function cancellationReplay(
   }
 }
 
-function reversalLines(value: string | null, factor: number, paid: number) {
+function reversalLines(db: Database, value: string | null, factor: number, paid: number) {
   let lines: unknown;
   try {
     lines = JSON.parse(value ?? 'null');
@@ -148,18 +149,30 @@ function reversalLines(value: string | null, factor: number, paid: number) {
   if (!Array.isArray(lines) || !lines.length) throw invalid();
   const totals = new Map<string, number>();
   for (const line of lines) {
-    const method = line?.method;
+    const rawMethod = line?.method;
     const amount = Math.round(Number(line?.amount) * factor);
     if (
-      typeof method !== 'string' ||
-      !method.trim() ||
-      method.length > 60 ||
+      typeof rawMethod !== 'string' ||
+      !rawMethod.trim() ||
+      rawMethod.length > 60 ||
       !Number.isSafeInteger(amount) ||
       amount <= 0 ||
-      (!['cash', 'card', 'wallet'].includes(method) &&
+      (!['cash', 'card', 'wallet'].includes(rawMethod) &&
         !Number.isSafeInteger(line.payment_method_id))
     )
       throw invalid();
+    let method = rawMethod;
+    if (rawMethod === 'custom' && Number.isSafeInteger(line.payment_method_id)) {
+      const configured = db
+        .prepare('SELECT name FROM payment_methods WHERE id = ?')
+        .get(line.payment_method_id) as { name?: string } | undefined;
+      if (configured?.name && configured.name.trim()) {
+        method = configured.name.trim();
+      }
+    }
+    if (isCashTender(db, line)) {
+      method = 'cash';
+    }
     totals.set(method, (totals.get(method) ?? 0) + amount);
   }
   if ([...totals.values()].reduce((a, b) => a + b, 0) !== paid) throw invalid();
@@ -182,30 +195,38 @@ function getCancellationSnapshot(
   const bills = db
     .prepare('SELECT * FROM bills WHERE order_id = ? ORDER BY id')
     .all(orderId) as CancellationBillRow[];
-  if (bills.length !== 1 || bills[0].split_group_id) {
+  if (bills.length > 1 || (bills.length === 1 && bills[0].split_group_id)) {
     throw httpError('Cancellation requires one unsplit bill', 409, 'unsupported_order_billing');
   }
-  const bill = bills[0];
+  const bill = bills[0] ?? null;
   const currency = getTenantCurrency(db);
   const minorFactor = getCurrencyMinorUnitFactor(currency);
-  const paidMinor = Math.round(Number(bill.paid_amount || 0) * minorFactor);
-  const totalMinor = Math.round(Number(bill.total || 0) * minorFactor);
-  const balanceMinor = Math.round(Number(bill.balance || 0) * minorFactor);
-  if (![paidMinor, totalMinor, balanceMinor].every(Number.isSafeInteger)) {
-    throw httpError('Bill amounts are invalid', 409, 'unsupported_order_billing');
-  }
 
-  const refundSummary = db
-    .prepare(
-      `
+  let refundSummary: { count: number; refunded: number } = { count: 0, refunded: 0 };
+  let correction: { billId: number; kind: string; amount: number } | undefined;
+  let reversals: CancellationSnapshot['reversals'] = [];
+  let refundAmountMinor = 0;
+  let cashSessionId: number | null = null;
+
+  if (bill) {
+    const paidMinor = Math.round(Number(bill.paid_amount || 0) * minorFactor);
+    const totalMinor = Math.round(Number(bill.total || 0) * minorFactor);
+    const balanceMinor = Math.round(Number(bill.balance || 0) * minorFactor);
+    if (![paidMinor, totalMinor, balanceMinor].every(Number.isSafeInteger)) {
+      throw httpError('Bill amounts are invalid', 409, 'unsupported_order_billing');
+    }
+
+    refundSummary = db
+      .prepare(
+        `
       SELECT COUNT(*) AS count, COALESCE(SUM(amount_cents), 0) AS refunded
       FROM refunds WHERE bill_id = ?
     `,
-    )
-    .get(bill.id) as { count: number; refunded: number };
-  const correction = db
-    .prepare(
-      `
+      )
+      .get(bill.id) as { count: number; refunded: number };
+    correction = db
+      .prepare(
+        `
       SELECT CASE WHEN json_valid(details_json) THEN json_extract(details_json, '$.bill_id') END AS billId,
         CASE WHEN json_valid(details_json) THEN json_extract(details_json, '$.adjustment_type') END AS kind,
         CASE WHEN json_valid(details_json) THEN json_extract(details_json, '$.amount_minor') END AS amount
@@ -213,74 +234,72 @@ function getCancellationSnapshot(
       WHERE order_id = ? AND action = 'paid_order_edit_adjusted'
       LIMIT 1
     `,
-    )
-    .get(orderId) as { billId: number; kind: string; amount: number } | undefined;
+      )
+      .get(orderId) as { billId: number; kind: string; amount: number } | undefined;
 
-  let reversals: CancellationSnapshot['reversals'] = [];
-  let refundAmountMinor = 0;
-  let cashSessionId: number | null = null;
-  if (bill.payment_status === 'unpaid' && paidMinor === 0 && Number(refundSummary.count) === 0) {
-    if (Number(refundSummary.refunded) !== 0) {
-      throw httpError('Order bill has prior refunds', 409, 'unsupported_order_billing');
-    }
-  } else if (
-    bill.payment_status === 'paid' &&
-    totalMinor === 0 &&
-    paidMinor === 0 &&
-    balanceMinor === 0 &&
-    Number(refundSummary.count) === 0 &&
-    Number(refundSummary.refunded) === 0
-  ) {
-    // Zero-total settled invoices (e.g. Free/Comp or 100% discount) cancel cleanly without a refund.
-  } else if (bill.payment_status === 'paid') {
-    if (
-      (correction &&
-        (Number(correction.billId) !== bill.id ||
-          !['collect', 'refund', 'none'].includes(correction.kind))) ||
-      (correction?.kind === 'refund'
-        ? refundSummary.count !== 1 ||
-          correction.amount !== refundSummary.refunded ||
-          correction.amount <= 0
-        : refundSummary.count !== 0) ||
-      totalMinor <= 0 ||
-      paidMinor - refundSummary.refunded !== totalMinor ||
-      balanceMinor !== 0
+    if (bill.payment_status === 'unpaid' && paidMinor === 0 && Number(refundSummary.count) === 0) {
+      if (Number(refundSummary.refunded) !== 0) {
+        throw httpError('Order bill has prior refunds', 409, 'unsupported_order_billing');
+      }
+    } else if (
+      bill.payment_status === 'paid' &&
+      totalMinor === 0 &&
+      paidMinor === 0 &&
+      balanceMinor === 0 &&
+      Number(refundSummary.count) === 0 &&
+      Number(refundSummary.refunded) === 0
     ) {
+      // Zero-total settled invoices (e.g. Free/Comp or 100% discount) cancel cleanly without a refund.
+    } else if (bill.payment_status === 'paid') {
+      if (
+        (correction &&
+          (Number(correction.billId) !== bill.id ||
+            !['collect', 'refund', 'none'].includes(correction.kind))) ||
+        (correction?.kind === 'refund'
+          ? refundSummary.count !== 1 ||
+            correction.amount !== refundSummary.refunded ||
+            correction.amount <= 0
+          : refundSummary.count !== 0) ||
+        totalMinor <= 0 ||
+        paidMinor - refundSummary.refunded !== totalMinor ||
+        balanceMinor !== 0
+      ) {
+        throw httpError(
+          'Paid cancellation requires a fully reconciled invoice',
+          409,
+          'unsupported_paid_order',
+        );
+      }
+      reversals = reversalLines(db, bill.payment_details, minorFactor, paidMinor);
+      if (refundSummary.refunded) {
+        // Paid edits only return cash; reverse the remaining collection, not the original gross.
+        if (
+          reversals.length !== 1 ||
+          reversals[0].method !== 'cash' ||
+          !db
+            .prepare(
+              "SELECT 1 FROM refunds WHERE bill_id = ? AND method = 'cash' AND order_item_id IS NULL",
+            )
+            .get(bill.id)
+        ) {
+          throw httpError('Cannot reconcile prior return', 409, 'unsupported_paid_order');
+        }
+        reversals[0].amountCents = totalMinor;
+      }
+      const refundable = getRefundableBalance(db, bill.id, currency);
+      if (refundable.refundableCents !== totalMinor) {
+        throw httpError('Invoice refundable amount has changed', 409, 'unsupported_paid_order');
+      }
+      requireOpenSessionForCashTender(db, reversals, actorId);
+      cashSessionId = getOpenSession(db, actorId)?.id ?? NO_CASH_SESSION_ID;
+      refundAmountMinor = refundable.refundableCents;
+    } else {
       throw httpError(
-        'Paid cancellation requires a fully reconciled invoice',
+        'Cancellation does not support partial payments or previously refunded invoices',
         409,
-        'unsupported_paid_order',
+        'unsupported_order_billing',
       );
     }
-    reversals = reversalLines(bill.payment_details, minorFactor, paidMinor);
-    if (refundSummary.refunded) {
-      // Paid edits only return cash; reverse the remaining collection, not the original gross.
-      if (
-        reversals.length !== 1 ||
-        reversals[0].method !== 'cash' ||
-        !db
-          .prepare(
-            "SELECT 1 FROM refunds WHERE bill_id = ? AND method = 'cash' AND order_item_id IS NULL",
-          )
-          .get(bill.id)
-      ) {
-        throw httpError('Cannot reconcile prior return', 409, 'unsupported_paid_order');
-      }
-      reversals[0].amountCents = totalMinor;
-    }
-    const refundable = getRefundableBalance(db, bill.id, currency);
-    if (refundable.refundableCents !== totalMinor) {
-      throw httpError('Invoice refundable amount has changed', 409, 'unsupported_paid_order');
-    }
-    requireOpenSessionForCashTender(db, reversals, actorId);
-    cashSessionId = getOpenSession(db, actorId)?.id ?? NO_CASH_SESSION_ID;
-    refundAmountMinor = refundable.refundableCents;
-  } else {
-    throw httpError(
-      'Cancellation does not support partial payments or previously refunded invoices',
-      409,
-      'unsupported_order_billing',
-    );
   }
 
   const items = db
@@ -373,8 +392,9 @@ router.post(
         const minorFactor = getCurrencyMinorUnitFactor(state.currency);
         return {
           orderId,
-          invoiceNumber: state.bill.bill_number,
-          paymentStatus: state.bill.payment_status,
+          orderNumber: String(state.order.order_number || ''),
+          invoiceNumber: state.bill?.bill_number ?? null,
+          paymentStatus: state.bill?.payment_status ?? 'unpaid',
           reversals: state.reversals.map((line) => ({ ...line, cash: isCashTender(db, line) })),
           refundAmount: state.refundAmountMinor / minorFactor,
           refundAmountMinor: state.refundAmountMinor,
@@ -509,7 +529,7 @@ router.post(
         ).run(timestamp, orderId, ...ACTIVE_ITEM_STATUSES);
 
         const refunds: Record<string, unknown>[] = [];
-        if (state.refundAmountMinor > 0) {
+        if (state.bill && state.refundAmountMinor > 0) {
           reversing = true;
           for (const [index, line] of state.reversals.entries()) {
             const refundIdempotencyKey = `order-cancel-${createHash('sha256')
@@ -549,7 +569,7 @@ router.post(
             refunds.push(refundResult.refund);
           }
           reversing = false;
-        } else {
+        } else if (state.bill) {
           const billUpdate = db.prepare(`
             UPDATE bills SET payment_status = 'cancelled', updated_at = ?
             WHERE id = ?
@@ -589,8 +609,8 @@ router.post(
             secure_cancel: true,
             initiating_cashier_id: actorId,
             authorizing_owner_id: owner.id,
-            invoice_number: state.bill.bill_number,
-            bill_id: state.bill.id,
+            invoice_number: state.bill?.bill_number ?? null,
+            bill_id: state.bill?.id ?? null,
             refund_amount_minor: state.refundAmountMinor,
             refund_ids: refunds.map((row) => row.id),
             ...(refund?.id != null ? { refund_id: refund.id } : {}),
@@ -600,10 +620,12 @@ router.post(
         });
 
         const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
-        const bill = db.prepare('SELECT * FROM bills WHERE id = ?').get(state.bill.id);
+        const bill = state.bill
+          ? db.prepare('SELECT * FROM bills WHERE id = ?').get(state.bill.id)
+          : null;
         const response = {
           order,
-          invoiceNumber: state.bill.bill_number,
+          invoiceNumber: state.bill?.bill_number ?? null,
           bill,
           refund,
           refunds,

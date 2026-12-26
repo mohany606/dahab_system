@@ -58,6 +58,7 @@ export interface BillBusinessOptions {
   showTableNumber?: boolean;
   showLargeOrderNumber?: boolean;
   isReprint?: boolean;
+  isEdited?: boolean;
 }
 
 export function resolveDeliveryContact(
@@ -216,8 +217,11 @@ export function buildBillPrintData(bill: Bill, opts: BillBusinessOptions = {}): 
 
   const showTaxId = opts.includeTaxId === true && !!opts.taxRegistrationNumber;
 
+  const isEdited = opts.isEdited === true || Boolean(bill.is_edited || order?.is_edited);
+
   return {
     isReprint: opts.isReprint === true,
+    ...(isEdited ? { isEdited: true } : {}),
     order: {
       orderNumber: String(order?.order_number ?? ''),
       createdAt: String(order?.created_at ?? ''),
@@ -367,6 +371,7 @@ export function buildFrontendKotDocument(
     language: string;
     timezone?: string;
     showLargeOrderNumber?: boolean;
+    isEdited?: boolean;
   },
 ): KotDocument {
   const orderShape = order as Order & {
@@ -408,6 +413,7 @@ export function buildFrontendKotDocument(
     ...(typeof opts.showLargeOrderNumber === 'boolean'
       ? { showLargeOrderNumber: opts.showLargeOrderNumber }
       : {}),
+    ...(opts.isEdited === true || order.is_edited === true ? { isEdited: true } : {}),
     order: {
       orderNumber: String(order.order_number ?? ''),
       createdAt: String(order.created_at ?? ''),

@@ -2767,9 +2767,22 @@ function preparePaymentBatch(
     bodyCustomerId === undefined || bodyCustomerId === null || bodyCustomerId === ''
       ? null
       : String(bodyCustomerId);
-  const order = db.prepare('SELECT customer_id FROM orders WHERE id = ?').get(bill.order_id) as
-    | { customer_id?: string | number | null }
+  const order = db
+    .prepare('SELECT customer_id, status FROM orders WHERE id = ?')
+    .get(bill.order_id) as
+    | { customer_id?: string | number | null; status?: string | null }
     | undefined;
+  if (
+    bill.payment_status === 'cancelled' ||
+    order?.status === 'cancelled' ||
+    order?.status === 'voided'
+  ) {
+    throw paymentValidationError(
+      'Cannot accept payment on a cancelled order or bill',
+      'bill_cancelled',
+      409,
+    );
+  }
   const associatedCustomerId = bill.customer_id || order?.customer_id || null;
   if (
     requestedCustomerId &&

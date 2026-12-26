@@ -33,6 +33,8 @@ const {
 const { getJWTSecret } = require('../main/routes/auth');
 const { orderRoutes } = require('../main/routes/orders');
 const { billRoutes } = require('../main/routes/bills');
+const { ownerPinRoutes } = require('../main/routes/owner-pin');
+const { printerRoutes } = require('../main/routes/printers');
 const { createOwnerPinAuthorization } = require('../main/services/owner-pin-authorization');
 const { paymentMethodBreakdown } = require('../main/services/payment-method-breakdown');
 
@@ -109,7 +111,12 @@ async function main() {
     VALUES ('INV-SECURE-1', ?, 200, 200, 0, 200, 'unpaid', ?, ?)
   `).run(orderId, now(), now());
 
-  const app = createApp({ '/api/orders': orderRoutes, '/api/bills': billRoutes });
+  const app = createApp({
+    '/api/orders': orderRoutes,
+    '/api/bills': billRoutes,
+    '/api/owner-pin': ownerPinRoutes,
+    '/api/printers': printerRoutes,
+  });
   const { baseUrl, server } = await startServer(app);
   const cashier = authHeader('cashier-edit', 'cashier', 'cashier-session-edit');
   const grant = (targetOrderId = orderId) =>
@@ -1141,6 +1148,237 @@ async function main() {
       } finally {
         db.prepare("UPDATE users SET is_active = 1 WHERE id = 'owner-edit'").run();
       }
+    }
+
+    // Complete edit-meals flow: invalid PIN leaves DB untouched; valid PIN authorizes
+    // variant + addon + quantity edit; existing addons survive quantity edits; receipt prints
+    // original order number + Arabic "متغير" marker.
+    {
+      const ts = now();
+      db.prepare(`
+        INSERT INTO products (id, category_id, name, price, tax_type, is_active, sort_order, track_inventory, stock_quantity, created_at, updated_at)
+        VALUES ('prod-juice', 'cat-edit', 'Mango Juice', 50, 'none', 1, 3, 1, 40, ?, ?)
+      `).run(ts, ts);
+      db.prepare(`
+        INSERT INTO product_variants (id, product_id, name, price, is_active, sort_order, track_inventory, stock_quantity, created_at, updated_at)
+        VALUES
+          ('var-small', 'prod-juice', 'Small', 50, 1, 1, 1, 20, ?, ?),
+          ('var-large', 'prod-juice', 'Large', 80, 1, 2, 1, 20, ?, ?)
+      `).run(ts, ts, ts, ts);
+      db.prepare(`
+        INSERT INTO addon_groups (id, name, is_active, sort_order, created_at, updated_at)
+        VALUES ('grp-toppings', 'Toppings', 1, 1, ?, ?)
+      `).run(ts, ts);
+      db.prepare(`
+        INSERT INTO addons (id, addon_group_id, name, price, is_active, sort_order, track_inventory, stock_quantity, created_at, updated_at)
+        VALUES ('addon-honey', 'grp-toppings', 'Extra Honey', 15, 1, 1, 1, 30, ?, ?)
+      `).run(ts, ts);
+      db.prepare(`
+        INSERT INTO addon_group_product (product_id, addon_group_id)
+        VALUES ('prod-juice', 'grp-toppings')
+      `).run();
+
+      const originalOrderNumber = 'ORD-EDIT-MEAL-77';
+      const mealOrderId = Number(
+        db
+          .prepare(
+            `INSERT INTO orders (order_number, type, status, subtotal, tax_amount, total, created_at, updated_at)
+             VALUES (?, 'takeaway', 'pending', 65, 0, 65, ?, ?)`,
+          )
+          .run(originalOrderNumber, ts, ts).lastInsertRowid,
+      );
+      const mealItemId = Number(
+        db
+          .prepare(
+            `INSERT INTO order_items (
+               order_id, product_id, product_name, unit_price, quantity,
+               subtotal, tax_amount, total, status, variant_id, variant_selection,
+               inventory_deducted_quantity, inventory_product_id, inventory_variant_id, created_at, updated_at
+             ) VALUES (?, 'prod-juice', 'Mango Juice', 50, 1, 65, 0, 65, 'pending', 'var-small', ?, 1, 'prod-juice', 'var-small', ?, ?)`,
+          )
+          .run(mealOrderId, JSON.stringify({ id: 'var-small', name: 'Small', price: 50 }), ts, ts)
+          .lastInsertRowid,
+      );
+      db.prepare(
+        `INSERT INTO order_item_addons (order_item_id, addon_id, addon_name, price, quantity, inventory_deducted_quantity, created_at)
+         VALUES (?, 'addon-honey', 'Extra Honey', 15, 1, 1, ?)`,
+      ).run(mealItemId, ts);
+      db.prepare(
+        "UPDATE product_variants SET stock_quantity = stock_quantity - 1 WHERE id = 'var-small'",
+      ).run();
+      db.prepare(
+        "UPDATE addons SET stock_quantity = stock_quantity - 1 WHERE id = 'addon-honey'",
+      ).run();
+      const mealBillId = Number(
+        db
+          .prepare(
+            `INSERT INTO bills (bill_number, order_id, subtotal, total, paid_amount, balance, payment_status, created_at, updated_at)
+             VALUES ('INV-EDIT-MEAL-77', ?, 65, 65, 0, 65, 'unpaid', ?, ?)`,
+          )
+          .run(mealOrderId, ts, ts).lastInsertRowid,
+      );
+
+      // Un-edited order receipt must NOT display "متغير"
+      const beforePreview = await api(baseUrl, '/api/printers/print-bill', {
+        method: 'POST',
+        headers: cashier,
+        body: { billId: mealBillId, preview: true, useUnicode: true, arabicShaping: true },
+      });
+      assertEqualOrThrow(beforePreview.status, 200, 'unedited receipt preview succeeds');
+      assertOrThrow(
+        !String(beforePreview.data.text || '').includes('متغير'),
+        'unedited order receipt does not display متغير',
+      );
+
+      // Invalid Owner PIN is rejected with 403 and leaves order and inventory unchanged
+      const badPin = await api(baseUrl, '/api/owner-pin/authorize', {
+        method: 'POST',
+        headers: cashier,
+        body: { pin: '9999', operation: 'order.edit', orderId: String(mealOrderId) },
+      });
+      assertEqualOrThrow(badPin.status, 403, 'invalid Owner PIN is rejected');
+      assertEqualOrThrow(
+        Number((db.prepare('SELECT total FROM orders WHERE id = ?').get(mealOrderId) as any).total),
+        65,
+        'invalid PIN leaves order total unchanged',
+      );
+
+      // Valid Owner PIN grants authorization
+      const goodPin = await api(baseUrl, '/api/owner-pin/authorize', {
+        method: 'POST',
+        headers: cashier,
+        body: { pin: '1234', operation: 'order.edit', orderId: String(mealOrderId) },
+      });
+      assertEqualOrThrow(goodPin.status, 200, 'valid Owner PIN issues edit grant');
+
+      // Edit quantity only first -> existing Extra Honey addon MUST be preserved!
+      const qtyOnlyEdit = await api(baseUrl, `/api/orders/${mealOrderId}/edit`, {
+        method: 'PATCH',
+        headers: { ...cashier, 'Idempotency-Key': 'meal-qty-preserve-addon' },
+        body: {
+          authorization: goodPin.data.authorization,
+          items: [{ id: mealItemId, product_id: 'prod-juice', quantity: 2 }],
+        },
+      });
+      assertEqualOrThrow(qtyOnlyEdit.status, 200, 'quantity edit on meal with addon succeeds');
+      assertEqualOrThrow(
+        Number((db.prepare('SELECT total FROM orders WHERE id = ?').get(mealOrderId) as any).total),
+        130,
+        'quantity edit preserves existing addon price ((50 + 15) * 2 = 130)',
+      );
+      const qtyEditedItem = db
+        .prepare("SELECT id FROM order_items WHERE order_id = ? AND status = 'pending'")
+        .get(mealOrderId) as { id: number };
+      assertEqualOrThrow(
+        Number(
+          (
+            db
+              .prepare('SELECT COUNT(*) AS count FROM order_item_addons WHERE order_item_id = ?')
+              .get(qtyEditedItem.id) as any
+          ).count,
+        ),
+        1,
+        'existing addon row preserved after quantity edit',
+      );
+
+      // Now edit variant (Small 50 -> Large 80) AND quantity (2 -> 3) AND keep Extra Honey (+15) simultaneously
+      const secondPin = await api(baseUrl, '/api/owner-pin/authorize', {
+        method: 'POST',
+        headers: cashier,
+        body: { pin: '1234', operation: 'order.edit', orderId: String(mealOrderId) },
+      });
+      assertEqualOrThrow(secondPin.status, 200, 'second valid Owner PIN issues edit grant');
+      const variantAndQtyEdit = await api(baseUrl, `/api/orders/${mealOrderId}/edit`, {
+        method: 'PATCH',
+        headers: { ...cashier, 'Idempotency-Key': 'meal-variant-and-qty' },
+        body: {
+          authorization: secondPin.data.authorization,
+          items: [
+            {
+              id: qtyEditedItem.id,
+              product_id: 'prod-juice',
+              quantity: 3,
+              variant_id: 'var-large',
+              variant_selection: { id: 'var-large', name: 'Large', price: 80 },
+              addons: [{ id: 'addon-honey', quantity: 1 }],
+              special_instructions: 'No ice',
+            },
+          ],
+        },
+      });
+      assertEqualOrThrow(
+        variantAndQtyEdit.status,
+        200,
+        'simultaneous variant, addon, and quantity edit succeeds',
+      );
+      assertEqualOrThrow(
+        variantAndQtyEdit.data.order.order_number,
+        originalOrderNumber,
+        'edited order preserves original order number',
+      );
+      assertEqualOrThrow(
+        variantAndQtyEdit.data.order.is_edited,
+        true,
+        'edited order response flags is_edited = true',
+      );
+      assertEqualOrThrow(
+        Number((db.prepare('SELECT total FROM orders WHERE id = ?').get(mealOrderId) as any).total),
+        285,
+        'order total reflects Large variant + addon * 3 ((80 + 15) * 3 = 285)',
+      );
+      assertEqualOrThrow(
+        Number((db.prepare('SELECT total FROM bills WHERE id = ?').get(mealBillId) as any).total),
+        285,
+        'bill total synced to 285',
+      );
+      assertEqualOrThrow(
+        Number(
+          (
+            db
+              .prepare("SELECT stock_quantity FROM product_variants WHERE id = 'var-small'")
+              .get() as any
+          ).stock_quantity,
+        ),
+        20,
+        'Small variant stock fully restored to 20',
+      );
+      assertEqualOrThrow(
+        Number(
+          (
+            db
+              .prepare("SELECT stock_quantity FROM product_variants WHERE id = 'var-large'")
+              .get() as any
+          ).stock_quantity,
+        ),
+        17,
+        'Large variant stock deducted by 3 to 17',
+      );
+      assertEqualOrThrow(
+        Number(
+          (db.prepare("SELECT stock_quantity FROM addons WHERE id = 'addon-honey'").get() as any)
+            .stock_quantity,
+        ),
+        27,
+        'Extra Honey addon stock net-deducted by 3 to 27',
+      );
+
+      // Receipt preview for edited order shows original order number AND Arabic "متغير"
+      const afterPreview = await api(baseUrl, '/api/printers/print-bill', {
+        method: 'POST',
+        headers: cashier,
+        body: { billId: mealBillId, preview: true, useUnicode: true, arabicShaping: true },
+      });
+      assertEqualOrThrow(afterPreview.status, 200, 'edited receipt preview succeeds');
+      const receiptText = String(afterPreview.data.text || '');
+      assertOrThrow(
+        receiptText.includes(originalOrderNumber),
+        'edited receipt prints the exact original order number',
+      );
+      assertOrThrow(
+        receiptText.includes('متغير'),
+        'edited receipt clearly displays Arabic "متغير" marker',
+      );
+      assertOrThrow(receiptText.includes('285'), 'edited receipt prints the updated total');
     }
   } finally {
     await new Promise((resolve) => server.close(resolve));
