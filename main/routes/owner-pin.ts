@@ -6,14 +6,7 @@ import {
   verifyPinAsync,
 } from '../db';
 import { dayBoundsInTimezone } from '../../shared/business-date';
-import {
-  authRateLimit,
-  checkPinRateLimit,
-  clearPinRateLimit,
-  isPinRateLimited,
-  normalizeIpForPinRateLimit,
-  withPinVerificationLock,
-} from '../middleware/security';
+import { normalizeIpForPinRateLimit, withPinVerificationLock } from '../middleware/security';
 import { asyncHandler } from '../middleware/async-handler';
 import {
   bindOwnerPinAuthorization,
@@ -38,7 +31,6 @@ interface OwnerPinCandidate {
 
 router.post(
   '/authorize',
-  authRateLimit({ skipSuccessfulRequests: true }),
   asyncHandler(async (req: Request, res: Response) => {
     const user = (req as Request & { user?: AuthenticatedUser }).user;
     if (
@@ -68,13 +60,9 @@ router.post(
     }
 
     const clientIp = normalizeIpForPinRateLimit(req.ip || req.socket.remoteAddress || 'unknown');
-    const rateLimitKey = `pin:${clientIp}:owner-authorization`;
+    const verificationKey = `pin:${clientIp}:owner-authorization`;
     const tenant = getDatabase();
-    const result = await withPinVerificationLock(rateLimitKey, async () => {
-      if (isPinRateLimited(rateLimitKey)) {
-        return { status: 429, error: 'Too many PIN attempts. Try again later.' } as const;
-      }
-
+    const result = await withPinVerificationLock(verificationKey, async () => {
       let verifiedOwnerId: string | null = null;
       if (typeof pin === 'string' && PIN_PATTERN.test(pin)) {
         const owners = tenant
@@ -91,15 +79,12 @@ router.post(
       }
 
       if (!verifiedOwnerId) {
-        checkPinRateLimit(rateLimitKey);
-        const locked = isPinRateLimited(rateLimitKey);
         return {
-          status: locked ? 429 : 403,
-          error: locked ? 'Too many PIN attempts. Try again later.' : 'Invalid Owner PIN',
+          status: 403,
+          error: 'Invalid Owner PIN',
         } as const;
       }
 
-      clearPinRateLimit(rateLimitKey);
       const grant = createOwnerPinAuthorization(
         {
           userId: authenticatedUserId,

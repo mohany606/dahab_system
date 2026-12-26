@@ -228,6 +228,13 @@ invoice cancellation preview and confirmation. It defaults to owner, manager, an
 requires an order-bound Owner PIN grant. It does not grant ordinary status changes or item
 cancellation; their existing permission overrides still apply.
 
+**Owner PIN authorization.** `POST /api/owner-pin/authorize` accepts only an active owner's PIN
+and issues a five-minute, single-use grant bound to the signed-in user, session, operation, and
+selected order. Incorrect PINs return `403` with `Invalid Owner PIN` and can be retried immediately;
+neither failed nor successful authorizations consume an attempt budget. This endpoint is exempt
+from the main API's general request limiter. Login, recovery, and Staff Approval PIN limits remain
+independent. Verification: `npm run test:owner-pin-authorization` and `npm run test:orders-authz`.
+
 **Order cancellation and completion overrides.** Staff holding `orders.status.update` can cancel a
 whole order without a PIN only while the order and all of its items are `pending` and no bill holds
 collected funds. If the order or any item has advanced to `preparing` or later, or if any bill holds

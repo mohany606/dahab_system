@@ -4148,7 +4148,7 @@ export default function PaymentModal({
         open={discountAuthorizationOpen}
         operation={discountAuthorizationOperation}
         orderId={bill.order_id}
-        title="Authorize discount"
+        title={locale.startsWith('ar') ? 'تفويض الخصم' : 'Authorize discount'}
         onClose={() => setDiscountAuthorizationOpen(false)}
         onAuthorized={(authorization) => {
           setDiscountAuthorizationOpen(false);

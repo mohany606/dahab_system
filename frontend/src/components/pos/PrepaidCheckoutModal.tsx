@@ -2304,7 +2304,7 @@ export default function PrepaidCheckoutModal({
         open={discountAuthorizationOpen}
         operation={discountAuthorizationOperation}
         orderId={orderId ?? undefined}
-        title="Authorize discount"
+        title={locale.startsWith('ar') ? 'تفويض الخصم' : 'Authorize discount'}
         onClose={() => setDiscountAuthorizationOpen(false)}
         onAuthorized={(authorization) => {
           setDiscountAuthorizationOpen(false);

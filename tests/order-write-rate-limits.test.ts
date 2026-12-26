@@ -509,7 +509,7 @@ async function main() {
     );
 
     console.log(
-      '\n7. Failure-only PIN rate limiting across order/item discount, item void, and bill discount',
+      '\n7. Owner discount retries remain available; unrelated item void PIN limits stay intact',
     );
     // Turn on discount approval requirement in settings
     db.prepare(
@@ -552,31 +552,27 @@ async function main() {
       assertEqualOrThrow(res.status, 200, `valid order discount approval #${i + 1} succeeds (200)`);
     }
 
-    // 5 invalid attempts exhaust the failure budget
-    for (let i = 0; i < 5; i++) {
+    // Owner authorization failures never exhaust a retry budget.
+    for (let i = 0; i < 12; i++) {
       const res = await approveDiscount(
         `/api/orders/${discOrder.orderId}/discount`,
         '9999',
         discOrder.orderId,
       );
-      assertEqualOrThrow(
-        res.status,
-        i === 4 ? 429 : 403,
-        `invalid PIN order discount attempt #${i + 1} is denied`,
-      );
+      assertEqualOrThrow(res.status, 403, `invalid PIN order discount attempt #${i + 1} is denied`);
     }
-    const orderDiscLocked = await approveDiscount(
+    const orderDiscAfterFailures = await approveDiscount(
       `/api/orders/${discOrder.orderId}/discount`,
       '1234',
       discOrder.orderId,
     );
     assertEqualOrThrow(
-      orderDiscLocked.status,
-      429,
-      '6th order discount attempt after 5 failures is throttled with 429',
+      orderDiscAfterFailures.status,
+      200,
+      'order discount succeeds immediately after repeated failures',
     );
 
-    // Below limit, a valid approval clears the failure count
+    // Interleaved successful and failed authorizations remain usable.
     resetPinRateLimitForTests();
     for (let i = 0; i < 2; i++) {
       const res = await approveDiscount(
@@ -591,28 +587,27 @@ async function main() {
       '1234',
       discOrder.orderId,
     );
-    assertEqualOrThrow(validReset.status, 200, 'valid approval clears the failure bucket');
-    // Now 5 more failures are required before lockout
+    assertEqualOrThrow(validReset.status, 200, 'valid approval succeeds after failures');
     for (let i = 0; i < 5; i++) {
       const res = await approveDiscount(
         `/api/orders/${discOrder.orderId}/discount`,
         '9999',
         discOrder.orderId,
       );
-      assertEqualOrThrow(
-        res.status,
-        i === 4 ? 429 : 403,
-        `post-reset invalid attempt #${i + 1} is denied`,
-      );
+      assertEqualOrThrow(res.status, 403, `post-reset invalid attempt #${i + 1} is denied`);
     }
-    const postResetLocked = await approveDiscount(
+    const afterInterleavedAttempts = await approveDiscount(
       `/api/orders/${discOrder.orderId}/discount`,
       '1234',
       discOrder.orderId,
     );
-    assertEqualOrThrow(postResetLocked.status, 429, 'lockout triggers after 5 full new failures');
+    assertEqualOrThrow(
+      afterInterleavedAttempts.status,
+      200,
+      'Owner authorization has no failure lockout',
+    );
 
-    // ── 7b. Item discount: failure-only rate limiting ────────────────────────
+    // Item discount authorization also permits immediate retries.
     resetPinRateLimitForTests();
     const itemDiscOrder = seedPendingOrderWithItem(db, 'ITEM-DISC');
     for (let i = 0; i < 6; i++) {
@@ -629,21 +624,17 @@ async function main() {
         '9999',
         itemDiscOrder.orderId,
       );
-      assertEqualOrThrow(
-        res.status,
-        i === 4 ? 429 : 403,
-        `invalid item discount PIN #${i + 1} is denied`,
-      );
+      assertEqualOrThrow(res.status, 403, `invalid item discount PIN #${i + 1} is denied`);
     }
-    const itemDiscLocked = await approveDiscount(
+    const itemDiscAfterFailures = await approveDiscount(
       `/api/orders/${itemDiscOrder.orderId}/items/${itemDiscOrder.itemId}/discount`,
       '1234',
       itemDiscOrder.orderId,
     );
     assertEqualOrThrow(
-      itemDiscLocked.status,
-      429,
-      '6th item discount attempt after 5 failures is throttled with 429',
+      itemDiscAfterFailures.status,
+      200,
+      'item discount succeeds immediately after repeated failures',
     );
 
     // ── 7c. Item void: failure-only rate limiting ───────────────────────────
@@ -689,7 +680,7 @@ async function main() {
       '6th item void attempt after 5 failures is throttled with 429',
     );
 
-    // ── 7d. Bill discount: failure-only rate limiting ────────────────────────
+    // Bill discount authorization also permits immediate retries.
     resetBillPinRateLimitForTests();
     const billOrder = seedPendingOrderWithItem(db, 'BILL-DISC');
     db.prepare(`
@@ -714,21 +705,17 @@ async function main() {
         '9999',
         billOrder.orderId,
       );
-      assertEqualOrThrow(
-        res.status,
-        i === 4 ? 429 : 403,
-        `invalid bill discount PIN #${i + 1} is denied`,
-      );
+      assertEqualOrThrow(res.status, 403, `invalid bill discount PIN #${i + 1} is denied`);
     }
-    const billDiscLocked = await approveDiscount(
+    const billDiscAfterFailures = await approveDiscount(
       `/api/bills/${billId}/applyDiscount`,
       '1234',
       billOrder.orderId,
     );
     assertEqualOrThrow(
-      billDiscLocked.status,
-      429,
-      '6th bill discount attempt after 5 failures is throttled with 429',
+      billDiscAfterFailures.status,
+      200,
+      'bill discount succeeds immediately after repeated failures',
     );
   } finally {
     if (originalEnvLimit === undefined) {

@@ -351,8 +351,7 @@ async function run() {
     assert.equal((await authorize('3333')).status, 403, 'Cashier PIN is rejected');
     assert.equal((await authorize('4444')).status, 403, 'inactive Owner PIN is rejected');
 
-    // A valid PIN (including 6-digit Owner PIN) clears prior failures, and >10 consecutive
-    // valid Owner PIN authorizations do not trigger 429 rate-limit lockout.
+    // Repeated successful authorizations must not exhaust an authentication budget.
     const sixDigitAccepted = await authorize('654321', 'order.cancel');
     assert.equal(sixDigitAccepted.status, 200, '6-digit active Owner PIN is accepted');
     for (let i = 0; i < 12; i++) {
@@ -364,18 +363,22 @@ async function run() {
       );
     }
 
-    // 5 consecutive invalid PIN attempts still trigger 429 lockout (brute-force protection intact).
-    resetPinRateLimitForTests();
-    for (let i = 0; i < 4; i++) {
-      assert.equal((await authorize('9999')).status, 403, `failed attempt #${i + 1} returns 403`);
+    for (const operation of ['order.cancel', 'order.edit', 'order.discount.apply']) {
+      for (let i = 0; i < 12; i++) {
+        const rejected = await authorize('9999', operation);
+        assert.equal(
+          rejected.status,
+          403,
+          `${operation} failure #${i + 1} permits immediate retry`,
+        );
+        assert.equal(rejected.body.error, 'Invalid Owner PIN');
+      }
+      assert.equal(
+        (await authorize('1234', operation)).status,
+        200,
+        `${operation} succeeds after failures`,
+      );
     }
-    assert.equal((await authorize('9999')).status, 429, '5th failed attempt locks out with 429');
-    assert.equal(
-      (await authorize('1234')).status,
-      429,
-      'locked-out IP stays blocked with 429 even on valid PIN until window expires',
-    );
-    resetPinRateLimitForTests();
 
     const authorizationContext = {
       userId: 'current-cashier',
