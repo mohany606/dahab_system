@@ -2,6 +2,7 @@
 
 import { useMemo, useReducer, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
+import { Pencil } from 'lucide-react';
 import { OwnerPinAuthorizationModal } from '@/components/auth/OwnerPinAuthorizationModal';
 import { Button } from '@/components/ui/button';
 import {
@@ -907,11 +908,13 @@ export default function OwnerOrderActions() {
       <div className="flex shrink-0 items-center gap-1" data-testid="owner-order-actions">
         <Button
           type="button"
-          size="xs"
-          variant="outline"
+          size="sm"
+          variant="default"
           data-testid="owner-order-edit-button"
+          className="font-semibold shadow-sm"
           onClick={() => openAction('edit')}
         >
+          <Pencil aria-hidden="true" />
           {tOrders('editItemTitle', { name: tAudit('entity.order') })}
         </Button>
         {tenantCan(currentTenant, 'orders.cancel.owner-approved') && (
