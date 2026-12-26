@@ -233,6 +233,12 @@ export default function AppSidebar() {
 
   const businessType = currentTenant?.business_type || 'restaurant';
   const navItems = ALL_NAV_ITEMS.filter((item) => {
+    if (item.href === '/channel-orders') return false;
+    if (
+      currentTenant?.role === 'owner' &&
+      (item.href === '/inventory' || item.href === '/expenses')
+    )
+      return false;
     if (item.href === '/tables' && !tablesRequired) return false;
     // Hide KDS settings navigation when KDS is disabled.
     if (item.href === '/settings?tab=kds' && !kdsEnabled) return false;
