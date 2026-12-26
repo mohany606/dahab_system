@@ -15,7 +15,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import api from '@/lib/api';
-import AddonModal from '@/components/pos/AddonModal';
+import OwnerOrderProductConfiguration from '@/components/pos/OwnerOrderProductConfiguration';
 import { useConfirm } from '@/hooks/use-confirm';
 import { useFormatCurrency } from '@/hooks/useFormatCurrency';
 import type { Addon, Bill, Order, Product, ProductVariant } from '@/lib/types';
@@ -1228,48 +1228,23 @@ export default function OwnerOrderActions() {
                 </Button>
               )}
             </div>
+            {customizingProduct && lookupResult && (
+              <OwnerOrderProductConfiguration
+                product={customizingProduct}
+                currency={currentTenant?.currency ?? ''}
+                country={currentTenant?.country}
+                line={customizingLine}
+                onAdd={saveCustomizedLine}
+                onClose={() => {
+                  setCustomizingLine(null);
+                  setCustomizingProduct(null);
+                }}
+              />
+            )}
           </DialogContent>
         )}
       </Dialog>
       <OwnerOrderCancellation open={cancellationOpen} onClose={() => setCancellationOpen(false)} />
-      {customizingProduct && lookupResult && (
-        <AddonModal
-          product={customizingProduct}
-          currency={currentTenant?.currency ?? ''}
-          country={currentTenant?.country}
-          initialQuantity={customizingLine ? customizingLine.quantity : 1}
-          initialVariant={
-            customizingLine?.variantId
-              ? (customizingProduct.variants?.find(
-                  (v) => String(v.id) === String(customizingLine.variantId),
-                ) ?? null)
-              : null
-          }
-          initialAddons={
-            customizingLine
-              ? customizingLine.addons.map((addon) => ({
-                  id: String(addon.id ?? ''),
-                  name: addon.name,
-                  price: Number(addon.price ?? 0),
-                  quantity: Number(addon.quantity ?? 1),
-                  addon_group_id: '',
-                  track_inventory: false,
-                  stock_quantity: 0,
-                  low_stock_threshold: 0,
-                  is_active: true,
-                  sort_order: 0,
-                }))
-              : []
-          }
-          initialInstructions={customizingLine?.notes ?? ''}
-          mode={customizingLine ? 'edit' : 'add'}
-          onAdd={saveCustomizedLine}
-          onClose={() => {
-            setCustomizingLine(null);
-            setCustomizingProduct(null);
-          }}
-        />
-      )}
       {ConfirmDialog}
     </>
   );
