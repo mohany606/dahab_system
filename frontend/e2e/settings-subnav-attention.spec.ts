@@ -3,6 +3,7 @@ import { E2E_BASE_URL as BASE } from './helpers/urls';
 
 interface MockCloudSessionOptions {
   role?: 'owner' | 'manager';
+  permission_ids?: string[];
   cloudAccount?: Record<string, unknown>;
   cloudStatus?: Record<string, unknown>;
 }
@@ -45,6 +46,7 @@ async function startMockedSession(
               id: 1,
               business_name: 'E2E Cafe',
               role,
+              ...(options.permission_ids ? { permission_ids: options.permission_ids } : {}),
               plan: 'free',
               status: 'active',
               business_type: 'restaurant',
@@ -126,6 +128,13 @@ async function startMockedSession(
   await page.waitForURL(/\/pos(?:\/|$)/, { timeout: 20_000 });
 }
 
+async function unlockDeveloperOptions(page: Page): Promise<void> {
+  await page.getByTestId('developer-options-nav').click();
+  await page.getByTestId('developer-passkey-input').fill('0000');
+  await page.getByTestId('developer-passkey-submit').click();
+  await expect(page.getByTestId('developer-options-content')).toBeVisible();
+}
+
 test('unverified cloud email shows attention in sidebar and Account subnav immediately without hydrating inactive tabs', async ({
   page,
 }) => {
@@ -202,6 +211,7 @@ test('actionable cloud deletion status shows attention in sidebar and Privacy su
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
   await expect(page).toHaveURL(/\/settings\/?$/);
   await expect(page.getByRole('heading', { name: 'Store Details', exact: true })).toBeVisible();
+  await unlockDeveloperOptions(page);
 
   await expect(page.getByTestId('settings-nav-attention-privacy')).toBeVisible();
   await expect(
@@ -289,6 +299,7 @@ test('failed deletion status without deletion_request still flags Privacy subnav
   await expect(page.getByTestId('sidebar-settings-attention')).toBeVisible();
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Store Details', exact: true })).toBeVisible();
+  await unlockDeveloperOptions(page);
 
   await expect(page.getByTestId('settings-nav-attention-privacy')).toBeVisible();
   await expect(
@@ -314,7 +325,7 @@ test('non-owner manager lacking cloud.account.manage shows no attention indicato
 
   await expect(page.getByTestId('sidebar-settings-attention')).toHaveCount(0);
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Store Details', exact: true })).toBeVisible();
+  await expect(page.locator('[data-setting-section="account-details"]')).toBeVisible();
   await expect(page.getByTestId('settings-nav-attention-account')).toHaveCount(0);
   await expect(page.getByTestId('settings-nav-attention-privacy')).toHaveCount(0);
 });
@@ -401,7 +412,7 @@ test('KDS sidebar link selects the KDS tab after switching Settings tabs', async
 
   await page.getByRole('button', { name: 'POS Workflow', exact: true }).click();
   await expect(page).toHaveURL(/\/settings\/?\?tab=pos$/);
-  await expect(page.getByRole('heading', { name: 'POS Workflow', exact: true })).toBeVisible();
+  await expect(page.locator('[data-setting-section="pos-display"]')).toBeVisible();
 
   await page.getByRole('link', { name: 'KDS', exact: true }).click();
   await expect(page).toHaveURL(/\/settings\/?\?tab=kds$/);

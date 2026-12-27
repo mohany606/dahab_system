@@ -35,7 +35,12 @@ async function login(page: Page): Promise<void> {
 }
 
 async function openTaxTab(page: Page): Promise<void> {
-  await page.goto(`${BASE}/settings?tab=tax`);
+  await page.goto(`${BASE}/settings`);
+  await expect(page.getByTestId('developer-options-nav')).toBeVisible({ timeout: 30_000 });
+  await page.getByTestId('developer-options-nav').click();
+  await page.getByTestId('developer-passkey-input').fill('0000');
+  await page.getByTestId('developer-passkey-submit').click();
+  await page.locator('[data-tour="settings-tab-tax"]').click();
   await expect(page.getByRole('heading', { name: 'Tax configuration', exact: true })).toBeVisible({
     timeout: 30_000,
   });

@@ -79,7 +79,13 @@ function mergeNonEmptySettings(
   return next;
 }
 
-export default function AiSettingsTab({ isActive }: { isActive: boolean }) {
+export default function AiSettingsTab({
+  isActive,
+  canManageAi,
+}: {
+  isActive: boolean;
+  canManageAi?: boolean;
+}) {
   const t = useTranslations('ai');
   const tCommon = useTranslations('common');
   const tSettings = useTranslations('settings');
@@ -392,7 +398,7 @@ export default function AiSettingsTab({ isActive }: { isActive: boolean }) {
         )}
       </SettingsSectionCard>
 
-      <AiMcpSettingsCard isActive={isActive} />
+      <AiMcpSettingsCard isActive={isActive} canManageAi={canManageAi} />
     </SettingsTabShell>
   );
 }

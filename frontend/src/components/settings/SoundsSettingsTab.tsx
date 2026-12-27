@@ -47,11 +47,17 @@ function toBase64(data: ArrayBuffer): string {
   return btoa(binary);
 }
 
-export default function SoundsSettingsTab({ isActive }: { isActive: boolean }) {
+export default function SoundsSettingsTab({
+  isActive,
+  canManageSettings,
+}: {
+  isActive: boolean;
+  canManageSettings?: boolean;
+}) {
   const tSounds = useTranslations('sounds');
   const tCommon = useTranslations('common');
   const currentTenant = useAuthStore((s) => s.currentTenant);
-  const canManage = tenantCan(currentTenant, 'settings.manage');
+  const canManage = canManageSettings ?? tenantCan(currentTenant, 'settings.manage');
   const { confirm, ConfirmDialog } = useConfirm();
   const [library, setLibrary] = useState<SoundLibrary | null>(null);
   const [config, setConfig] = useState<SoundAlertConfig | null>(null);

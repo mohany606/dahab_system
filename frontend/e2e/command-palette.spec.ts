@@ -188,8 +188,8 @@ test.describe('Global Command Palette', () => {
     await expect(page).toHaveURL(/\/settings\/?\?tab=receipts-printers$/);
 
     // Switching to another Settings tab does not leak section/fallback query params
-    await page.locator('[data-tour="settings-tab-tax"]').click();
-    await expect(page).toHaveURL(/\/settings\/?\?tab=tax$/);
+    await page.locator('[data-tour="settings-tab-payments"]').click();
+    await expect(page).toHaveURL(/\/settings\/?\?tab=payments$/);
     expect(new URL(page.url()).searchParams.has('section')).toBe(false);
     expect(new URL(page.url()).searchParams.has('fallback')).toBe(false);
 

@@ -24,6 +24,7 @@ let autoLockSaveGen = 0;
 export interface PosWorkflowSettingsTabProps {
   isAdmin: boolean;
   canManageRefundPolicy: boolean;
+  staffMode?: boolean;
   scheduledOrdersEnabled: boolean;
   savingScheduledOrdersEnabled: boolean;
   onSaveScheduledOrdersEnabled: (enabled: boolean) => Promise<void>;
@@ -41,6 +42,7 @@ export interface PosWorkflowSettingsTabProps {
 export function PosWorkflowSettingsTab({
   isAdmin,
   canManageRefundPolicy,
+  staffMode = false,
   scheduledOrdersEnabled,
   savingScheduledOrdersEnabled,
   onSaveScheduledOrdersEnabled,
@@ -93,161 +95,170 @@ export function PosWorkflowSettingsTab({
         />
       </SettingsSectionCard>
 
-      <SettingsSectionCard data-setting-section="pos-workflow">
-        <SettingsSectionHeader
-          icon={<Users size={20} />}
-          title={t('posWorkflow')}
-          className="mb-4"
-        />
-        <div className="space-y-4">
-          <SettingsControlRow
-            title={t('customerMandatory')}
-            description={t('customerMandatoryHint')}
-            control={
-              <Toggle
-                value={customerMandatory}
-                label={t('customerMandatory')}
-                disabled={!isAdmin}
-                onChange={(v) => {
-                  if (!isAdmin) return;
-                  setCustomerMandatory(v);
-                  toast.success(
-                    v ? t('customerMandatoryEnabled') : t('customerMandatoryDisabled'),
-                    { id: 'pos-local' },
-                  );
-                }}
+      {!staffMode && (
+        <>
+          <SettingsSectionCard data-setting-section="pos-workflow">
+            <SettingsSectionHeader
+              icon={<Users size={20} />}
+              title={t('posWorkflow')}
+              className="mb-4"
+            />
+            <div className="space-y-4">
+              <SettingsControlRow
+                title={t('customerMandatory')}
+                description={t('customerMandatoryHint')}
+                control={
+                  <Toggle
+                    value={customerMandatory}
+                    label={t('customerMandatory')}
+                    disabled={!isAdmin}
+                    onChange={(v) => {
+                      if (!isAdmin) return;
+                      setCustomerMandatory(v);
+                      toast.success(
+                        v ? t('customerMandatoryEnabled') : t('customerMandatoryDisabled'),
+                        { id: 'pos-local' },
+                      );
+                    }}
+                  />
+                }
               />
-            }
-          />
-          <p className="text-sm text-muted-foreground">{t('phoneDigitsDerived')}</p>
-          <SettingsControlRow
-            divided
-            title={t('enforcePhoneLength')}
-            description={t('enforcePhoneLengthHint')}
-            control={
-              <Toggle
-                value={enforcePhoneLength}
-                label={t('enforcePhoneLength')}
-                disabled={!isAdmin}
-                onChange={(v) => {
-                  if (!isAdmin) return;
-                  setEnforcePhoneLength(v);
-                  toast.success(
-                    v ? t('enforcePhoneLengthEnabled') : t('enforcePhoneLengthDisabled'),
-                    { id: 'pos-local' },
-                  );
-                }}
+              <p className="text-sm text-muted-foreground">{t('phoneDigitsDerived')}</p>
+              <SettingsControlRow
+                divided
+                title={t('enforcePhoneLength')}
+                description={t('enforcePhoneLengthHint')}
+                control={
+                  <Toggle
+                    value={enforcePhoneLength}
+                    label={t('enforcePhoneLength')}
+                    disabled={!isAdmin}
+                    onChange={(v) => {
+                      if (!isAdmin) return;
+                      setEnforcePhoneLength(v);
+                      toast.success(
+                        v ? t('enforcePhoneLengthEnabled') : t('enforcePhoneLengthDisabled'),
+                        { id: 'pos-local' },
+                      );
+                    }}
+                  />
+                }
               />
-            }
-          />
-          <SettingsControlRow
-            divided
-            data-setting-section="pos-auto-lock"
-            className="rounded-lg"
-            title={t('autoLockLabel')}
-            description={t('autoLockHint')}
-            control={
-              <select
-                data-testid="setting-auto-lock-minutes"
-                aria-label={t('autoLockLabel')}
-                value={String(autoLockMinutes)}
-                disabled={!isAdmin}
-                onChange={(e) => {
-                  const prev = autoLockMinutes;
-                  const next = normalizeAutoLockMinutesValue(e.target.value);
-                  const saveGen = ++autoLockSaveGen;
-                  setAutoLockMinutes(next);
-                  void api.put('/settings/auto_lock_minutes', { value: String(next) }).catch(() => {
-                    if (autoLockSaveGen === saveGen) {
-                      setAutoLockMinutes(prev);
+              <SettingsControlRow
+                divided
+                data-setting-section="pos-auto-lock"
+                className="rounded-lg"
+                title={t('autoLockLabel')}
+                description={t('autoLockHint')}
+                control={
+                  <select
+                    data-testid="setting-auto-lock-minutes"
+                    aria-label={t('autoLockLabel')}
+                    value={String(autoLockMinutes)}
+                    disabled={!isAdmin}
+                    onChange={(e) => {
+                      const prev = autoLockMinutes;
+                      const next = normalizeAutoLockMinutesValue(e.target.value);
+                      const saveGen = ++autoLockSaveGen;
+                      setAutoLockMinutes(next);
+                      void api
+                        .put('/settings/auto_lock_minutes', { value: String(next) })
+                        .catch(() => {
+                          if (autoLockSaveGen === saveGen) {
+                            setAutoLockMinutes(prev);
+                          }
+                          toast.error(t('saveFailed'));
+                        });
+                    }}
+                    className="w-40 max-w-full px-3 py-1.5 text-sm border border-border rounded-lg outline-none focus:ring-1 focus:ring-brand bg-card"
+                  >
+                    <option value="0">{t('autoLockOff')}</option>
+                    {([1, 5, 15, 30] as const).map((mins) => (
+                      <option key={mins} value={String(mins)}>
+                        {t('autoLockMinutesOption', { count: mins })}
+                      </option>
+                    ))}
+                  </select>
+                }
+              />
+              <SettingsControlRow
+                divided
+                data-setting-section="pos-scheduled-orders"
+                className="rounded-lg"
+                title={tPos('scheduledOrdersTitle')}
+                description={tPos('scheduleOrderToggle')}
+                control={
+                  <Toggle
+                    value={scheduledOrdersEnabled}
+                    onChange={(val) => void onSaveScheduledOrdersEnabled(val)}
+                    label={tPos('scheduledOrdersTitle')}
+                    disabled={!isAdmin || savingScheduledOrdersEnabled}
+                    dataTestId="setting-scheduled-orders-enabled"
+                  />
+                }
+              />
+            </div>
+          </SettingsSectionCard>
+
+          <SettingsSectionCard className="space-y-5">
+            <SettingsSectionHeader
+              title={t('refundPolicyTitle')}
+              description={t('refundPolicyHint')}
+            />
+
+            <div className="space-y-4">
+              <SettingsControlRow
+                title={t('refundManagerEnabled')}
+                description={t('refundManagerEnabledHint')}
+                control={
+                  <Toggle
+                    value={refundManagerEnabled}
+                    onChange={(val) => void onSaveRefundManagerEnabled(val)}
+                    label={t('refundManagerEnabled')}
+                    disabled={!canManageRefundPolicy || !refundPolicyHydrated || savingRefundPolicy}
+                    dataTestId="setting-refund-manager-enabled"
+                  />
+                }
+              />
+
+              <SettingsControlRow
+                divided
+                title={t('refundManagerWindow')}
+                description={t('refundManagerWindowHint')}
+                control={
+                  <select
+                    aria-label={t('refundManagerWindow')}
+                    data-testid="setting-refund-manager-window"
+                    disabled={
+                      !canManageRefundPolicy ||
+                      !refundPolicyHydrated ||
+                      !refundManagerEnabled ||
+                      savingRefundPolicy
                     }
-                    toast.error(t('saveFailed'));
-                  });
-                }}
-                className="w-40 max-w-full px-3 py-1.5 text-sm border border-border rounded-lg outline-none focus:ring-1 focus:ring-brand bg-card"
-              >
-                <option value="0">{t('autoLockOff')}</option>
-                {([1, 5, 15, 30] as const).map((mins) => (
-                  <option key={mins} value={String(mins)}>
-                    {t('autoLockMinutesOption', { count: mins })}
-                  </option>
-                ))}
-              </select>
-            }
-          />
-          <SettingsControlRow
-            divided
-            data-setting-section="pos-scheduled-orders"
-            className="rounded-lg"
-            title={tPos('scheduledOrdersTitle')}
-            description={tPos('scheduleOrderToggle')}
-            control={
-              <Toggle
-                value={scheduledOrdersEnabled}
-                onChange={(val) => void onSaveScheduledOrdersEnabled(val)}
-                label={tPos('scheduledOrdersTitle')}
-                disabled={!isAdmin || savingScheduledOrdersEnabled}
-                dataTestId="setting-scheduled-orders-enabled"
-              />
-            }
-          />
-        </div>
-      </SettingsSectionCard>
-
-      <SettingsSectionCard className="space-y-5">
-        <SettingsSectionHeader title={t('refundPolicyTitle')} description={t('refundPolicyHint')} />
-
-        <div className="space-y-4">
-          <SettingsControlRow
-            title={t('refundManagerEnabled')}
-            description={t('refundManagerEnabledHint')}
-            control={
-              <Toggle
-                value={refundManagerEnabled}
-                onChange={(val) => void onSaveRefundManagerEnabled(val)}
-                label={t('refundManagerEnabled')}
-                disabled={!canManageRefundPolicy || !refundPolicyHydrated || savingRefundPolicy}
-                dataTestId="setting-refund-manager-enabled"
-              />
-            }
-          />
-
-          <SettingsControlRow
-            divided
-            title={t('refundManagerWindow')}
-            description={t('refundManagerWindowHint')}
-            control={
-              <select
-                aria-label={t('refundManagerWindow')}
-                data-testid="setting-refund-manager-window"
-                disabled={
-                  !canManageRefundPolicy ||
-                  !refundPolicyHydrated ||
-                  !refundManagerEnabled ||
-                  savingRefundPolicy
+                    value={refundManagerWindow}
+                    onChange={(e) =>
+                      void onSaveRefundManagerWindow(e.target.value as RefundManagerWindow)
+                    }
+                    className="w-48 max-w-full px-3 py-1.5 text-sm border border-border rounded-lg outline-none focus:ring-1 focus:ring-brand bg-card disabled:opacity-50"
+                  >
+                    <option value="30m">{t('refundWindow30m')}</option>
+                    <option value="1h">{t('refundWindow1h')}</option>
+                    <option value="2h">{t('refundWindow2h')}</option>
+                    <option value="4h">{t('refundWindow4h')}</option>
+                    <option value="same_business_day">{t('refundWindowSameDay')}</option>
+                  </select>
                 }
-                value={refundManagerWindow}
-                onChange={(e) =>
-                  void onSaveRefundManagerWindow(e.target.value as RefundManagerWindow)
-                }
-                className="w-48 max-w-full px-3 py-1.5 text-sm border border-border rounded-lg outline-none focus:ring-1 focus:ring-brand bg-card disabled:opacity-50"
-              >
-                <option value="30m">{t('refundWindow30m')}</option>
-                <option value="1h">{t('refundWindow1h')}</option>
-                <option value="2h">{t('refundWindow2h')}</option>
-                <option value="4h">{t('refundWindow4h')}</option>
-                <option value="same_business_day">{t('refundWindowSameDay')}</option>
-              </select>
-            }
-          />
+              />
 
-          <p className="text-xs text-muted-foreground pt-3 border-t border-border">
-            {t('refundOwnerUnlimitedNote')}
-          </p>
-        </div>
-      </SettingsSectionCard>
+              <p className="text-xs text-muted-foreground pt-3 border-t border-border">
+                {t('refundOwnerUnlimitedNote')}
+              </p>
+            </div>
+          </SettingsSectionCard>
 
-      <ChargesSettingsCard canManage={isAdmin} />
+          <ChargesSettingsCard canManage={isAdmin} />
+        </>
+      )}
 
       <div className="bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/40 rounded-xl p-4 text-sm text-blue-800 dark:text-blue-300">
         <strong>{t('howItWorks')}</strong> {t('howItWorksBody')}
