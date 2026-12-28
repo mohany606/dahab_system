@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Dahab System is an offline-first point of sale system for shop operations, orders, receipts, kitchen printing, and optional Google Drive backups.">
+<title>Dahab System — Point of Sale</title>
+<style>
+:root{color-scheme:dark;font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
+*{box-sizing:border-box}body{margin:0;background:#0d1117;color:#f2efe8;line-height:1.65}
+a{color:#e5be72}a:hover{color:#ffde98}
+header,main,footer{max-width:1050px;margin:auto;padding:20px 28px}
+header{display:flex;align-items:center;justify-content:space-between;gap:16px;border-bottom:1px solid #3b3427}
+.brand{font-size:29px;font-weight:800;letter-spacing:.05em;color:#e7bd6d;text-decoration:none}
+nav{display:flex;flex-wrap:wrap;gap:18px}nav a{font-size:14px;text-decoration:none}
+.hero{padding:100px 0 70px}.eyebrow{text-transform:uppercase;letter-spacing:.22em;color:#d0aa62;font-size:12px;font-weight:700}
+h1{font-size:clamp(40px,7vw,76px);line-height:1.06;letter-spacing:-.045em;margin:12px 0 22px}
+.lead{max-width:730px;font-size:20px;color:#c5c7cb}
+.actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:32px}
+.btn{display:inline-block;padding:12px 20px;border-radius:8px;border:1px solid #826a40;text-decoration:none}
+.btn.gold{background:#dfb76d;color:#191714;font-weight:700;border-color:#dfb76d}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin-bottom:64px}
+.card{border:1px solid #40382d;border-radius:14px;padding:24px;background:#151920}
+h2{font-size:22px;margin:0 0 8px}.card p{color:#bfc2c6;margin:0}
+.note{border-top:1px solid #40382d;padding:30px 0 54px;color:#bfc2c6}
+footer{border-top:1px solid #40382d;display:flex;gap:18px;justify-content:space-between;flex-wrap:wrap;color:#aeb0b5;font-size:13px}
+@media(max-width:720px){header{display:block}nav{margin-top:10px}.hero{padding:65px 0}.grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header><a class="brand" href="./">DAHAB</a><nav><a href="./">Home</a><a href="privacy.html">Privacy Policy</a><a href="terms.html">Terms of Service</a><a href="https://github.com/mohany606/dahab_system">Source code</a></nav></header>
+<main>
+<section class="hero"><div class="eyebrow">Point of Sale · Offline First</div><h1>Simple operations.<br>Reliable service.</h1><p class="lead">Dahab System is a customized point-of-sale application built on FloCafe. It helps shop teams manage orders, products, checkout, receipts, and kitchen workflows, while keeping core store operations local.</p><div class="actions"><a class="btn gold" href="https://github.com/mohany606/dahab_system">Explore the project</a><a class="btn" href="privacy.html">How we handle data</a></div></section>
+<section class="grid" aria-label="Features">
+<div class="card"><h2>Cashier and orders</h2><p>Product selection, order management, payment recording and owner-managed staff permissions.</p></div>
+<div class="card"><h2>Kitchen and receipts</h2><p>Order tickets and customer receipts using configured printing hardware and workflow settings.</p></div>
+<div class="card"><h2>Optional cloud backups</h2><p>Google Drive connectivity for backup and recovery, enabled only when a store administrator connects an account.</p></div>
+</section>
+<section class="note"><h2>Designed to keep working locally</h2><p>The POS is offline-first. Optional Google Drive services need an internet connection and authorization. Backup archives may contain sensitive store data and should be protected by their owners.</p></section>
+</main>
+<footer><span>© 2026 Dahab System. Open-source software; see repository license.</span><span><a href="privacy.html">Privacy Policy</a> · <a href="terms.html">Terms of Service</a></span></footer>
+</body></html>
