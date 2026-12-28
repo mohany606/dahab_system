@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Privacy Policy for Dahab System, including optional Google Drive backup and PDF menu publishing features.">
+<title>Privacy Policy — Dahab System</title>
+<style>
+:root{color-scheme:dark;font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
+*{box-sizing:border-box}body{margin:0;background:#0d1117;color:#edeae3;line-height:1.78}
+header,main,footer{max-width:880px;margin:auto;padding:24px}
+header{border-bottom:1px solid #40382d;display:flex;justify-content:space-between;gap:16px;align-items:center}
+.brand{color:#e7bd6d;font-size:27px;font-weight:800;letter-spacing:.05em;text-decoration:none}
+nav{display:flex;flex-wrap:wrap;gap:14px}nav a{font-size:14px}
+main{padding-top:48px;padding-bottom:70px}h1{font-size:clamp(36px,6vw,54px);line-height:1.15;margin:10px 0 18px}h2{color:#e3be76;margin:34px 0 8px;font-size:23px}
+a{color:#e5be72}p,li{color:#c6c7ca}small{color:#a9a9ab}ul{padding-left:23px}footer{border-top:1px solid #40382d;font-size:13px;color:#a9a9ab}
+</style>
+</head>
+<body>
+<header><a class="brand" href="./">DAHAB</a><nav><a href="./">Home</a><a href="terms.html">Terms of Service</a></nav></header>
+<main>
+<small>Last updated: December 28, 2026</small>
+<h1>Privacy Policy</h1>
+<p>This policy explains data handling for Dahab System, a customized, offline-first point-of-sale application based on FloCafe, including its optional Google Drive integration. The store operator controls its store records and connected Google account.</p>
+<h2>1. Information handled by the application</h2>
+<p>As part of POS operations, the application may process products, prices, inventory, orders, receipts, payments, staff accounts and permissions, store settings, and customer or delivery details entered by store staff. Core operational records are stored in the shop's local database, subject to any optional integrations enabled by the store.</p>
+<h2>2. Google account access</h2>
+<p>When a store owner explicitly chooses to connect Google Drive, Google provides authorization tokens allowing the application to use the requested Google Drive functionality. Dahab System uses the <code>drive.file</code> permission to work with files created or selected through its integration, not unrestricted access to all files in a Google Drive account.</p>
+<h2>3. Google Drive backups and PDF menus</h2>
+<p>When enabled, the application can upload backup archives containing store database records to the owner's Google Drive, list available application backups, and download them for restoration. It may also upload a PDF menu for QR-code sharing when that feature is enabled. A published menu may be accessible to anyone with its sharing link. Uploaded backup archives are not encrypted by Dahab System before transfer, so owners should keep their Drive folders private and secure their Google account.</p>
+<h2>4. Purpose and sharing</h2>
+<p>Google authorization is used to provide the Google Drive features requested by the store administrator. Information in backup archives is transferred to the administrator's connected Google Drive account and processed by Google under its applicable policies. We do not use Google Drive data for advertising, targeted marketing, or sale of personal data. Optional third-party services may have their own policies.</p>
+<h2>5. Storage and retention</h2>
+<p>Local store records remain in the shop's local database until removed under the operator's processes. Drive backups stay in the connected Google account until deleted manually or by enabled retention settings. Disconnecting Google Drive or revoking Google access stops further authorized Drive operations, but does not automatically delete backups already uploaded. The store owner is responsible for reviewing, retaining, and deleting those files.</p>
+<h2>6. Security</h2>
+<p>Use strong Google account security and restrict access to backup files. Although authorization tokens are managed by the application, no storage, connection, or backup system can be guaranteed free from security risks. Store owners should periodically test backup recovery and protect sensitive customer and staff records.</p>
+<h2>7. Your choices</h2>
+<p>Connecting Google Drive is optional. You can disconnect within the application's settings, revoke application access from your Google Account security settings, and manage or delete files in your Drive. For local POS records, speak with the store administrator responsible for the relevant device and database.</p>
+<h2>8. Contact and updates</h2>
+<p>For questions about this software and privacy practices, contact the project maintainer through <a href="https://github.com/mohany606/dahab_system">the Dahab System repository</a>. Please do not post passwords, private customer records, or tokens in public issues. This policy may change as integration features change.</p>
+</main><footer><a href="./">Home</a> · <a href="terms.html">Terms of Service</a> · © 2026 Dahab System</footer>
+</body></html>
