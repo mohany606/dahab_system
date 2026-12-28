@@ -8,6 +8,7 @@ import {
   useRef,
   useCallback,
   useSyncExternalStore,
+  type FormEvent,
 } from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
@@ -40,6 +41,14 @@ import { usePrinterStore } from '@/hooks/usePrinter';
 import { Settings, Lock, Search, X } from 'lucide-react';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import api from '@/lib/api';
 import type { ProductAnalyticsLevel } from '@/components/analytics/ProductAnalyticsDialog';
 import axios from 'axios';
@@ -87,6 +96,13 @@ import { SettingsTabSkeleton } from '@/components/settings/SettingsTabSkeleton';
 import type { HealthCheckReport } from '@/types/electron';
 import { useTranslations } from 'use-intl';
 import { tenantCan } from '@/lib/permissions';
+import {
+  getDefaultSettingsTab,
+  isDeveloperOptionsVisible,
+  isNormalStaffRole,
+  isSettingsSectionVisible,
+  isSettingsTabVisible,
+} from '@/lib/owner-settings-access';
 import { searchSettingsCatalog, type SettingsSearchResult } from '@/lib/settings-search';
 import { isDemoMode, subscribeDemoMode } from '@/lib/demo';
 import { canUseOnboardingForTenant, getServerDemoMode } from '@/lib/onboarding';
@@ -343,6 +359,7 @@ function SettingsNavItem({
   onClick,
   indent,
   attention,
+  testId,
 }: {
   label: string;
   value: string;
@@ -350,6 +367,7 @@ function SettingsNavItem({
   onClick: (v: string) => void;
   indent?: boolean;
   attention?: boolean;
+  testId?: string;
 }) {
   const isActive = active === value;
   const attentionDescId = useId();
@@ -358,6 +376,7 @@ function SettingsNavItem({
       <button
         onClick={() => onClick(value)}
         data-tour={`settings-tab-${value}`}
+        data-testid={testId}
         aria-describedby={attention ? attentionDescId : undefined}
         className={[
           'flex items-center shrink-0 md:shrink w-auto md:w-full min-w-0 whitespace-nowrap md:whitespace-normal text-start text-sm rounded-md py-1.5 transition-colors',
@@ -391,6 +410,21 @@ function SettingsNavItem({
 export default function SettingsPage() {
   const router = useRouter();
   const { currentTenant, user, updateCurrentTenant } = useAuthStore();
+  const [developerAccessTenantId, setDeveloperAccessTenantId] = useState<number | null>(null);
+  const [developerPasskeyOpen, setDeveloperPasskeyOpen] = useState(false);
+  const [developerPasskey, setDeveloperPasskey] = useState('');
+  const [developerPasskeyError, setDeveloperPasskeyError] = useState(false);
+  const tenantRole = currentTenant?.role;
+  const isNormalStaff = isNormalStaffRole(tenantRole);
+  const canUseDeveloperOptions = isDeveloperOptionsVisible(tenantRole);
+  const developerAccess =
+    canUseDeveloperOptions &&
+    currentTenant?.id != null &&
+    developerAccessTenantId === currentTenant.id;
+  const defaultSettingsTab = getDefaultSettingsTab(tenantRole);
+  const showTab = (tab: string) => isSettingsTabVisible(tenantRole, tab, developerAccess);
+  const showSection = (sectionId: string) =>
+    isSettingsSectionVisible(tenantRole, sectionId, developerAccess);
   const posSettings = usePosSettingsStore();
   const whatsappEnabled = posSettings.whatsappEnabled;
   const { printMethod, setPrintMethod } = usePrinterStore();
@@ -410,31 +444,33 @@ export default function SettingsPage() {
   const tOnboarding = useTranslations('onboarding');
   const demoMode = useSyncExternalStore(subscribeDemoMode, isDemoMode, getServerDemoMode);
   const canViewOnboarding = canUseOnboardingForTenant(currentTenant, demoMode);
-  const isAdmin = tenantCan(currentTenant, 'settings.manage');
-  const isOwner = tenantCan(currentTenant, 'cloud.account.manage');
-  const canManageRefundPolicy = currentTenant?.role === 'owner' && isAdmin;
-  const canManageCounters = currentTenant?.role === 'owner' && isAdmin;
-  const canManageDatabase = tenantCan(currentTenant, 'database.manage');
-  const canManageDemoMode = tenantCan(currentTenant, 'demo-mode.manage');
-  const canManageAi = tenantCan(currentTenant, 'ai.manage');
-  const canManageIntegrations = tenantCan(currentTenant, 'integrations.manage');
-  const canManageTaxPacks = tenantCan(currentTenant, 'tax-packs.manage');
-  const canManageTaxConfiguration = tenantCan(currentTenant, 'tax-configuration.manage');
-  const canViewTaxConfiguration = tenantCan(currentTenant, 'tax-packs.view-test');
-  const canManageMobileAccess = tenantCan(currentTenant, 'mobile-access.manage');
-  const canManageCloud = tenantCan(currentTenant, 'cloud.manage');
-  const canManageGoogleDrive = tenantCan(currentTenant, 'google-drive.manage');
-  const canManageDropbox = tenantCan(currentTenant, 'dropbox.manage');
-  const canManageCatalog = tenantCan(currentTenant, 'catalog.manage');
-  const canImportCustomers = tenantCan(currentTenant, 'customers.create');
+  const canAccessSettings = (permissionId: Parameters<typeof tenantCan>[1]) =>
+    developerAccess || tenantCan(currentTenant, permissionId);
+  const isAdmin = canAccessSettings('settings.manage');
+  const isOwner = canAccessSettings('cloud.account.manage');
+  const canManageRefundPolicy = (currentTenant?.role === 'owner' || developerAccess) && isAdmin;
+  const canManageCounters = (currentTenant?.role === 'owner' || developerAccess) && isAdmin;
+  const canManageDatabase = canAccessSettings('database.manage');
+  const canManageDemoMode = canAccessSettings('demo-mode.manage');
+  const canManageAi = canAccessSettings('ai.manage');
+  const canManageIntegrations = canAccessSettings('integrations.manage');
+  const canManageTaxPacks = canAccessSettings('tax-packs.manage');
+  const canManageTaxConfiguration = canAccessSettings('tax-configuration.manage');
+  const canViewTaxConfiguration = canAccessSettings('tax-packs.view-test');
+  const canManageMobileAccess = canAccessSettings('mobile-access.manage');
+  const canManageCloud = canAccessSettings('cloud.manage');
+  const canManageGoogleDrive = canAccessSettings('google-drive.manage');
+  const canManageDropbox = canAccessSettings('dropbox.manage');
+  const canManageCatalog = canAccessSettings('catalog.manage');
+  const canImportCustomers = canAccessSettings('customers.create');
   const canManageQrMenu = canManageCatalog || canManageGoogleDrive;
-  const canManageOnlineOrdering = tenantCan(currentTenant, 'settings.manage');
-  const canManagePrinters = tenantCan(currentTenant, 'printers.manage');
-  const canManagePaymentMethods = tenantCan(currentTenant, 'payment-methods.manage');
-  const canManageKitchenStations = tenantCan(currentTenant, 'kitchen.stations.manage');
-  const canManageKdsView = isAdmin || tenantCan(currentTenant, 'kitchen.use');
-  const canManageWhatsapp = tenantCan(currentTenant, 'whatsapp.manage');
-  const canUseWhatsapp = tenantCan(currentTenant, 'whatsapp.use');
+  const canManageOnlineOrdering = canAccessSettings('settings.manage');
+  const canManagePrinters = canAccessSettings('printers.manage');
+  const canManagePaymentMethods = canAccessSettings('payment-methods.manage');
+  const canManageKitchenStations = canAccessSettings('kitchen.stations.manage');
+  const canManageKdsView = isAdmin || canAccessSettings('kitchen.use');
+  const canManageWhatsapp = canAccessSettings('whatsapp.manage');
+  const canUseWhatsapp = canAccessSettings('whatsapp.use');
   const cloudAttentionTenantId = useCloudAttentionStore((s) => s.tenantId);
   const storeEmailNeedsAttention = useCloudAttentionStore((s) => s.emailNeedsAttention);
   const storeDeletionNeedsAttention = useCloudAttentionStore((s) => s.deletionNeedsAttention);
@@ -475,7 +511,7 @@ export default function SettingsPage() {
   const [savingDiscount, setSavingDiscount] = useState(false);
 
   const searchParams = useSearchParams();
-  const requestedTabParam = searchParams?.get('tab') || 'store';
+  const requestedTabParam = searchParams?.get('tab') || defaultSettingsTab;
   const requestedTab =
     requestedTabParam === 'general' || requestedTabParam === 'orderflow'
       ? 'store'
@@ -484,7 +520,12 @@ export default function SettingsPage() {
         : requestedTabParam;
   const requestedAction = searchParams?.get('action');
   // Deep-link query param state for active tab and database actions.
-  const initialTab = requestedTab === 'ai' && !canManageAi ? 'store' : requestedTab;
+  const initialTab =
+    (requestedTab === 'ai' && !canManageAi) ||
+    (requestedTab === 'developer-options' && !developerAccess) ||
+    !isSettingsTabVisible(tenantRole, requestedTab, developerAccess)
+      ? defaultSettingsTab
+      : requestedTab;
   const [activeTab, setActiveTab] = useState(initialTab);
   // Keep PrintersSettingsTab mounted after first visit so in-progress printer drafts survive tab switches.
   const [printersTabVisited, setPrintersTabVisited] = useState(
@@ -518,9 +559,12 @@ export default function SettingsPage() {
     if (tenantId === null) return false;
     if (typeof useAuthStore.getState === 'function') {
       const activeTenant = useAuthStore.getState()?.currentTenant;
-      return activeTenant?.id === tenantId && tenantCan(activeTenant, 'cloud.account.manage');
+      return (
+        activeTenant?.id === tenantId &&
+        (developerAccess || tenantCan(activeTenant, 'cloud.account.manage'))
+      );
     }
-    return currentTenantIdRef.current === tenantId && isOwner;
+    return currentTenantIdRef.current === tenantId && (developerAccess || isOwner);
   };
   const syncTenantTracking = (tenantId: number | null) => {
     if (currentTenantIdRef.current !== tenantId) {
@@ -596,20 +640,26 @@ export default function SettingsPage() {
 
   // Sync active settings tab when query string changes while mounted.
   useEffect(() => {
+    if (developerAccess && activeTabRef.current === 'developer-options') return;
     // Diagnostics moved to the Support hub, so an old link lands there instead
     // of on a tab Settings no longer has.
     if (requestedTab === 'diagnostics') {
       router.replace('/support?tab=diagnostics');
       return;
     }
-    const nextTab = requestedTab === 'ai' && !canManageAi ? 'store' : requestedTab;
+    const nextTab =
+      (requestedTab === 'ai' && !canManageAi) ||
+      (requestedTab === 'developer-options' && !developerAccess) ||
+      !isSettingsTabVisible(tenantRole, requestedTab, developerAccess)
+        ? defaultSettingsTab
+        : requestedTab;
     // This is navigation state arriving from Next.js, not an async data effect.
     // oxlint-disable-next-line react-hooks/set-state-in-effect
     setActiveTab(nextTab);
     if (nextTab === 'receipts-printers') {
       setPrintersTabVisited(true);
     }
-  }, [requestedTab, router, canManageAi]);
+  }, [requestedTab, router, canManageAi, developerAccess, tenantRole, defaultSettingsTab]);
 
   const { setPendingHighlightSection } = useSettingsSectionHighlight({
     activeTab,
@@ -620,6 +670,18 @@ export default function SettingsPage() {
   });
 
   const handleSettingsTabChange = (value: string) => {
+    if (value === 'developer-options') {
+      if (!canUseDeveloperOptions) return;
+      if (developerAccess) {
+        setActiveTab(value);
+      } else {
+        setDeveloperPasskey('');
+        setDeveloperPasskeyError(false);
+        setDeveloperPasskeyOpen(true);
+      }
+      return;
+    }
+    if (!showTab(value)) return;
     setPendingHighlightSection(null);
     setActiveTab(value);
     if (value === 'receipts-printers') {
@@ -628,13 +690,28 @@ export default function SettingsPage() {
     const nextParams = new URLSearchParams(searchParams?.toString());
     nextParams.delete('section');
     nextParams.delete('fallback');
-    if (value === 'store') {
+    if (value === defaultSettingsTab) {
       nextParams.delete('tab');
     } else {
       nextParams.set('tab', value);
     }
     const query = nextParams.toString();
     router.replace(query ? `/settings?${query}` : '/settings');
+  };
+
+  const handleDeveloperPasskeySubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!canUseDeveloperOptions) return;
+    if (developerPasskey !== '0000') {
+      setDeveloperPasskeyError(true);
+      return;
+    }
+    if (currentTenant?.id == null) return;
+    setDeveloperAccessTenantId(currentTenant.id);
+    setDeveloperPasskeyError(false);
+    setDeveloperPasskeyOpen(false);
+    activeTabRef.current = 'developer-options';
+    setActiveTab('developer-options');
   };
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -662,7 +739,7 @@ export default function SettingsPage() {
           onboarding: tOnboarding,
         },
         {
-          isAdmin,
+          isAdmin: isAdmin || isNormalStaff,
           isOwner,
           canViewTaxConfiguration,
           canManageQrMenu,
@@ -673,7 +750,7 @@ export default function SettingsPage() {
           canManageAi,
           canViewOnboarding,
         },
-      )
+      ).filter((r) => showTab(r.tab) && showSection(r.id))
     : [];
   const activeSearchIndex =
     searchResults.length > 0 ? Math.min(selectedSearchIndex, searchResults.length - 1) : 0;
@@ -1595,8 +1672,7 @@ export default function SettingsPage() {
   const [billTemplateCards, setBillTemplateCards] = useState<TemplateCard[]>(TEMPLATE_CARDS);
   const [invoiceDesignerOpen, setInvoiceDesignerOpen] = useState(false);
   const canDesignInvoices =
-    tenantCan(currentTenant, 'print-templates.manage') &&
-    tenantCan(currentTenant, 'print-templates.view');
+    canAccessSettings('print-templates.manage') && canAccessSettings('print-templates.view');
   const saveBillTemplate = async (silent: boolean = false) => {
     if (!isAdmin) return;
     posSettings.setBillTemplate(billForm.billTemplate);
@@ -2683,8 +2759,8 @@ export default function SettingsPage() {
       if (tab === 'receipts-printers') {
         const printingAtHydrationStart = { ...printingFormRef.current };
         const billFormAtHydrationStart = { ...billFormRef.current };
-        const canReadBusiness = tenantCan(currentTenant, 'settings.view');
-        const canReadTemplates = tenantCan(currentTenant, 'print-templates.view');
+        const canReadBusiness = canAccessSettings('settings.view');
+        const canReadTemplates = canAccessSettings('print-templates.view');
         await Promise.all([
           canReadBusiness ? loadBusiness() : Promise.resolve(),
           fetchPrinters(signal),
@@ -4088,6 +4164,68 @@ export default function SettingsPage() {
 
   return (
     <div className="md:h-full md:min-h-0">
+      {canUseDeveloperOptions && (
+        <Dialog
+          open={developerPasskeyOpen}
+          onOpenChange={(open) => {
+            setDeveloperPasskeyOpen(open);
+            if (!open) {
+              setDeveloperPasskey('');
+              setDeveloperPasskeyError(false);
+            }
+          }}
+        >
+          <DialogContent data-testid="developer-passkey-dialog">
+            <DialogHeader>
+              <DialogTitle>Developer Options</DialogTitle>
+              <DialogDescription>Enter the developer passkey to continue.</DialogDescription>
+            </DialogHeader>
+            <form onSubmit={handleDeveloperPasskeySubmit} className="space-y-4">
+              <label htmlFor="developer-passkey" className="text-sm font-medium">
+                Passkey
+              </label>
+              <input
+                id="developer-passkey"
+                type="password"
+                inputMode="numeric"
+                autoComplete="off"
+                autoFocus
+                value={developerPasskey}
+                onChange={(event) => {
+                  setDeveloperPasskey(event.target.value);
+                  setDeveloperPasskeyError(false);
+                }}
+                aria-invalid={developerPasskeyError}
+                aria-describedby={developerPasskeyError ? 'developer-passkey-error' : undefined}
+                className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+                data-testid="developer-passkey-input"
+              />
+              {developerPasskeyError && (
+                <p
+                  id="developer-passkey-error"
+                  role="alert"
+                  data-testid="developer-passkey-error"
+                  className="text-sm text-destructive"
+                >
+                  Incorrect passkey. Try again.
+                </p>
+              )}
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setDeveloperPasskeyOpen(false)}
+                >
+                  {tCommon('cancel')}
+                </Button>
+                <Button type="submit" data-testid="developer-passkey-submit">
+                  Unlock
+                </Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        </Dialog>
+      )}
       <Tabs
         orientation="vertical"
         value={activeTab}
@@ -4247,31 +4385,39 @@ export default function SettingsPage() {
                 {t('navGroupGeneral')}
               </p>
             </div>
-            <SettingsNavItem
-              label={t('storeDetails')}
-              value="store"
-              active={activeTab}
-              onClick={handleSettingsTabChange}
-            />
-            <SettingsNavItem
-              label={t('tabPrinters')}
-              value="receipts-printers"
-              active={activeTab}
-              onClick={handleSettingsTabChange}
-            />
-            <SettingsNavItem
-              label={t('paymentMethods')}
-              value="payments"
-              active={activeTab}
-              onClick={handleSettingsTabChange}
-            />
-            <SettingsNavItem
-              label={t('tabSounds')}
-              value="sounds"
-              active={activeTab}
-              onClick={handleSettingsTabChange}
-            />
-            {canManageDemoMode && (
+            {showTab('store') && (
+              <SettingsNavItem
+                label={t('storeDetails')}
+                value="store"
+                active={activeTab}
+                onClick={handleSettingsTabChange}
+              />
+            )}
+            {showTab('receipts-printers') && (
+              <SettingsNavItem
+                label={t('tabPrinters')}
+                value="receipts-printers"
+                active={activeTab}
+                onClick={handleSettingsTabChange}
+              />
+            )}
+            {showTab('payments') && (
+              <SettingsNavItem
+                label={t('paymentMethods')}
+                value="payments"
+                active={activeTab}
+                onClick={handleSettingsTabChange}
+              />
+            )}
+            {showTab('sounds') && (
+              <SettingsNavItem
+                label={t('tabSounds')}
+                value="sounds"
+                active={activeTab}
+                onClick={handleSettingsTabChange}
+              />
+            )}
+            {canManageDemoMode && showTab('demo') && (
               <SettingsNavItem
                 label={t('tabDemo')}
                 value="demo"
@@ -4279,7 +4425,7 @@ export default function SettingsPage() {
                 onClick={handleSettingsTabChange}
               />
             )}
-            {isAdmin && (
+            {(isAdmin || isNormalStaff) && showTab('appearance') && (
               <SettingsNavItem
                 label={t('tabAppearance')}
                 value="appearance"
@@ -4287,7 +4433,7 @@ export default function SettingsPage() {
                 onClick={handleSettingsTabChange}
               />
             )}
-            {canViewTaxConfiguration && (
+            {canViewTaxConfiguration && showTab('tax') && (
               <SettingsNavItem
                 label={t('taxConfiguration')}
                 value="tax"
@@ -4302,39 +4448,49 @@ export default function SettingsPage() {
                 {t('navGroupOperations')}
               </p>
             </div>
-            <SettingsNavItem
-              label={t('posWorkflow')}
-              value="pos"
-              active={activeTab}
-              onClick={handleSettingsTabChange}
-            />
-            <SettingsNavItem
-              label={t('kitchenStations')}
-              value="kitchen-stations"
-              active={activeTab}
-              onClick={handleSettingsTabChange}
-            />
-            <SettingsNavItem
-              label={t('tabKds')}
-              value="kds"
-              active={activeTab}
-              onClick={handleSettingsTabChange}
-            />
-            <SettingsNavItem
-              label={t('tablesideOrdering')}
-              value="server-app"
-              active={activeTab}
-              onClick={handleSettingsTabChange}
-            />
+            {showTab('pos') && (
+              <SettingsNavItem
+                label={t('posWorkflow')}
+                value="pos"
+                active={activeTab}
+                onClick={handleSettingsTabChange}
+              />
+            )}
+            {showTab('kitchen-stations') && (
+              <SettingsNavItem
+                label={t('kitchenStations')}
+                value="kitchen-stations"
+                active={activeTab}
+                onClick={handleSettingsTabChange}
+              />
+            )}
+            {showTab('kds') && (
+              <SettingsNavItem
+                label={t('tabKds')}
+                value="kds"
+                active={activeTab}
+                onClick={handleSettingsTabChange}
+              />
+            )}
+            {showTab('server-app') && (
+              <SettingsNavItem
+                label={t('tablesideOrdering')}
+                value="server-app"
+                active={activeTab}
+                onClick={handleSettingsTabChange}
+              />
+            )}
             {/* WhatsApp opt-in lives under Operations because the receive-bill
                 workflow is what the cashier touches every time a customer pays. */}
-            <SettingsNavItem
-              label={t('tabWhatsapp')}
-              value="whatsapp"
-              active={activeTab}
-              onClick={handleSettingsTabChange}
-            />
-            {canManageQrMenu && (
+            {showTab('whatsapp') && (
+              <SettingsNavItem
+                label={t('tabWhatsapp')}
+                value="whatsapp"
+                active={activeTab}
+                onClick={handleSettingsTabChange}
+              />
+            )}
+            {canManageQrMenu && showTab('qr-menu') && (
               <SettingsNavItem
                 label={t('tabQrMenu')}
                 value="qr-menu"
@@ -4342,7 +4498,7 @@ export default function SettingsPage() {
                 onClick={handleSettingsTabChange}
               />
             )}
-            {canManageOnlineOrdering && (
+            {canManageOnlineOrdering && showTab('online-ordering') && (
               <SettingsNavItem
                 label={t('tabOnlineOrdering')}
                 value="online-ordering"
@@ -4350,20 +4506,26 @@ export default function SettingsPage() {
                 onClick={handleSettingsTabChange}
               />
             )}
-            <SettingsNavItem
-              label={t('tabCounters')}
-              value="counters"
-              active={activeTab}
-              onClick={handleSettingsTabChange}
-            />
+            {showTab('counters') && (
+              <SettingsNavItem
+                label={t('tabCounters')}
+                value="counters"
+                active={activeTab}
+                onClick={handleSettingsTabChange}
+              />
+            )}
 
             {/* Customers group */}
-            <div className="hidden md:block px-3 pt-4 pb-2 mt-3 mb-1 border-b border-border">
-              <p className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground">
-                {t('navGroupCustomers')}
-              </p>
-            </div>
-            {canImportCustomers && (
+            {((canImportCustomers && showTab('customers')) ||
+              showTab('loyalty') ||
+              showTab('discounts')) && (
+              <div className="hidden md:block px-3 pt-4 pb-2 mt-3 mb-1 border-b border-border">
+                <p className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground">
+                  {t('navGroupCustomers')}
+                </p>
+              </div>
+            )}
+            {canImportCustomers && showTab('customers') && (
               <SettingsNavItem
                 label={t('navGroupCustomers')}
                 value="customers"
@@ -4371,31 +4533,35 @@ export default function SettingsPage() {
                 onClick={handleSettingsTabChange}
               />
             )}
-            <SettingsNavItem
-              label={t('loyalty')}
-              value="loyalty"
-              active={activeTab}
-              onClick={handleSettingsTabChange}
-            />
-            <SettingsNavItem
-              label={t('discounts')}
-              value="discounts"
-              active={activeTab}
-              onClick={handleSettingsTabChange}
-            />
+            {showTab('loyalty') && (
+              <SettingsNavItem
+                label={t('loyalty')}
+                value="loyalty"
+                active={activeTab}
+                onClick={handleSettingsTabChange}
+              />
+            )}
+            {showTab('discounts') && (
+              <SettingsNavItem
+                label={t('discounts')}
+                value="discounts"
+                active={activeTab}
+                onClick={handleSettingsTabChange}
+              />
+            )}
 
             {/* Integrations group (formerly "Data") */}
-            {(canManageMobileAccess ||
-              canManageDatabase ||
-              canManageIntegrations ||
-              canManageAi) && (
+            {((canManageMobileAccess && showTab('mobile-access')) ||
+              (canManageDatabase && showTab('data')) ||
+              (canManageIntegrations && showTab('integrations')) ||
+              (canManageAi && showTab('ai'))) && (
               <div className="hidden md:block px-3 pt-4 pb-2 mt-3 mb-1 border-b border-border">
                 <p className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground">
                   {t('navGroupData')}
                 </p>
               </div>
             )}
-            {canManageMobileAccess && (
+            {canManageMobileAccess && showTab('mobile-access') && (
               <SettingsNavItem
                 label={t('tabMobileAccess')}
                 value="mobile-access"
@@ -4403,7 +4569,7 @@ export default function SettingsPage() {
                 onClick={handleSettingsTabChange}
               />
             )}
-            {canManageDatabase && (
+            {canManageDatabase && showTab('data') && (
               <SettingsNavItem
                 label={t('tabBackupData')}
                 value="data"
@@ -4411,7 +4577,7 @@ export default function SettingsPage() {
                 onClick={handleSettingsTabChange}
               />
             )}
-            {canManageIntegrations && (
+            {canManageIntegrations && showTab('integrations') && (
               <SettingsNavItem
                 label={t('tabIntegrations')}
                 value="integrations"
@@ -4419,7 +4585,7 @@ export default function SettingsPage() {
                 onClick={handleSettingsTabChange}
               />
             )}
-            {canManageAi && (
+            {canManageAi && showTab('ai') && (
               <SettingsNavItem
                 label={t('tabAi')}
                 value="ai"
@@ -4434,43 +4600,67 @@ export default function SettingsPage() {
                 {t('navGroupAccount')}
               </p>
             </div>
-            <SettingsNavItem
-              label={t('account')}
-              value="account"
-              active={activeTab}
-              onClick={handleSettingsTabChange}
-              attention={
-                isOwner &&
-                (hasStoreAttentionForTenant
-                  ? storeEmailNeedsAttention
-                  : cloudAccountAvailable &&
-                    Boolean(cloudAccount?.email && !cloudAccount?.verified))
-              }
-            />
-            <SettingsNavItem
-              label={t('privacy')}
-              value="privacy"
-              active={activeTab}
-              onClick={handleSettingsTabChange}
-              attention={
-                isOwner &&
-                (hasStoreAttentionForTenant
-                  ? storeDeletionNeedsAttention
-                  : cloudDeletionNeedsAction)
-              }
-            />
-            <SettingsNavItem
-              label={t('tabUpdates')}
-              value="updates"
-              active={activeTab}
-              onClick={handleSettingsTabChange}
-            />
-            <SettingsNavItem
-              label={t('tabAbout')}
-              value="about"
-              active={activeTab}
-              onClick={handleSettingsTabChange}
-            />
+            {showTab('account') && (
+              <SettingsNavItem
+                label={t('account')}
+                value="account"
+                active={activeTab}
+                onClick={handleSettingsTabChange}
+                attention={
+                  isOwner &&
+                  (hasStoreAttentionForTenant
+                    ? storeEmailNeedsAttention
+                    : cloudAccountAvailable &&
+                      Boolean(cloudAccount?.email && !cloudAccount?.verified))
+                }
+              />
+            )}
+            {showTab('privacy') && (
+              <SettingsNavItem
+                label={t('privacy')}
+                value="privacy"
+                active={activeTab}
+                onClick={handleSettingsTabChange}
+                attention={
+                  isOwner &&
+                  (hasStoreAttentionForTenant
+                    ? storeDeletionNeedsAttention
+                    : cloudDeletionNeedsAction)
+                }
+              />
+            )}
+            {showTab('updates') && (
+              <SettingsNavItem
+                label={t('tabUpdates')}
+                value="updates"
+                active={activeTab}
+                onClick={handleSettingsTabChange}
+              />
+            )}
+            {showTab('about') && (
+              <SettingsNavItem
+                label={t('tabAbout')}
+                value="about"
+                active={activeTab}
+                onClick={handleSettingsTabChange}
+              />
+            )}
+            {canUseDeveloperOptions && (
+              <>
+                <div className="hidden md:block px-3 pt-4 pb-2 mt-3 mb-1 border-b border-border">
+                  <p className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground">
+                    Owner Settings
+                  </p>
+                </div>
+                <SettingsNavItem
+                  label="Developer Options"
+                  value="developer-options"
+                  active={activeTab}
+                  onClick={handleSettingsTabChange}
+                  testId="developer-options-nav"
+                />
+              </>
+            )}
           </nav>
         </div>
 
@@ -4492,39 +4682,43 @@ export default function SettingsPage() {
             errorMessage={tCommon('somethingWrong')}
             retryLabel={t('retry')}
           >
-            <TabsContent value="store">
-              <GeneralSettingsTab
-                isAdmin={isAdmin}
-                isOwner={canManageDatabase}
-                form={form}
-                setForm={setForm}
-                taxIdFormat={taxIdFormat}
-                taxIdFormatCountryCode={taxIdFormatCountryCode}
-                orderNumberForm={orderNumberForm}
-                setOrderNumberForm={setOrderNumberForm}
-                markHydrationTouched={markHydrationTouched}
-                onRequestCurrencyChange={setCurrencyResetTarget}
-                onLogoUploaded={() => {
-                  pendingLogoAutoEnableRef.current = true;
-                  logoVisibilityOverriddenRef.current = false;
-                }}
-              />
-            </TabsContent>
+            {showTab('store') && (
+              <TabsContent value="store">
+                <GeneralSettingsTab
+                  isAdmin={isAdmin}
+                  isOwner={canManageDatabase}
+                  form={form}
+                  setForm={setForm}
+                  taxIdFormat={taxIdFormat}
+                  taxIdFormatCountryCode={taxIdFormatCountryCode}
+                  orderNumberForm={orderNumberForm}
+                  setOrderNumberForm={setOrderNumberForm}
+                  markHydrationTouched={markHydrationTouched}
+                  onRequestCurrencyChange={setCurrencyResetTarget}
+                  onLogoUploaded={() => {
+                    pendingLogoAutoEnableRef.current = true;
+                    logoVisibilityOverriddenRef.current = false;
+                  }}
+                />
+              </TabsContent>
+            )}
 
             <TabsContent value="payments">
               <PaymentMethodsSettings
                 isAdmin={isAdmin}
                 canManagePaymentMethods={canManagePaymentMethods}
+                isOwner={developerAccess || currentTenant?.role === 'owner'}
+                staffMode={isNormalStaff}
               />
             </TabsContent>
 
-            {isAdmin && (
+            {(isAdmin || isNormalStaff) && showTab('appearance') && (
               <TabsContent value="appearance">
                 <AppearanceSettingsTab isAdmin={isAdmin} tenantId={currentTenant?.id ?? null} />
               </TabsContent>
             )}
 
-            {canViewTaxConfiguration && (
+            {canViewTaxConfiguration && showTab('tax') && (
               <TabsContent value="tax">
                 <TaxConfigurationPanel
                   isOwner={canManageTaxPacks}
@@ -4538,6 +4732,7 @@ export default function SettingsPage() {
               <PosWorkflowSettingsTab
                 isAdmin={isAdmin}
                 canManageRefundPolicy={canManageRefundPolicy}
+                staffMode={isNormalStaff}
                 scheduledOrdersEnabled={scheduledOrdersEnabled}
                 savingScheduledOrdersEnabled={savingScheduledOrdersEnabled}
                 onSaveScheduledOrdersEnabled={saveScheduledOrdersEnabled}
@@ -4553,39 +4748,46 @@ export default function SettingsPage() {
               />
             </TabsContent>
 
-            <TabsContent value="kitchen-stations">
-              <KitchenStationsSettingsTab
-                canManageKitchenStations={canManageKitchenStations}
-                stations={stations}
-                stationCategories={stationCategories}
-                stationStaff={stationStaff}
-                stationUsersByStation={stationUsersByStation}
-                setStationUsersByStation={setStationUsersByStation}
-                hwPrinters={hwPrinters}
-                kdsEnabledSetting={kdsEnabledSetting}
-                kdsSettingTenantId={kdsSettingTenantId}
-                currentTenantId={currentTenant?.id ?? null}
-                onFetchStations={() => fetchStations()}
-                onFetchStationUsers={(stationId) => fetchStationUsers(stationId)}
-              />
-            </TabsContent>
+            {showTab('kitchen-stations') && (
+              <TabsContent value="kitchen-stations">
+                <KitchenStationsSettingsTab
+                  canManageKitchenStations={canManageKitchenStations}
+                  stations={stations}
+                  stationCategories={stationCategories}
+                  stationStaff={stationStaff}
+                  stationUsersByStation={stationUsersByStation}
+                  setStationUsersByStation={setStationUsersByStation}
+                  hwPrinters={hwPrinters}
+                  kdsEnabledSetting={kdsEnabledSetting}
+                  kdsSettingTenantId={kdsSettingTenantId}
+                  currentTenantId={currentTenant?.id ?? null}
+                  onFetchStations={() => fetchStations()}
+                  onFetchStationUsers={(stationId) => fetchStationUsers(stationId)}
+                />
+              </TabsContent>
+            )}
 
-            <TabsContent value="qr-menu">
-              <QrMenuSettingsTab
-                canConnectDrive={canManageGoogleDrive}
-                connectingDrive={connectingGoogleDrive}
-                onConnectDrive={connectGoogleDrive}
-              />
-            </TabsContent>
+            {canManageQrMenu && showTab('qr-menu') && (
+              <TabsContent value="qr-menu">
+                <QrMenuSettingsTab
+                  canConnectDrive={canManageGoogleDrive}
+                  connectingDrive={connectingGoogleDrive}
+                  onConnectDrive={connectGoogleDrive}
+                />
+              </TabsContent>
+            )}
 
-            <TabsContent value="counters">
-              <CountersSettingsTab isOwner={canManageCounters} />
-            </TabsContent>
+            {showTab('counters') && (
+              <TabsContent value="counters">
+                <CountersSettingsTab isOwner={canManageCounters} />
+              </TabsContent>
+            )}
 
             <TabsContent value="kds">
               <KdsSettingsTab
                 isAdmin={isAdmin}
                 canManageKdsView={canManageKdsView}
+                staffMode={isNormalStaff}
                 kdsEnabledSetting={kdsEnabledSetting}
                 kotPrintingEnabledSetting={kotPrintingEnabledSetting}
                 requireKitchenDeliveredSetting={requireKitchenDeliveredSetting}
@@ -4602,6 +4804,7 @@ export default function SettingsPage() {
             <TabsContent value="server-app">
               <ServerAppSettingsTab
                 isAdmin={isAdmin}
+                staffMode={isNormalStaff}
                 serverAppEnabledSetting={serverAppEnabledSetting}
                 savingServerAppEnabled={savingServerAppEnabled}
                 serverAppBillPrintingEnabledSetting={serverAppBillPrintingEnabledSetting}
@@ -4614,59 +4817,63 @@ export default function SettingsPage() {
               />
             </TabsContent>
 
-            {canImportCustomers && (
+            {canImportCustomers && showTab('customers') && (
               <TabsContent value="customers">
                 <CustomersSettingsTab key={currentTenant?.id} />
               </TabsContent>
             )}
 
-            <TabsContent value="loyalty">
-              <LoyaltySettingsTab
-                isAdmin={isAdmin}
-                canManageCatalog={canManageCatalog}
-                loyaltyEnabled={loyaltyEnabled}
-                globalCashbackPercent={globalCashbackPercent}
-                globalRateCandidates={globalRateCandidates}
-                applyingGlobalRate={applyingGlobalRate}
-                onChangeLoyaltyEnabled={(v) => {
-                  markHydrationTouched('loyaltyEnabled');
-                  setLoyaltyEnabled(v);
-                }}
-                onChangeGlobalCashbackPercent={(value) => {
-                  markHydrationTouched('globalCashbackPercent');
-                  setGlobalCashbackPercent(value);
-                }}
-                onApplyGlobalRateToProducts={() => {
-                  void applyGlobalRateToProducts();
-                }}
-              />
-            </TabsContent>
+            {showTab('loyalty') && (
+              <TabsContent value="loyalty">
+                <LoyaltySettingsTab
+                  isAdmin={isAdmin}
+                  canManageCatalog={canManageCatalog}
+                  loyaltyEnabled={loyaltyEnabled}
+                  globalCashbackPercent={globalCashbackPercent}
+                  globalRateCandidates={globalRateCandidates}
+                  applyingGlobalRate={applyingGlobalRate}
+                  onChangeLoyaltyEnabled={(v) => {
+                    markHydrationTouched('loyaltyEnabled');
+                    setLoyaltyEnabled(v);
+                  }}
+                  onChangeGlobalCashbackPercent={(value) => {
+                    markHydrationTouched('globalCashbackPercent');
+                    setGlobalCashbackPercent(value);
+                  }}
+                  onApplyGlobalRateToProducts={() => {
+                    void applyGlobalRateToProducts();
+                  }}
+                />
+              </TabsContent>
+            )}
 
-            <TabsContent value="discounts">
-              <DiscountsSettingsTab
-                isAdmin={isAdmin}
-                discountMode={discountMode}
-                discountMaxPct={discountMaxPct}
-                discountMaxAmount={discountMaxAmount}
-                discountRequiresApproval={discountRequiresApproval}
-                onChangeDiscountMode={(value) => {
-                  markHydrationTouched('discountMode');
-                  setDiscountMode(value);
-                }}
-                onChangeDiscountMaxPct={(raw) => {
-                  markHydrationTouched('discountMaxPct');
-                  setDiscountMaxPct(normalizeDiscountPercentage(raw));
-                }}
-                onChangeDiscountMaxAmount={(raw) => {
-                  markHydrationTouched('discountMaxAmount');
-                  setDiscountMaxAmount(normalizeDiscountAmount(raw));
-                }}
-                onChangeDiscountRequiresApproval={(v) => {
-                  markHydrationTouched('discountRequiresApproval');
-                  setDiscountRequiresApproval(v);
-                }}
-              />
-            </TabsContent>
+            {showTab('discounts') && (
+              <TabsContent value="discounts">
+                <DiscountsSettingsTab
+                  isAdmin={isAdmin}
+                  discountMode={discountMode}
+                  discountMaxPct={discountMaxPct}
+                  discountMaxAmount={discountMaxAmount}
+                  discountRequiresApproval={discountRequiresApproval}
+                  onChangeDiscountMode={(value) => {
+                    markHydrationTouched('discountMode');
+                    setDiscountMode(value);
+                  }}
+                  onChangeDiscountMaxPct={(raw) => {
+                    markHydrationTouched('discountMaxPct');
+                    setDiscountMaxPct(normalizeDiscountPercentage(raw));
+                  }}
+                  onChangeDiscountMaxAmount={(raw) => {
+                    markHydrationTouched('discountMaxAmount');
+                    setDiscountMaxAmount(normalizeDiscountAmount(raw));
+                  }}
+                  onChangeDiscountRequiresApproval={(v) => {
+                    markHydrationTouched('discountRequiresApproval');
+                    setDiscountRequiresApproval(v);
+                  }}
+                />
+              </TabsContent>
+            )}
 
             <TabsContent value="account">
               <AccountSettingsTab
@@ -4689,156 +4896,192 @@ export default function SettingsPage() {
               />
             </TabsContent>
 
-            <TabsContent value="privacy">
-              <PrivacySettingsTab
-                isAdmin={isAdmin}
-                isOwner={isOwner}
-                canManageOfflineMode={tenantCan(currentTenant, 'offline-mode.manage')}
-                analyticsLevel={analyticsLevel}
-                savingAnalytics={savingAnalytics}
-                onSaveAnalyticsLevel={saveAnalyticsLevel}
-                diagnosticsConsent={diagnosticsConsent}
-                savingDiagnosticsConsent={savingDiagnosticsConsent}
-                onSaveDiagnosticsConsent={saveDiagnosticsConsent}
-                cloudAccount={cloudAccount}
-                cloudStatusDeletionStatus={cloudStatus.cloud_deletion_status}
-                cloudDeletionFinal={cloudDeletionFinal}
-                cloudDeletionNeedsAction={cloudDeletionNeedsAction}
-                cloudDeletionCanCancel={cloudDeletionCanCancel}
-                refreshingDeletionStatus={refreshingDeletionStatus}
-                onStopAllCloudServices={stopAllCloudServices}
-                onRequestDeleteCloudData={() => setPinGate({ mode: 'delete-cloud' })}
-                onRefreshDeletionStatus={refreshDeletionStatus}
-                onRequestCancelCloudDeletion={() => setPinGate({ mode: 'cancel-cloud-deletion' })}
-              />
-            </TabsContent>
+            {showTab('privacy') && (
+              <TabsContent value="privacy">
+                <PrivacySettingsTab
+                  isAdmin={isAdmin}
+                  isOwner={isOwner}
+                  canManageOfflineMode={canAccessSettings('offline-mode.manage')}
+                  analyticsLevel={analyticsLevel}
+                  savingAnalytics={savingAnalytics}
+                  onSaveAnalyticsLevel={saveAnalyticsLevel}
+                  diagnosticsConsent={diagnosticsConsent}
+                  savingDiagnosticsConsent={savingDiagnosticsConsent}
+                  onSaveDiagnosticsConsent={saveDiagnosticsConsent}
+                  cloudAccount={cloudAccount}
+                  cloudStatusDeletionStatus={cloudStatus.cloud_deletion_status}
+                  cloudDeletionFinal={cloudDeletionFinal}
+                  cloudDeletionNeedsAction={cloudDeletionNeedsAction}
+                  cloudDeletionCanCancel={cloudDeletionCanCancel}
+                  refreshingDeletionStatus={refreshingDeletionStatus}
+                  onStopAllCloudServices={stopAllCloudServices}
+                  onRequestDeleteCloudData={() => setPinGate({ mode: 'delete-cloud' })}
+                  onRefreshDeletionStatus={refreshDeletionStatus}
+                  onRequestCancelCloudDeletion={() => setPinGate({ mode: 'cancel-cloud-deletion' })}
+                />
+              </TabsContent>
+            )}
 
-            {canManageIntegrations && (
+            {canManageIntegrations && showTab('integrations') && (
               <TabsContent value="integrations">
                 <IntegrationsSettingsTab isActive={activeTab === 'integrations'} />
               </TabsContent>
             )}
 
-            {canManageOnlineOrdering && (
+            {canManageOnlineOrdering && showTab('online-ordering') && (
               <TabsContent value="online-ordering">
                 <OnlineOrderingSettingsTab isActive={activeTab === 'online-ordering'} />
               </TabsContent>
             )}
 
-            {canManageDemoMode && (
+            {canManageDemoMode && showTab('demo') && (
               <TabsContent value="demo">
                 <DemoSettingsTab isActive={activeTab === 'demo'} />
               </TabsContent>
             )}
 
-            {canManageAi && (
+            {canManageAi && showTab('ai') && (
               <TabsContent value="ai">
-                <AiSettingsTab isActive={activeTab === 'ai'} />
+                <AiSettingsTab isActive={activeTab === 'ai'} canManageAi={canManageAi} />
               </TabsContent>
             )}
 
-            <TabsContent value="sounds">
-              <SoundsSettingsTab isActive={activeTab === 'sounds'} />
-            </TabsContent>
+            {showTab('sounds') && (
+              <TabsContent value="sounds">
+                <SoundsSettingsTab isActive={activeTab === 'sounds'} canManageSettings={isAdmin} />
+              </TabsContent>
+            )}
 
-            <TabsContent value="data">
-              <DatabaseSettingsTab
-                isOwner={canManageDatabase}
-                canManageGoogleDrive={canManageGoogleDrive}
-                canManageDropbox={canManageDropbox}
-                masterPinStatus={masterPinStatus}
-                backups={backups}
-                backupsLoading={backupsLoading}
-                backupsHasMore={backupsHasMore}
-                backupsLoadingMore={backupsLoadingMore}
-                backupsLoadMoreError={backupsLoadMoreError}
-                googleDriveStatus={googleDriveStatus}
-                googleDriveDestinations={googleDriveDestinations}
-                googleDriveDestinationsLoading={googleDriveDestinationsLoading}
-                remoteBackups={remoteBackups}
-                remoteBackupsLoading={remoteBackupsLoading}
-                remoteBackupsHasMore={remoteBackupsHasMore}
-                remoteBackupsLoadingMore={remoteBackupsLoadingMore}
-                remoteBackupsLoadMoreError={remoteBackupsLoadMoreError}
-                setGoogleDriveStatus={setGoogleDriveStatus}
-                connectingGoogleDrive={connectingGoogleDrive}
-                disconnectingGoogleDrive={disconnectingGoogleDrive}
-                savingGoogleDrivePrefs={savingGoogleDrivePrefs}
-                managingGoogleDriveDestination={managingGoogleDriveDestination}
-                backingUpGoogleDrive={backingUpGoogleDrive}
-                onFetchBackups={fetchBackups}
-                onLoadMoreBackups={loadMoreBackups}
-                onCreateBackup={handleCreateBackup}
-                onChooseBackupLocation={handleChooseBackupLocation}
-                onRestoreFromHistory={handleRestoreFromHistory}
-                onRestoreFromFile={handleRestoreFromFile}
-                onDeleteBackup={handleDeleteBackup}
-                onConnectGoogleDrive={connectGoogleDrive}
-                onDisconnectGoogleDrive={disconnectGoogleDrive}
-                onCreateGoogleDriveDestination={createGoogleDriveDestination}
-                onSelectGoogleDriveDestination={selectGoogleDriveDestination}
-                onUpdateGoogleDrivePrefs={updateGoogleDrivePrefs}
-                onBackupToGoogleDriveNow={backupToGoogleDriveNow}
-                onFetchRemoteBackups={fetchRemoteGoogleDriveBackups}
-                onLoadMoreRemoteBackups={loadMoreRemoteGoogleDriveBackups}
-                onRestoreRemoteBackup={restoreRemoteGoogleDriveBackup}
-                onRunImport={runImport}
-                onRequestPinGate={setPinGate}
-                onRunHealthCheck={runHealthCheck}
-                onRequestInitializeDb={() => setInitializeDbOpen(true)}
-                confirm={confirm}
-              />
-            </TabsContent>
+            {showTab('data') && (
+              <TabsContent value="data">
+                <DatabaseSettingsTab
+                  isOwner={canManageDatabase}
+                  canManageGoogleDrive={canManageGoogleDrive}
+                  canManageDropbox={canManageDropbox}
+                  masterPinStatus={masterPinStatus}
+                  backups={backups}
+                  backupsLoading={backupsLoading}
+                  backupsHasMore={backupsHasMore}
+                  backupsLoadingMore={backupsLoadingMore}
+                  backupsLoadMoreError={backupsLoadMoreError}
+                  googleDriveStatus={googleDriveStatus}
+                  googleDriveDestinations={googleDriveDestinations}
+                  googleDriveDestinationsLoading={googleDriveDestinationsLoading}
+                  remoteBackups={remoteBackups}
+                  remoteBackupsLoading={remoteBackupsLoading}
+                  remoteBackupsHasMore={remoteBackupsHasMore}
+                  remoteBackupsLoadingMore={remoteBackupsLoadingMore}
+                  remoteBackupsLoadMoreError={remoteBackupsLoadMoreError}
+                  setGoogleDriveStatus={setGoogleDriveStatus}
+                  connectingGoogleDrive={connectingGoogleDrive}
+                  disconnectingGoogleDrive={disconnectingGoogleDrive}
+                  savingGoogleDrivePrefs={savingGoogleDrivePrefs}
+                  managingGoogleDriveDestination={managingGoogleDriveDestination}
+                  backingUpGoogleDrive={backingUpGoogleDrive}
+                  onFetchBackups={fetchBackups}
+                  onLoadMoreBackups={loadMoreBackups}
+                  onCreateBackup={handleCreateBackup}
+                  onChooseBackupLocation={handleChooseBackupLocation}
+                  onRestoreFromHistory={handleRestoreFromHistory}
+                  onRestoreFromFile={handleRestoreFromFile}
+                  onDeleteBackup={handleDeleteBackup}
+                  onConnectGoogleDrive={connectGoogleDrive}
+                  onDisconnectGoogleDrive={disconnectGoogleDrive}
+                  onCreateGoogleDriveDestination={createGoogleDriveDestination}
+                  onSelectGoogleDriveDestination={selectGoogleDriveDestination}
+                  onUpdateGoogleDrivePrefs={updateGoogleDrivePrefs}
+                  onBackupToGoogleDriveNow={backupToGoogleDriveNow}
+                  onFetchRemoteBackups={fetchRemoteGoogleDriveBackups}
+                  onLoadMoreRemoteBackups={loadMoreRemoteGoogleDriveBackups}
+                  onRestoreRemoteBackup={restoreRemoteGoogleDriveBackup}
+                  onRunImport={runImport}
+                  onRequestPinGate={setPinGate}
+                  onRunHealthCheck={runHealthCheck}
+                  onRequestInitializeDb={() => setInitializeDbOpen(true)}
+                  confirm={confirm}
+                />
+              </TabsContent>
+            )}
 
-            <TabsContent value="whatsapp">
-              <SettingsTabShell>
-                {!whatsappEnabled ? (
-                  <WhatsAppEnableCard canManage={canManageWhatsapp} />
-                ) : (
-                  <SettingsSectionCard data-setting-section="whatsapp-integration">
+            {showTab('whatsapp') && (
+              <TabsContent value="whatsapp">
+                <SettingsTabShell>
+                  {!whatsappEnabled ? (
+                    <WhatsAppEnableCard canManage={canManageWhatsapp} />
+                  ) : (
+                    <SettingsSectionCard data-setting-section="whatsapp-integration">
+                      <SettingsSectionHeader
+                        title={tWhatsappSettings('enabled')}
+                        description={tWhatsappSettings('enabledHint')}
+                        actions={
+                          canUseWhatsapp ? (
+                            <Button asChild variant="outline" size="sm">
+                              <Link href="/whatsapp">{tWhatsappSettings('openConnection')}</Link>
+                            </Button>
+                          ) : undefined
+                        }
+                      />
+                    </SettingsSectionCard>
+                  )}
+                </SettingsTabShell>
+              </TabsContent>
+            )}
+
+            {showTab('mobile-access') && (
+              <TabsContent value="mobile-access">
+                <MobileAccessSettingsTab
+                  canManageMobileAccess={canManageMobileAccess}
+                  canManageCloud={canManageCloud}
+                  isOwnerRole={developerAccess || currentTenant?.role === 'owner'}
+                  cloudStatus={cloudStatus}
+                  cloudServicesStopped={cloudServicesStopped}
+                  cloudSettings={cloudSettings}
+                  registeringCloud={registeringCloud}
+                  revflo={revflo}
+                  onRegisterCloud={(email) => {
+                    void registerCloud(email);
+                  }}
+                  onToggleCloudSync={(enabled) => {
+                    markHydrationTouched('cloud_sync_enabled');
+                    setCloudSettings((prev) => ({ ...prev, cloud_sync_enabled: enabled }));
+                  }}
+                />
+              </TabsContent>
+            )}
+
+            {showTab('about') && (
+              <TabsContent value="about">
+                <AboutSettingsTab moreApps={moreApps} moreAppsLoading={moreAppsLoading} />
+              </TabsContent>
+            )}
+
+            {showTab('updates') && (
+              <TabsContent value="updates">
+                <UpdatesSettingsTab isAdmin={isAdmin} />
+              </TabsContent>
+            )}
+
+            {developerAccess && (
+              <TabsContent value="developer-options">
+                <SettingsTabShell title="Developer Options">
+                  <SettingsSectionCard data-testid="developer-options-content">
                     <SettingsSectionHeader
-                      title={tWhatsappSettings('enabled')}
-                      description={tWhatsappSettings('enabledHint')}
-                      actions={
-                        canUseWhatsapp ? (
-                          <Button asChild variant="outline" size="sm">
-                            <Link href="/whatsapp">{tWhatsappSettings('openConnection')}</Link>
-                          </Button>
-                        ) : undefined
-                      }
+                      title="Developer access enabled"
+                      description="All Settings tabs and options are now available for this session."
                     />
+                    <Button
+                      variant="outline"
+                      onClick={() => {
+                        setDeveloperAccessTenantId(null);
+                        setActiveTab(defaultSettingsTab);
+                      }}
+                    >
+                      Exit Developer Options
+                    </Button>
                   </SettingsSectionCard>
-                )}
-              </SettingsTabShell>
-            </TabsContent>
-
-            <TabsContent value="mobile-access">
-              <MobileAccessSettingsTab
-                canManageMobileAccess={canManageMobileAccess}
-                canManageCloud={canManageCloud}
-                isOwnerRole={currentTenant?.role === 'owner'}
-                cloudStatus={cloudStatus}
-                cloudServicesStopped={cloudServicesStopped}
-                cloudSettings={cloudSettings}
-                registeringCloud={registeringCloud}
-                revflo={revflo}
-                onRegisterCloud={(email) => {
-                  void registerCloud(email);
-                }}
-                onToggleCloudSync={(enabled) => {
-                  markHydrationTouched('cloud_sync_enabled');
-                  setCloudSettings((prev) => ({ ...prev, cloud_sync_enabled: enabled }));
-                }}
-              />
-            </TabsContent>
-
-            <TabsContent value="about">
-              <AboutSettingsTab moreApps={moreApps} moreAppsLoading={moreAppsLoading} />
-            </TabsContent>
-
-            <TabsContent value="updates">
-              <UpdatesSettingsTab isAdmin={isAdmin} />
-            </TabsContent>
+                </SettingsTabShell>
+              </TabsContent>
+            )}
           </SettingsTabErrorBoundary>
 
           {/* Kept outside the active-tab error boundary so an error on another tab never unmounts force-mounted printer drafts. */}
@@ -4856,6 +5099,7 @@ export default function SettingsPage() {
                   isActive={activeTab === 'receipts-printers'}
                   isAdmin={isAdmin}
                   canManagePrinters={canManagePrinters}
+                  staffMode={isNormalStaff}
                   printingHydrated={printingHydrated}
                   printingHydrationFailed={printingHydrationFailed}
                   hwPrinters={hwPrinters}

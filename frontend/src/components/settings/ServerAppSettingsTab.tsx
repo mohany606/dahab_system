@@ -16,6 +16,7 @@ import type { NetworkPairingInfo } from '@/components/settings/KdsSettingsTab';
 
 export interface ServerAppSettingsTabProps {
   isAdmin: boolean;
+  staffMode?: boolean;
   serverAppEnabledSetting: boolean;
   savingServerAppEnabled: boolean;
   serverAppBillPrintingEnabledSetting: boolean;
@@ -29,6 +30,7 @@ export interface ServerAppSettingsTabProps {
 
 export function ServerAppSettingsTab({
   isAdmin,
+  staffMode = false,
   serverAppEnabledSetting,
   savingServerAppEnabled,
   serverAppBillPrintingEnabledSetting,
@@ -43,25 +45,29 @@ export function ServerAppSettingsTab({
 
   return (
     <SettingsTabShell>
-      <SecureNetworkCard canManage={isAdmin} />
+      {!staffMode && (
+        <>
+          <SecureNetworkCard canManage={isAdmin} />
 
-      <SettingsSectionCard data-setting-section="server-app-enable">
-        <SettingsControlRow
-          title={t('serverApp')}
-          description={t('serverAppEnabledHint')}
-          control={
-            <Toggle
-              value={serverAppEnabledSetting}
-              label={t('serverApp')}
-              disabled={!isAdmin || savingServerAppEnabled}
-              onChange={(v) => {
-                if (!isAdmin || savingServerAppEnabled) return;
-                void onSaveServerAppEnabled(v);
-              }}
+          <SettingsSectionCard data-setting-section="server-app-enable">
+            <SettingsControlRow
+              title={t('serverApp')}
+              description={t('serverAppEnabledHint')}
+              control={
+                <Toggle
+                  value={serverAppEnabledSetting}
+                  label={t('serverApp')}
+                  disabled={!isAdmin || savingServerAppEnabled}
+                  onChange={(v) => {
+                    if (!isAdmin || savingServerAppEnabled) return;
+                    void onSaveServerAppEnabled(v);
+                  }}
+                />
+              }
             />
-          }
-        />
-      </SettingsSectionCard>
+          </SettingsSectionCard>
+        </>
+      )}
 
       {!serverAppEnabledSetting && (
         <p
@@ -72,7 +78,7 @@ export function ServerAppSettingsTab({
         </p>
       )}
 
-      {serverAppEnabledSetting && (
+      {!staffMode && serverAppEnabledSetting && (
         <SettingsSectionCard data-setting-section="server-app-printing">
           <SettingsControlRow
             title={t('serverAppBillPrinting')}

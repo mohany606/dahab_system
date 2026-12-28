@@ -295,9 +295,9 @@
     "unpairedHint": "اطلب من المدير رابط اقتران جديدًا.",
     "orderTypesLabel": "أنواع الطلبات المعروضة",
     "orderTypeTakeaway": "سفري / استلام",
-    "orderTypeDineIn": "محلي",
+    "orderTypeDineIn": "تناول في المطعم",
     "orderTypeOnline": "عبر الإنترنت",
-    "orderTypeDelivery": "توصيل",
+    "orderTypeDelivery": "دليفري",
     "atLeastOneOrderType": "اختر نوع طلب واحداً على الأقل",
     "orderTypeDriveThrough": "خدمة السيارات"
   },

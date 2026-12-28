@@ -58,8 +58,15 @@ function buildClientConfigSnippet(status: AiMcpStatusPayload, token: string | nu
   );
 }
 
-export function AiMcpSettingsCard({ isActive }: { isActive: boolean }) {
-  const canManageAi = useAuthStore((s) => tenantCan(s.currentTenant, 'ai.manage'));
+export function AiMcpSettingsCard({
+  isActive,
+  canManageAi: canManageAiOverride,
+}: {
+  isActive: boolean;
+  canManageAi?: boolean;
+}) {
+  const tenantCanManageAi = useAuthStore((s) => tenantCan(s.currentTenant, 'ai.manage'));
+  const canManageAi = canManageAiOverride ?? tenantCanManageAi;
   const t = useTranslations('ai');
   const tCommon = useTranslations('common');
   const tSettings = useTranslations('settings');

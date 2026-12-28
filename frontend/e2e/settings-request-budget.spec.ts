@@ -7,7 +7,9 @@ async function startMockedSettingsSession(
   page: Page,
   cloudRegistered = false,
   cloudStatus: Record<string, unknown> = {},
+  tenantOverrides?: { role?: string; permission_ids?: string[] },
 ): Promise<void> {
+  const role = tenantOverrides?.role ?? 'owner';
   let apiRequestCount = 0;
   await page.addInitScript(() => {
     localStorage.setItem('token', 'settings-request-budget-token');
@@ -32,14 +34,17 @@ async function startMockedSettingsSession(
             id: 'e2e-owner',
             name: 'E2E Owner',
             email: 'owner@flo.local',
-            role: 'owner',
+            role,
             category_ids: [],
           },
           tenants: [
             {
               id: 1,
               business_name: 'E2E Cafe',
-              role: 'owner',
+              role,
+              ...(tenantOverrides?.permission_ids
+                ? { permission_ids: tenantOverrides.permission_ids }
+                : {}),
               plan: 'free',
               status: 'active',
               business_type: 'restaurant',
@@ -143,6 +148,13 @@ test('Store Settings does not hydrate inactive tabs', async ({ page }) => {
   await expect.poll(() => apiPaths.includes('/api/connect/status')).toBe(true);
 });
 
+async function unlockDeveloperOptions(page: Page): Promise<void> {
+  await page.getByTestId('developer-options-nav').click();
+  await page.getByTestId('developer-passkey-input').fill('0000');
+  await page.getByTestId('developer-passkey-submit').click();
+  await expect(page.getByTestId('developer-options-content')).toBeVisible();
+}
+
 test('Privacy hydrates terminal cloud status before exposing deletion', async ({ page }) => {
   await startMockedSettingsSession(page, false, {
     cloud_registration_status: 'deleted',
@@ -151,6 +163,7 @@ test('Privacy hydrates terminal cloud status before exposing deletion', async ({
 
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
   await expect(page).toHaveURL(/\/settings\/?$/);
+  await unlockDeveloperOptions(page);
   await page.getByRole('button', { name: 'Privacy', exact: true }).click();
   await expect(page).toHaveURL(/tab=privacy/);
   await expect(page.getByRole('heading', { name: 'Privacy', exact: true })).toBeVisible();
@@ -175,7 +188,9 @@ test('Privacy hydrates pending cloud account deletion before enabling deletion',
     });
   });
 
-  await page.goto(`${BASE}/settings?tab=privacy`);
+  await page.goto(`${BASE}/settings`);
+  await unlockDeveloperOptions(page);
+  await page.getByRole('button', { name: 'Privacy', exact: true }).click();
   const deleteButton = page.getByRole('button', {
     name: 'Request cloud data deletion',
     exact: true,
@@ -205,7 +220,9 @@ test('Privacy retries required cloud hydration after an account failure', async 
     });
   });
 
-  await page.goto(`${BASE}/settings?tab=privacy`);
+  await page.goto(`${BASE}/settings`);
+  await unlockDeveloperOptions(page);
+  await page.getByRole('button', { name: 'Privacy', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Privacy', exact: true })).toBeVisible();
   await expect(
     page.getByRole('button', { name: 'Request cloud data deletion', exact: true }),
@@ -224,7 +241,9 @@ test('About hydrates More Apps only when activated', async ({ page }) => {
   await startMockedSettingsSession(page);
   const apiPaths = collectApiPaths(page);
 
-  await page.goto(`${BASE}/settings?tab=about`);
+  await page.goto(`${BASE}/settings`);
+  await unlockDeveloperOptions(page);
+  await page.getByRole('button', { name: 'About', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'About FloCafe', exact: true })).toBeVisible();
   await expect(page.getByText('No apps to show yet.', { exact: true })).toBeVisible();
   expect(apiPaths.filter((path) => path === '/api/more-apps')).toHaveLength(1);

@@ -325,6 +325,7 @@
     "test:migration-v81-cash-closures": "node tests/run-electron-node-test.cjs tests/migration-v81-cash-closures.test.ts",
     "test:master-pin": "node tests/run-electron-node-test.cjs tests/master-pin.test.ts",
     "test:owner-pin-authorization": "node tests/run-electron-node-test.cjs tests/owner-pin-authorization.test.ts",
+    "test:owner-settings-access": "tsx --tsconfig tests/tsconfig.json -r ./tests/register-tsx.cjs tests/owner-settings-access.test.ts",
     "test:secure-discount-authorization": "node tests/run-electron-node-test.cjs tests/secure-discount-authorization.test.ts",
     "test:dropbox-backup": "node tests/run-electron-node-test.cjs tests/dropbox-backup.test.ts",
     "test:google-drive": "node tests/run-electron-node-test.cjs tests/google-drive.test.ts",

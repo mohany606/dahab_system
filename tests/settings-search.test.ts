@@ -901,6 +901,17 @@ function createSettingsPageMockContext(options: {
     if (request === '@/hooks/use-confirm') {
       return { useConfirm: () => ({ confirm: async () => true, ConfirmDialog: null }) };
     }
+    if (request === '@/components/ui/dialog') {
+      return {
+        Dialog: ({ open, children }: any) =>
+          open ? harness.hooksReact.createElement('div', null, children) : null,
+        DialogContent: StubDiv,
+        DialogDescription: StubDiv,
+        DialogFooter: StubDiv,
+        DialogHeader: StubDiv,
+        DialogTitle: StubDiv,
+      };
+    }
     if (request === '@/lib/api') {
       return {
         __esModule: true,
@@ -1022,9 +1033,32 @@ async function testLazyLoadingContract() {
       );
     }
 
+    // Unlock Developer Options so non-whitelisted Updates tab is exposed for lazy-load verification
+    const unlockDeveloperOptions = (tree: any) => {
+      const devNavBtn = collectElements(
+        tree,
+        (el) => el.type === 'button' && el.props?.['data-testid'] === 'developer-options-nav',
+      )[0];
+      assert.ok(devNavBtn, 'Developer Options nav button rendered for owner');
+      devNavBtn.props.onClick();
+      const dialogTree = harness.render(ctx.SettingsPage, {});
+      const passkeyInput = collectElements(
+        dialogTree,
+        (el) => el.type === 'input' && el.props?.['data-testid'] === 'developer-passkey-input',
+      )[0];
+      const passkeyForm = collectElements(dialogTree, (el) => el.type === 'form')[0];
+      passkeyInput.props.onChange({ target: { value: '0000' } });
+      const filledTree = harness.render(ctx.SettingsPage, {});
+      const filledForm = collectElements(filledTree, (el) => el.type === 'form')[0];
+      (filledForm ?? passkeyForm).props.onSubmit({ preventDefault() {} });
+      return harness.render(ctx.SettingsPage, {});
+    };
+
+    const unlockedTree = unlockDeveloperOptions(initialTree);
+
     // Click Updates nav item: invokes only UpdatesSettingsTab, not PrintersSettingsTab
     const updatesNavBtn = collectElements(
-      initialTree,
+      unlockedTree,
       (el) => el.type === 'button' && el.props?.['data-tour'] === 'settings-tab-updates',
     )[0];
     assert.ok(updatesNavBtn, 'Updates settings nav button rendered');
@@ -1743,6 +1777,23 @@ async function testSearchHighlightWaitsForLazyChunkLoad() {
       customLabelMarkup.includes('aria-label="Custom loading label"'),
       'SettingsTabSkeleton must honor an explicit label override',
     );
+
+    // Unlock Developer Options so Updates / beta-channel search result is exposed for owner
+    const initialHighlightTree = harness.render(ctx.SettingsPage, {});
+    const devNavBtnHighlight = collectElements(
+      initialHighlightTree,
+      (el) => el.type === 'button' && el.props?.['data-testid'] === 'developer-options-nav',
+    )[0];
+    devNavBtnHighlight.props.onClick();
+    const passkeyDialogTree = harness.render(ctx.SettingsPage, {});
+    const passkeyInputHighlight = collectElements(
+      passkeyDialogTree,
+      (el) => el.type === 'input' && el.props?.['data-testid'] === 'developer-passkey-input',
+    )[0];
+    passkeyInputHighlight.props.onChange({ target: { value: '0000' } });
+    const passkeyFilledTree = harness.render(ctx.SettingsPage, {});
+    const passkeyFormHighlight = collectElements(passkeyFilledTree, (el) => el.type === 'form')[0];
+    passkeyFormHighlight.props.onSubmit({ preventDefault() {} });
 
     // Type "beta channel" in settings search and select result
     const tree1 = harness.render(ctx.SettingsPage, {});

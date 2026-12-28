@@ -245,6 +245,7 @@ export default function StatusBar({ showUpdateBadge = true }: { showUpdateBadge?
   // Cashier info
   const staffName = user?.name || user?.email || tNav('user');
   const roleKey = currentTenant?.role;
+  const hideAssistantShortcut = roleKey === 'owner' || roleKey === 'cashier';
   const roleLabel = roleKey
     ? roleKey === 'owner'
       ? tStaff('roleOwner')
@@ -748,12 +749,18 @@ export default function StatusBar({ showUpdateBadge = true }: { showUpdateBadge?
 
           {!isElectron && pathname !== '/kds' && tenantCan(currentTenant, 'ai.use') && (
             <>
-              <div className="h-3 w-px bg-border/70" aria-hidden="true" />
+              <div
+                className={cn('h-3 w-px bg-border/70', hideAssistantShortcut && 'invisible')}
+                aria-hidden="true"
+              />
               <button
                 type="button"
                 data-testid="btn-open-ai-assistant"
                 onClick={() => window.dispatchEvent(new Event('flo:open-ai-assistant'))}
-                className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground active:bg-muted transition-colors"
+                className={cn(
+                  'inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground active:bg-muted transition-colors',
+                  hideAssistantShortcut && 'invisible',
+                )}
                 title={tCommon('aiAssistant')}
                 aria-label={tCommon('aiAssistant')}
               >

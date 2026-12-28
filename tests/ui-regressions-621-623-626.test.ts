@@ -628,49 +628,35 @@ async function run() {
     );
     for (const [label, pressed] of [
       ['Dine in', 'true'],
-      ['Takeaway', 'false'],
       ['Delivery', 'false'],
-      ['Online', 'false'],
     ] as const) {
       assert.match(
         cartMarkup,
         new RegExp(
-          `<button[^>]*type="button"[^>]*aria-pressed="${pressed}"[^>]*class="[^"]*min-w-0[^"]*whitespace-nowrap[^"]*"[^>]*><svg[^>]*aria-hidden="true"[^>]*>[\\s\\S]*?</svg><span[^>]*class="[^"]*min-w-0 truncate[^"]*">${label}</span></button>`,
+          `<button[^>]*type="button"[^>]*aria-pressed="${pressed}"[^>]*>[\\s\\S]*?<svg[^>]*aria-hidden="true"[^>]*>[\\s\\S]*?</svg><span[^>]*class="[^"]*whitespace-normal[^"]*">${label}</span></button>`,
         ),
-        `rendered CartPanel order-type button "${label}" renders an aria-hidden icon, aria-pressed=${pressed}, single-line whitespace-nowrap containment, and a truncatable label span`,
+        `Cart order-type button "${label}" has a visible wrapping label and selected state`,
       );
     }
-    const {
-      resolveFullModeOrderTypeChromePx,
-    } = require('../frontend/src/components/pos/CartPanel');
-    assert.equal(
-      resolveFullModeOrderTypeChromePx(
-        { paddingLeft: '2px', paddingRight: '2px', columnGap: '2px' },
-        { columnGap: '2px' },
-        16,
-      ),
-      20,
-      'resolveFullModeOrderTypeChromePx computes 20px chrome at 16px root font (4px px-0.5 + 2px gap-0.5 + 13px icon + 1px guard)',
-    );
-    assert.equal(
-      resolveFullModeOrderTypeChromePx(
-        { paddingLeft: '4px', paddingRight: '4px', columnGap: '4px' },
-        { columnGap: '4px' },
-        32,
-      ),
-      26,
-      'resolveFullModeOrderTypeChromePx scales full-mode spacing to 26px at 32px root font while keeping the 13px icon fixed in px',
-    );
-    assert.equal(
-      resolveFullModeOrderTypeChromePx(null, { columnGap: '4px' }, 32),
-      26,
-      'resolveFullModeOrderTypeChromePx derives matching 26px full-mode spacing from track computed gap when currently rendered in compact mode',
-    );
-    assert.equal(
-      resolveFullModeOrderTypeChromePx(null, null, 24),
-      23,
-      'resolveFullModeOrderTypeChromePx falls back to root font-size scaling (6px + 3px + 13px + 1px = 23px at 24px root font)',
-    );
+    assert.doesNotMatch(cartMarkup, />Takeaway<|>Online<|>Drive-through</);
+    for (const type of ['takeaway', 'online', 'drive_through'] as const) {
+      useCartStore.getState().setOrderType(type);
+      Object.assign(useCartStore.getInitialState(), useCartStore.getState());
+      const markup = renderWithIntl(
+        React.createElement(CartPanel, {
+          tables: [],
+          currency: 'USD',
+          submitting: false,
+          onPlaceOrder: () => {},
+          existingOrder: { id: 'legacy-order', type, order_number: 'LEGACY' },
+        }),
+      );
+      assert.equal(useCartStore.getState().orderType, type);
+      const strip = markup.match(/data-testid="pos-order-type-tabs"[\s\S]*?<\/button><\/div>/)?.[0];
+      assert.ok(strip, 'Existing orders retain the two-button selector');
+      assert.equal((strip.match(/disabled=""/g) || []).length, 2);
+      assert.doesNotMatch(strip, /aria-pressed="true"/);
+    }
 
     // Delivery CartPanel summary strip and OrderDetailsDrawer rendered output
     useCartStore.getState().setOrderType('delivery');

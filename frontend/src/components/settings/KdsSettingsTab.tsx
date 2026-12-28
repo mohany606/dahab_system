@@ -148,6 +148,7 @@ function KdsDefaultViewCard({ canManage = true }: { canManage?: boolean } = {}) 
 export interface KdsSettingsTabProps {
   isAdmin: boolean;
   canManageKdsView: boolean;
+  staffMode?: boolean;
   kdsEnabledSetting: boolean;
   kotPrintingEnabledSetting: boolean;
   requireKitchenDeliveredSetting: boolean;
@@ -161,6 +162,7 @@ export interface KdsSettingsTabProps {
 export function KdsSettingsTab({
   isAdmin,
   canManageKdsView,
+  staffMode = false,
   kdsEnabledSetting,
   kotPrintingEnabledSetting,
   requireKitchenDeliveredSetting,
@@ -174,52 +176,56 @@ export function KdsSettingsTab({
 
   return (
     <SettingsTabShell>
-      <SettingsSectionCard data-setting-section="kds-enable">
-        <SettingsControlRow
-          title={t('kdsEnabledToggle')}
-          description={t('kdsEnabledToggleHint')}
-          control={
-            <Toggle
-              value={kdsEnabledSetting}
-              label={t('kdsEnabledToggle')}
-              disabled={!isAdmin}
-              onChange={(v) => {
-                if (!isAdmin) return;
-                void onSaveKdsEnabled(v);
-              }}
+      {!staffMode && (
+        <>
+          <SettingsSectionCard data-setting-section="kds-enable">
+            <SettingsControlRow
+              title={t('kdsEnabledToggle')}
+              description={t('kdsEnabledToggleHint')}
+              control={
+                <Toggle
+                  value={kdsEnabledSetting}
+                  label={t('kdsEnabledToggle')}
+                  disabled={!isAdmin}
+                  onChange={(v) => {
+                    if (!isAdmin) return;
+                    void onSaveKdsEnabled(v);
+                  }}
+                />
+              }
             />
-          }
-        />
-        {!kdsEnabledSetting && !kotPrintingEnabledSetting && (
-          <div className="mt-4 flex items-start gap-2 p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/40 rounded-lg">
-            <AlertTriangle
-              size={16}
-              className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5"
-            />
-            <p className="text-xs text-amber-800 dark:text-amber-300">
-              {t('kitchenWorkflowBothOffNote')}
-            </p>
-          </div>
-        )}
-      </SettingsSectionCard>
+            {!kdsEnabledSetting && !kotPrintingEnabledSetting && (
+              <div className="mt-4 flex items-start gap-2 p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/40 rounded-lg">
+                <AlertTriangle
+                  size={16}
+                  className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5"
+                />
+                <p className="text-xs text-amber-800 dark:text-amber-300">
+                  {t('kitchenWorkflowBothOffNote')}
+                </p>
+              </div>
+            )}
+          </SettingsSectionCard>
 
-      <SettingsSectionCard data-setting-section="kds-require-delivered">
-        <SettingsControlRow
-          title={t('requireKitchenDeliveredToggle')}
-          description={t('requireKitchenDeliveredHint')}
-          control={
-            <Toggle
-              value={requireKitchenDeliveredSetting}
-              label={t('requireKitchenDeliveredToggle')}
-              disabled={!isAdmin}
-              onChange={(value) => {
-                if (!isAdmin) return;
-                void onSaveRequireKitchenDelivered(value);
-              }}
+          <SettingsSectionCard data-setting-section="kds-require-delivered">
+            <SettingsControlRow
+              title={t('requireKitchenDeliveredToggle')}
+              description={t('requireKitchenDeliveredHint')}
+              control={
+                <Toggle
+                  value={requireKitchenDeliveredSetting}
+                  label={t('requireKitchenDeliveredToggle')}
+                  disabled={!isAdmin}
+                  onChange={(value) => {
+                    if (!isAdmin) return;
+                    void onSaveRequireKitchenDelivered(value);
+                  }}
+                />
+              }
             />
-          }
-        />
-      </SettingsSectionCard>
+          </SettingsSectionCard>
+        </>
+      )}
 
       {!kdsEnabledSetting && (
         <p
