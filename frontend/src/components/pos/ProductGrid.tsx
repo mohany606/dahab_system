@@ -320,7 +320,7 @@ function CategorySidebar({
     <aside
       data-testid="pos-category-row"
       aria-label={allLabel}
-      className="row-span-2 min-h-0 w-full overflow-y-auto rounded-xl border border-border bg-card/60 p-2"
+      className="row-span-2 min-h-0 w-full overflow-y-auto rounded-xl border border-border bg-secondary p-2"
     >
       <div className="flex flex-col gap-1.5">
         <button

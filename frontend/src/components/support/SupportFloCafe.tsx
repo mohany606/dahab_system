@@ -85,8 +85,9 @@ function useSupportVisibility() {
 
 export function SupportFloCafeButton({ compact = false }: { compact?: boolean }) {
   const visible = useSupportVisibility();
+  const role = useAuthStore((state) => state.currentTenant?.role);
   const t = useTranslations('supportFloCafe');
-  if (!visible) return null;
+  if (!visible || role === 'owner' || role === 'cashier') return null;
   return (
     <Button
       type="button"

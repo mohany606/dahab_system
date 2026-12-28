@@ -1,5 +1,5 @@
 export const accents = Object.freeze([
-  { name: 'Blue', color: '#3248FF' },
+  { name: 'Blue', color: '#AACDDF' },
   { name: 'Teal', color: '#007F77' },
   { name: 'Violet', color: '#7546C7' },
   { name: 'Rose', color: '#B83763' },

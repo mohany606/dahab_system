@@ -180,25 +180,17 @@ test.describe('Guided tour (Demo mode)', () => {
     await expect(popover.getByRole('button', { name: 'Done' })).toBeEnabled();
   });
 
-  test('Practice shows the Support FloCafe dialog and closes it afterwards', async ({ page }) => {
-    test.setTimeout(90_000);
-    // The heart button sits in the title bar on desktop builds and in the mobile app bar in a browser.
+  test('Support dialog still works without the owner mobile shortcut', async ({ page }) => {
     await page.setViewportSize({ width: 700, height: 900 });
     await signIn(page);
-    await startPractice(page, 'dashboard', '/dashboard');
-    const popover = page.locator('[data-tour="tour-popover"]');
+    await expect(page.getByRole('button', { name: 'Open navigation' })).toBeVisible();
     const dialog = page.locator('[data-tour="support-flo-cafe-dialog"]');
 
-    await skipTo(page, 'Support FloCafe');
-    await page.locator('[data-tour="support-flo-cafe"]').click();
-    await popover.getByRole('button', { name: 'Next' }).click();
-    await expect(popover.locator('h2')).toHaveText('Why support FloCafe');
+    await expect(page.locator('[data-tour="support-flo-cafe"]')).toHaveCount(0);
+    await page.evaluate(() => window.dispatchEvent(new Event('flo:open-support-dialog')));
     await expect(dialog).toBeVisible();
-    // Using the popover must not dismiss the dialog underneath it.
-    await popover.getByRole('button', { name: 'Back' }).focus();
-    await expect(dialog).toBeVisible();
-    await popover.getByRole('button', { name: 'Done' }).click();
-    await expect(dialog).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
   });
   test('Practice tours the table picker and moves on once it closes', async ({ page, request }) => {
     test.setTimeout(120_000);

@@ -52,6 +52,7 @@ export default function TitleBar() {
   if (!isElectron) return null;
 
   const businessName = currentTenant?.business_name || tCommon('brandName');
+  const role = currentTenant?.role;
 
   return (
     <header
@@ -74,16 +75,19 @@ export default function TitleBar() {
 
         {/* Trailing edge: Update badge */}
         <div className="flo-title-bar__interactive pointer-events-auto ms-auto flex items-center gap-1">
-          {pathname !== '/kds' && tenantCan(currentTenant, 'ai.use') && (
-            <button
-              type="button"
-              className="me-1 rounded p-1 text-muted-foreground hover:bg-accent"
-              aria-label={tCommon('aiAssistant')}
-              onClick={() => window.dispatchEvent(new Event('flo:open-ai-assistant'))}
-            >
-              <Bot size={16} />
-            </button>
-          )}
+          {role !== 'owner' &&
+            role !== 'cashier' &&
+            pathname !== '/kds' &&
+            tenantCan(currentTenant, 'ai.use') && (
+              <button
+                type="button"
+                className="me-1 rounded p-1 text-muted-foreground hover:bg-accent"
+                aria-label={tCommon('aiAssistant')}
+                onClick={() => window.dispatchEvent(new Event('flo:open-ai-assistant'))}
+              >
+                <Bot size={16} />
+              </button>
+            )}
           <SupportFloCafeButton compact />
           <UpdateBadge />
         </div>
@@ -91,10 +95,7 @@ export default function TitleBar() {
 
       {/* Centered business name */}
       <div className="flo-title-bar__identity pointer-events-none">
-        <span
-          className="truncate text-xs font-semibold leading-tight text-foreground max-w-full"
-          title={businessName}
-        >
+        <span className="truncate leading-tight max-w-full" title={businessName}>
           {businessName}
         </span>
       </div>

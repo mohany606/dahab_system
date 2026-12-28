@@ -10,43 +10,48 @@
   --font-sans: "Geist", "Noto Sans Devanagari", "Nirmala UI", "Kohinoor Devanagari", "Devanagari Sangam MN", "Noto Sans Gurmukhi", "Raavi", "Kohinoor Gurmukhi", "Gurmukhi Sangam MN", "Noto Sans Telugu", "Kohinoor Telugu", "Telugu Sangam MN", system-ui, sans-serif;
   --font-mono: "Geist Mono", monospace;
   --radius: 0.625rem;
-  --flo-brand-surface: var(--flo-accent-tint, #e8ebff);
-  --background: oklch(1 0 0);
+  --flo-accent-solid: #365f78;
+  --flo-accent-hover: #294e66;
+  --flo-accent-tint: #e0eff6;
+  --flo-accent-ring: #365f78;
+  --flo-brand-surface: var(--flo-accent-tint);
+  --background: #edf5f9;
   --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
+  --card: #fffcf6;
   --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
+  --popover: var(--card);
   --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
+  --primary: #365f78;
   --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
+  --secondary: #e0eff6;
   --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
+  --muted: #ecf1e9;
   --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
+  --accent: #fbefcc;
   --accent-foreground: oklch(0.205 0 0);
   --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
+  --border: #d9c9b6;
+  --input: #90806e;
+  --ring: #17475f;
+  --flo-business-name-color: #765000;
   /* Semantic surfaces: new UI uses these instead of raw gray or indigo
    * utilities. Existing raw-color usage migrates only when that page is
    * already being touched, not as a standalone sweep. */
   --panel: var(--card);
-  --selected-row: var(--flo-accent-tint, #e8ebff);
+  --selected-row: var(--flo-brand-surface);
   --chart-1: oklch(0.646 0.222 41.116);
   --chart-2: oklch(0.6 0.118 184.704);
   --chart-3: oklch(0.398 0.07 227.392);
   --chart-4: oklch(0.828 0.189 84.429);
   --chart-5: oklch(0.769 0.188 70.08);
-  --sidebar: oklch(0.985 0 0);
+  --sidebar: #d6eaf5;
   --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: var(--flo-accent-solid, #3248FF);
+  --sidebar-primary: var(--flo-accent-solid);
   --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: var(--flo-accent-tint, #e8ebff);
-  --sidebar-accent-foreground: var(--flo-accent-solid, #3248FF);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: var(--flo-accent-solid, #3248FF);
+  --sidebar-accent: var(--flo-brand-surface);
+  --sidebar-accent-foreground: var(--flo-accent-solid);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--flo-accent-solid);
 
   /* Hoisted to :root so fixed app chrome can offset below the title bar;
    * consumed by both .flo-title-bar and the sidebar inset rules below. */
@@ -127,10 +132,9 @@ input[type="number"] {
   color: var(--foreground);
   -webkit-app-region: drag;
   app-region: drag;
-  transition: opacity 150ms ease;
 }
 
-html[data-flo-window-focused='false'] .flo-title-bar {
+html[data-flo-window-focused='false'] .flo-title-bar__safe-area {
   opacity: 0.6;
 }
 
@@ -146,6 +150,7 @@ html[data-flo-window-focused='false'] .flo-title-bar {
   align-items: center;
   gap: 0.75rem;
   padding-inline: 0.75rem;
+  transition: opacity 150ms ease;
 }
 
 /* macOS reserves 96px leading space for traffic lights only when windowed;
@@ -255,6 +260,14 @@ body:has(.flo-title-bar__fallback-controls) .flo-title-bar__safe-area {
   line-height: 1.15;
   text-align: center;
   user-select: none;
+}
+
+.flo-title-bar__identity > span {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 1.25rem;
+  letter-spacing: -0.028em;
+  color: var(--flo-business-name-color);
+  text-shadow: 0 0 0.28em color-mix(in srgb, var(--flo-business-name-color) 30%, transparent);
 }
 
 .flo-title-bar--root-drag {
@@ -454,10 +467,10 @@ div:hover > .flo-toast-drain,
   --color-sidebar-ring: var(--sidebar-ring);
 
   /* Brand colors */
-  --color-brand: var(--flo-accent-solid, #3248FF);
+  --color-brand: var(--flo-accent-solid);
   --color-brand-light: var(--flo-brand-surface);
-  --color-brand-hover: var(--flo-accent-hover, #2538d4);
-  --color-brand-ring: var(--flo-accent-ring, #3248FF80);
+  --color-brand-hover: var(--flo-accent-hover);
+  --color-brand-ring: var(--flo-accent-ring);
   --color-success: #00cc61;
   --color-success-light: #dcfce7;
   --color-success-hover: #00b355;
@@ -466,42 +479,45 @@ div:hover > .flo-toast-drain,
 .dark {
   color-scheme: dark;
   --flo-select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23a1a1aa' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  --background: oklch(0.145 0.005 260);
+  --flo-accent-solid: #3a718d;
+  --flo-accent-hover: #33637d;
+  --flo-accent-ring: #9bc9de;
+  --flo-accent-dark-tint: #395468;
+  --flo-accent-dark-text: #bddded;
+  --background: #223542;
   --foreground: oklch(0.945 0.004 260);
-  --card: oklch(0.188 0.006 260);
+  --card: #303b40;
   --card-foreground: oklch(0.945 0.004 260);
-  --popover: oklch(0.218 0.007 260);
+  --popover: #354249;
   --popover-foreground: oklch(0.945 0.004 260);
-  --primary: oklch(0.935 0.004 260);
+  --primary: #aacddf;
   --primary-foreground: oklch(0.165 0.006 260);
-  --secondary: oklch(0.236 0.007 260);
+  --secondary: #324b5b;
   --secondary-foreground: oklch(0.945 0.004 260);
-  --muted: oklch(0.224 0.006 260);
-  --muted-foreground: oklch(0.69 0.008 260);
-  --accent: oklch(0.244 0.008 260);
+  --muted: #354941;
+  --muted-foreground: #bec9cd;
+  --accent: #514b37;
   --accent-foreground: oklch(0.955 0.004 260);
   --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 8.5%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.62 0.015 260);
+  --border: #636963;
+  --input: #a08e78;
+  --ring: #9bc9de;
+  --flo-business-name-color: #f5d580;
   --panel: var(--card);
-  --selected-row: var(--flo-accent-dark-tint, oklch(0.23 0.032 265));
   --chart-1: oklch(0.488 0.243 264.376);
   --chart-2: oklch(0.696 0.17 162.48);
   --chart-3: oklch(0.769 0.188 70.08);
   --chart-4: oklch(0.627 0.265 303.9);
   --chart-5: oklch(0.645 0.246 16.439);
-  --sidebar: oklch(0.166 0.006 260);
+  --sidebar: #2b4658;
   --sidebar-foreground: oklch(0.935 0.004 260);
-  --sidebar-primary: var(--flo-accent-solid, #6366f1);
   --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: var(--flo-accent-dark-tint, oklch(0.236 0.008 260));
-  --sidebar-accent-foreground: var(--flo-accent-dark-text, oklch(0.955 0.004 260));
-  --sidebar-border: oklch(1 0 0 / 7.5%);
-  --sidebar-ring: var(--flo-accent-dark-text, #6366f1);
+  --sidebar-accent-foreground: var(--flo-accent-dark-text);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--flo-accent-dark-text);
 
   /* Brand surface for bg-brand-light in dark mode. */
-  --flo-brand-surface: var(--flo-accent-dark-tint, oklch(0.20 0.03 270));
+  --flo-brand-surface: var(--flo-accent-dark-tint);
 }
 
 html.dark::-webkit-scrollbar-thumb,
@@ -517,16 +533,16 @@ html.dark::-webkit-scrollbar-thumb:hover,
 /* Keep brand-colored text legible in dark mode while letting explicit dark:text-* win. */
 @layer utilities {
   :where(.dark) .text-brand {
-    color: var(--flo-accent-dark-text, oklch(0.75 0.14 268));
+    color: var(--flo-accent-dark-text);
   }
 
   @media (hover: hover) {
     :where(.dark) .hover\:text-brand:hover {
-      color: var(--flo-accent-dark-text, oklch(0.75 0.14 268));
+      color: var(--flo-accent-dark-text);
     }
 
     :where(.dark) .hover\:text-brand-hover:hover {
-      color: color-mix(in oklab, var(--flo-accent-dark-text, oklch(0.75 0.14 268)) 82%, white);
+      color: color-mix(in oklab, var(--flo-accent-dark-text) 82%, white);
     }
   }
 }

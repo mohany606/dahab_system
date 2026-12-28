@@ -287,7 +287,11 @@ test('browser Electron fixture drives authenticated title-bar and fallback contr
   await page.locator('button[type="submit"]').click();
   await page.waitForURL(/\/pos/, { timeout: 20000 });
   await expect(page.locator('[data-slot="sidebar-container"]')).toBeVisible();
-  await expect(page.getByTestId('desktop-title-bar')).toBeVisible();
+  const titleBar = page.getByTestId('desktop-title-bar');
+  await expect(titleBar).toBeVisible();
+  await expect(titleBar.locator('.flo-title-bar__identity > span')).toHaveCSS('font-size', '20px');
+  await expect(titleBar.locator('[data-tour="support-flo-cafe"]')).toHaveCount(0);
+  await expect(titleBar.getByRole('button', { name: 'AI assistant' })).toHaveCount(0);
   await expect(page.locator('.flo-title-bar__fallback-controls')).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('data-flo-window-focused', 'true');
 
