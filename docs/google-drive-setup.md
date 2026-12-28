@@ -67,16 +67,22 @@ installed-app client secret is not confidential, and it is never stored in SQLit
 
 ## 5. Wire the credentials into a FloCafe build
 
-Set two environment variables wherever the build is compiled and run:
+Configure the Desktop OAuth client with both variables:
 
 ```bash
 GOOGLE_DRIVE_CLIENT_ID=xxxxxxxx.apps.googleusercontent.com
 GOOGLE_DRIVE_CLIENT_SECRET=xxxxxxxx
 ```
 
-For local development, copy `.env.example` to `.env` and fill these in. For packaged builds, set
-them in the build environment, through CI secrets or your build pipeline. FloCafe reads them from
-`process.env` at runtime, the same pattern used for `JWT_SECRET`.
+For local development, set both values in the ignored `.env` at the repository root. The unpackaged
+Electron app reads the pair at startup. If either value is set in the launch environment, supply
+both there; the app does not mix launch variables with values from the file.
+
+For packaged builds, including a Windows portable executable, inject both variables into the
+environment that runs `npm run build`, for example through CI secrets. The build writes the Desktop
+client configuration into `dist/google-drive-client.json`, and packaging includes that file. The
+packaged app uses it when neither launch environment variable is set. A `.env` next to an executable
+is not read. Do not commit the local configuration or the generated client file.
 
 Once both variables are set and the app is restarted, **Settings > Backup & Data > Google Drive**
 shows a **Connect** button instead of the not-configured message.
