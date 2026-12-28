@@ -1,4 +1,5 @@
 import type { BrowserWindow, BrowserWindowConstructorOptions } from 'electron';
+import path from 'node:path';
 import { resolveTitleBarOverlayColors, TITLE_BAR_HEIGHT } from './title-bar-theme';
 
 /** How the main window's caption controls are supplied. */
@@ -183,14 +184,20 @@ export function createMainWindow(
   // cannot drop the generated preload or the isolation settings it enables.
   const { webPreferences: webPreferencesOverrides, ...windowOptions } = resolvedOptions ?? {};
   const backgroundLaunch = isBackgroundLaunch(env);
-  return new BrowserWindowConstructor({
+  const isWindows = platform === 'win32';
+  const resourcesDirectory =
+    process.defaultApp || !process.resourcesPath
+      ? path.resolve(path.dirname(preload), '../..')
+      : process.resourcesPath;
+  const window = new BrowserWindowConstructor({
     name: 'flo-main',
     windowStatePersistence: true,
     width: 1400,
     height: 900,
     minWidth: 1024,
     minHeight: 768,
-    title: 'Flo',
+    title: isWindows ? 'Dahab' : 'Flo',
+    ...(isWindows ? { icon: path.join(resourcesDirectory, 'assets', 'dahab.ico') } : {}),
     titleBarStyle: platform === 'darwin' ? 'hiddenInset' : 'hidden',
     ...(resolvedTitleBarMode === 'native-overlay'
       ? {
@@ -212,6 +219,9 @@ export function createMainWindow(
     ...windowOptions,
     ...(backgroundLaunch ? { show: false } : {}),
   });
+  // On Windows, preserve the taskbar title across renderer navigations.
+  if (isWindows) window.on('page-title-updated', (event) => event.preventDefault());
+  return window;
 }
 
 /** Minimal window surface needed to service a window-control action. */

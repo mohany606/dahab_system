@@ -9,6 +9,7 @@ import { tenantCan } from '@/lib/permissions';
 import { normalizePathname } from '@/lib/utils';
 import { SidebarTrigger } from '@/components/ui/sidebar';
 import ApplicationMenuRow from './ApplicationMenuRow';
+import DahabBrand from './DahabBrand';
 import UpdateBadge from './UpdateBadge';
 import { SupportFloCafeButton } from '@/components/support/SupportFloCafe';
 import { useDesktopTitleBarSync } from './titlebar-sync';
@@ -93,12 +94,7 @@ export default function TitleBar() {
         </div>
       </div>
 
-      {/* Centered business name */}
-      <div className="flo-title-bar__identity pointer-events-none">
-        <span className="truncate leading-tight max-w-full" title={businessName}>
-          {businessName}
-        </span>
-      </div>
+      <DahabBrand compact />
     </header>
   );
 }
