@@ -254,7 +254,7 @@ body:has(.flo-title-bar__fallback-controls) .flo-title-bar__safe-area {
   max-inline-size: min(45vw, 24rem);
   pointer-events: none;
   display: flex;
-  flex-direction: column;
+  gap: 0.375rem;
   align-items: center;
   justify-content: center;
   line-height: 1.15;
@@ -268,6 +268,29 @@ body:has(.flo-title-bar__fallback-controls) .flo-title-bar__safe-area {
   letter-spacing: -0.028em;
   color: var(--flo-business-name-color);
   text-shadow: 0 0 0.28em color-mix(in srgb, var(--flo-business-name-color) 30%, transparent);
+}
+
+.dahab-login {
+  --ring: var(--flo-business-name-color);
+  --dahab-login-line: color-mix(in srgb, var(--flo-business-name-color) 34%, var(--border));
+}
+
+.dahab-login-outline {
+  border-color: var(--dahab-login-line);
+}
+
+.dahab-login [role='tab'][aria-selected='true'] {
+  background-color: color-mix(in srgb, var(--flo-business-name-color) 10%, var(--card));
+  box-shadow: inset 0 0 0 1px var(--dahab-login-line);
+}
+
+.dahab-login-user:hover {
+  border-color: var(--flo-business-name-color);
+}
+
+.dahab-login :is([role='tab'], .dahab-login-user):focus-visible {
+  outline: 2px solid var(--flo-business-name-color);
+  outline-offset: 1px;
 }
 
 .flo-title-bar--root-drag {

@@ -4,6 +4,7 @@ import { useState, useEffect, Suspense, useCallback } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useTranslations, type AppConfig } from 'use-intl';
 import { getLandingPage, resolveSafeRedirect } from '@/components/layout/AuthGuard';
+import DahabBrand from '@/components/layout/DahabBrand';
 import { useAuthStore, StorageUnavailableError } from '@/store/auth';
 import { parseLoginFailure } from '@/lib/login-errors';
 import { Button } from '@/components/ui/button';
@@ -295,10 +296,10 @@ function LoginContent() {
       : 'password';
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-background px-4">
+    <div className="dahab-login min-h-screen flex items-center justify-center bg-background px-4">
       <div className="w-full max-w-md">
         <div className="text-center mb-6">
-          <img src="/logo.svg" alt="Flo" width={96} height={96} className="mx-auto mb-3" />
+          <DahabBrand />
           <p className="text-muted-foreground mt-2">{t('signInTitle')}</p>
         </div>
         {dbError && (
@@ -310,7 +311,7 @@ function LoginContent() {
           <div
             role="tablist"
             data-testid="signin-mode-toggle"
-            className="mb-4 grid grid-cols-2 gap-1 rounded-xl border border-border bg-muted/60 dark:bg-background/70 p-1"
+            className="dahab-login-outline mb-4 grid grid-cols-2 gap-1 rounded-xl border bg-muted/60 dark:bg-background/70 p-1"
           >
             <button
               type="button"
@@ -325,7 +326,7 @@ function LoginContent() {
               }}
               className={`flex items-center justify-center gap-1.5 rounded-lg py-2 px-3 text-sm font-medium transition-colors ${
                 activeSignInMode === 'pin'
-                  ? 'bg-card dark:bg-white/12 dark:ring-1 dark:ring-white/20 text-foreground shadow-sm'
+                  ? 'text-foreground'
                   : 'text-muted-foreground hover:text-foreground'
               }`}
             >
@@ -345,7 +346,7 @@ function LoginContent() {
               }}
               className={`flex items-center justify-center gap-1.5 rounded-lg py-2 px-3 text-sm font-medium transition-colors ${
                 activeSignInMode === 'password'
-                  ? 'bg-card dark:bg-white/12 dark:ring-1 dark:ring-white/20 text-foreground shadow-sm'
+                  ? 'text-foreground'
                   : 'text-muted-foreground hover:text-foreground'
               }`}
             >
@@ -355,12 +356,12 @@ function LoginContent() {
           </div>
         )}
         {activeSignInMode === 'pin' ? (
-          <Card data-testid="pin-user-picker">
+          <Card className="dahab-login-outline" data-testid="pin-user-picker">
             <CardContent className="pt-5">
               <div className="flex items-center justify-between gap-2 mb-3">
                 <div>
                   <h2 className="text-base font-semibold text-foreground flex items-center gap-1.5">
-                    <KeyRound className="size-4 text-primary" />
+                    <KeyRound className="size-4 text-(--flo-business-name-color)" />
                     {t('quickSwitchTitle')}
                   </h2>
                   <p className="text-xs text-muted-foreground mt-0.5">{t('quickSwitchSubtitle')}</p>
@@ -506,7 +507,7 @@ function LoginContent() {
                           setPin('');
                           setPinError(null);
                         }}
-                        className="flex flex-col items-start gap-1 rounded-lg border border-border bg-card p-3 text-start transition-colors hover:border-primary hover:bg-accent"
+                        className="dahab-login-user flex flex-col items-start gap-1 rounded-lg border border-border bg-card p-3 text-start transition-colors hover:bg-accent"
                       >
                         <span className="font-semibold text-sm text-foreground truncate w-full">
                           {u.name}
@@ -522,7 +523,7 @@ function LoginContent() {
             </CardContent>
           </Card>
         ) : (
-          <Card>
+          <Card className="dahab-login-outline">
             <CardContent className="pt-6">
               <form onSubmit={handleLogin} className="space-y-4">
                 <div className="space-y-2">

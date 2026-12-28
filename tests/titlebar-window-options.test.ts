@@ -1,4 +1,5 @@
 import * as assert from 'node:assert/strict';
+import path from 'node:path';
 import { isAllowedLocalWindowUrl } from '../main/security/url-allowlist';
 import {
   applyTitleBarOverlayTheme,
@@ -34,6 +35,8 @@ import {
 
 class FakeBrowserWindow {
   constructor(public readonly options: any) {}
+
+  on() {}
 }
 
 const originalBackgroundLaunch = process.env.FLOCAFE_BACKGROUND_LAUNCH;
@@ -61,6 +64,9 @@ assert.equal(macMainWindow.options.name, 'flo-main');
 assert.equal(macMainWindow.options.windowStatePersistence, true);
 assert.equal(macMainWindow.options.titleBarStyle, 'hiddenInset');
 assert.equal(windowsMainWindow.options.titleBarStyle, 'hidden');
+assert.equal(windowsMainWindow.options.title, 'Dahab');
+assert.equal(path.basename(windowsMainWindow.options.icon), 'dahab.ico');
+assert.equal(linuxMainWindow.options.title, 'Flo');
 assert.equal(linuxMainWindow.options.titleBarStyle, 'hidden');
 assert.deepEqual(macMainWindow.options.titleBarOverlay, {
   color: '#ffffff',

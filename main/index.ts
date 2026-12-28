@@ -886,8 +886,7 @@ function createWindow(): void {
     process.platform,
     initialIsDark,
     resolvedTitleBarMode,
-    // Hidden windows are throttled by Chromium; the native E2E harness still
-    // needs live timers and WebSocket traffic from a window it never shows.
+    // Keep timers and WebSockets active in hidden native E2E windows.
     process.env.FLO_E2E_HIDDEN_WINDOW === '1'
       ? { webPreferences: { backgroundThrottling: false } }
       : undefined,
@@ -898,11 +897,12 @@ function createWindow(): void {
     // Pages set their own titles; every one of them is marked.
     createdWindow.on('page-title-updated', (event, title) => {
       event.preventDefault();
+      const name = process.platform === 'win32' ? createdWindow.getTitle() : title;
       createdWindow.setTitle(
-        title.startsWith(DEMO_TITLE_PREFIX) ? title : `${DEMO_TITLE_PREFIX}${title}`,
+        name.startsWith(DEMO_TITLE_PREFIX) ? name : `${DEMO_TITLE_PREFIX}${name}`,
       );
     });
-    createdWindow.setTitle(`${DEMO_TITLE_PREFIX}Flo`);
+    createdWindow.setTitle(`${DEMO_TITLE_PREFIX}${createdWindow.getTitle()}`);
     createdWindow.webContents.session.webRequest.onBeforeRequest((details, callback) => {
       callback({
         cancel: !isDemoSafeUrl(details.url, {

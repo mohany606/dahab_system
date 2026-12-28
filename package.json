@@ -570,7 +570,7 @@
           ]
         }
       ],
-      "icon": "assets/icon.ico",
+      "icon": "assets/dahab.ico",
       "artifactName": "flocafe-${version}-win-${arch}.${ext}"
     },
     "appx": {
@@ -579,7 +579,7 @@
       "publisherDisplayName": "Codify Apps Private Limited",
       "identityName": "CodifyAppsPrivateLimited.FloCafe",
       "publisher": "CN=34AFD24D-EC88-44B8-B309-08BB8A6BB5F7",
-      "displayName": "Flo Cafe",
+      "displayName": "Dahab",
       "languages": [
         "en-US"
       ]
@@ -743,6 +743,8 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
+      "shortcutName": "Dahab",
+      "uninstallDisplayName": "Dahab ${version}",
       "include": "build/installer.nsh"
     }
   },
