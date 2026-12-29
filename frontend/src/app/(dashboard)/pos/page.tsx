@@ -10,7 +10,7 @@ import { useHeldOrdersStore } from '@/store/held-orders';
 import { isPrepaidBilling, normalizeServiceModel, usePosSettingsStore } from '@/store/pos-settings';
 import { useSidebar } from '@/components/ui/sidebar';
 import toast from 'react-hot-toast';
-import { ArrowLeft, ShoppingCart, X } from 'lucide-react';
+import { ArrowLeft, LockOpen, ShoppingCart, X } from 'lucide-react';
 import type {
   Addon,
   Category,
@@ -60,6 +60,7 @@ import Link from 'next/link';
 import { ShiftOpenModal } from '@/components/dashboard/ShiftOpenModal';
 import { ShiftCloseModal } from '@/components/dashboard/ShiftCloseModal';
 import { useCashSession } from '@/hooks/useCashSession';
+import { isCashSessionRequiredError, isPosShiftOpen } from '@/lib/cash-session-failure';
 import { usePosSortPreference } from '@/hooks/usePosSort';
 import { tenantCan } from '@/lib/permissions';
 import { CashDrawerMovementModal } from '@/components/dashboard/CashDrawerMovementModal';
@@ -372,6 +373,24 @@ export default function POSPage() {
   // Shift actions follow the same owner/manager/cashier group as the
   // backend route gates (backend still enforces; this only hides the entry).
   const canUseShift = tenantCan(currentTenant, 'cash.shifts.view');
+  const canOpenShift = canUseShift && tenantCan(currentTenant, 'cash.shifts.open');
+  // Fail-closed: loading, errored, or missing sessions are never treated as open.
+  const isShiftOpen = isPosShiftOpen(shift);
+  const handleShowShift = async () => {
+    const result = await shift.refresh();
+    if (result.status !== 'ok') return;
+    if (result.error) {
+      toast.error(result.error || shift.shiftLoadFailedMessage);
+      return;
+    }
+    if (result.session) shift.setCloseModalOpen(true);
+    else shift.setOpenModalOpen(true);
+  };
+  const notifyShiftRequired = () => {
+    toast.error(canOpenShift ? t('shiftRequiredBanner') : t('shiftRequiredAskStaff'), {
+      id: 'pos-shift-required',
+    });
+  };
 
   const { categorySort, itemSort } = usePosSortPreference();
   const [categories, setCategories] = useState<Category[]>([]);
@@ -406,6 +425,7 @@ export default function POSPage() {
     statusChecked: boolean;
     terminal?: boolean;
     nextStep?: string;
+    displayCode?: string | null;
     details: {
       operation: string;
       stage: string;
@@ -1027,6 +1047,7 @@ export default function POSPage() {
         message: entry.message,
         statusChecked: false,
         nextStep: entry.nextStep,
+        displayCode: entry.displayCode ?? null,
         details: {
           operation: entry.operation,
           stage: entry.stage,
@@ -1038,6 +1059,9 @@ export default function POSPage() {
       };
       prepaidFailureRef.current = failure;
       setPrepaidFailure(failure);
+    }
+    if (entry.displayCode === 'cash_session_required') {
+      void shift.refresh();
     }
     const correlationId = isOperationReference(entry.correlationId)
       ? entry.correlationId
@@ -1301,8 +1325,10 @@ export default function POSPage() {
       failure.reasonCode === 'order.addon_unavailable' ||
       failure.reasonCode === 'order.stock_insufficient' ||
       failure.reasonCode === 'validation.rejected';
-    const rejectionMessage =
-      isAddonOrGeneralValidation && failure.serverError
+    const isShiftRequiredRejection = failure.displayCode === 'cash_session_required';
+    const rejectionMessage = isShiftRequiredRejection
+      ? tExpenses('cashSessionClosed')
+      : isAddonOrGeneralValidation && failure.serverError
         ? failure.serverError
         : failure.reasonCode
           ? reasonMessages[failure.reasonCode] ||
@@ -1312,32 +1338,36 @@ export default function POSPage() {
     reportOrderFailure({
       code: failure.code,
       title,
-      message: paymentRejection
-        ? failure.displayCode
-          ? paymentMessages[failure.displayCode] || t('paymentValidationRejected')
-          : t('paymentValidationRejected')
-        : expectedRejection && failure.reasonCode
-          ? failure.reasonCode === 'discount.rejected' && failure.displayCode
-            ? discountMessages[failure.displayCode] ||
-              failure.serverError ||
-              t('operationOutcomeUnknown')
-            : rejectionMessage
-          : confirmedNotSaved
-            ? t('operationNotSaved')
-            : appliedPayment
-              ? t('paymentCompletionApplied')
-              : failure.outcome === 'unknown'
-                ? unknownMessage
-                : t('operationMayHaveCompleted'),
-      nextStep: paymentNeedsStatusCheck
-        ? t('operationCheckBeforeRetry')
+      message: isShiftRequiredRejection
+        ? tExpenses('cashSessionClosed')
         : paymentRejection
-          ? t('paymentCorrectAndRetry')
-          : expectedRejection
-            ? t('operationCorrectAndRetry')
+          ? failure.displayCode
+            ? paymentMessages[failure.displayCode] || t('paymentValidationRejected')
+            : t('paymentValidationRejected')
+          : expectedRejection && failure.reasonCode
+            ? failure.reasonCode === 'discount.rejected' && failure.displayCode
+              ? discountMessages[failure.displayCode] ||
+                failure.serverError ||
+                t('operationOutcomeUnknown')
+              : rejectionMessage
             : confirmedNotSaved
-              ? t('operationNotSavedNextStep')
-              : t('operationCheckBeforeRetry'),
+              ? t('operationNotSaved')
+              : appliedPayment
+                ? t('paymentCompletionApplied')
+                : failure.outcome === 'unknown'
+                  ? unknownMessage
+                  : t('operationMayHaveCompleted'),
+      nextStep: isShiftRequiredRejection
+        ? t('validationShiftRequiredGuidance')
+        : paymentNeedsStatusCheck
+          ? t('operationCheckBeforeRetry')
+          : paymentRejection
+            ? t('paymentCorrectAndRetry')
+            : expectedRejection
+              ? t('operationCorrectAndRetry')
+              : confirmedNotSaved
+                ? t('operationNotSavedNextStep')
+                : t('operationCheckBeforeRetry'),
       detail: failure.detail,
       status: failure.status,
       operation: registeredOperation,
@@ -2154,6 +2184,10 @@ export default function POSPage() {
 
   const handleLookupAndPayTicket = useCallback(
     async (ticket: string) => {
+      if (!isShiftOpen) {
+        notifyShiftRequired();
+        return;
+      }
       try {
         const { data } = await api.get(`/orders/by-ticket/${encodeURIComponent(ticket)}`);
         if (data?.bill) {
@@ -2163,12 +2197,17 @@ export default function POSPage() {
           await handlePayScheduledOrder(data.order as Order);
         }
       } catch (err: unknown) {
+        if (isCashSessionRequiredError(err)) {
+          void shift.refresh();
+          toast.error(tExpenses('cashSessionClosed'), { id: 'pos-shift-required' });
+          return;
+        }
         const errData = (err as { response?: { data?: { error?: string } } })?.response?.data;
         toast.error(errData?.error || t('ticketNotFound'));
       }
     },
     // oxlint-disable-next-line react-hooks/exhaustive-deps
-    [t],
+    [isShiftOpen, t],
   );
 
   const handleProductClick = (product: Product, quantity = 1) => {
@@ -2289,6 +2328,10 @@ export default function POSPage() {
   ]);
 
   const validateOrderPreflight = () => {
+    if (!isShiftOpen) {
+      notifyShiftRequired();
+      return false;
+    }
     if (cart.items.length === 0) {
       toast.error(t('cartEmpty'));
       return false;
@@ -3884,6 +3927,10 @@ export default function POSPage() {
   };
 
   const handleHoldTable = async (tableId: string) => {
+    if (!isShiftOpen) {
+      notifyShiftRequired();
+      return;
+    }
     if (cart.items.length === 0) {
       toast.error(t('cartEmpty'));
       return;
@@ -3903,7 +3950,12 @@ export default function POSPage() {
       setShowTablePicker(false);
       toast.success(t('orderHeld', { tableName }));
       await refreshTables();
-    } catch {
+    } catch (err: unknown) {
+      if (isCashSessionRequiredError(err)) {
+        void shift.refresh();
+        toast.error(tExpenses('cashSessionClosed'), { id: 'pos-shift-required' });
+        return;
+      }
       toast.error(t('holdOrderFailed'));
     }
   };
@@ -3944,6 +3996,10 @@ export default function POSPage() {
   };
 
   const handleFloorSelectFree = async (table: Table) => {
+    if (!isShiftOpen) {
+      notifyShiftRequired();
+      return;
+    }
     if (isOrderSubmitInFlight()) return;
     if (!(await leaveOrderForFloorTarget('dine_in', table.id))) return;
     if (cart.orderType !== 'dine_in') cart.setOrderType('dine_in');
@@ -3961,6 +4017,10 @@ export default function POSPage() {
   };
 
   const handleFloorSelectHeld = async (tableId: string) => {
+    if (!isShiftOpen) {
+      notifyShiftRequired();
+      return;
+    }
     if (isOrderSubmitInFlight()) return;
     if (!(await leaveOrderForFloorTarget('dine_in', tableId, { replacesCart: true }))) return;
     await handleSelectHeldTable(tableId);
@@ -3969,6 +4029,10 @@ export default function POSPage() {
   };
 
   const handleFloorStartOrderType = async (orderType: 'takeaway' | 'delivery' | 'online') => {
+    if (!isShiftOpen) {
+      notifyShiftRequired();
+      return;
+    }
     if (isOrderSubmitInFlight()) return;
     if (!(await leaveOrderForFloorTarget(orderType, null))) return;
     cart.setOrderType(orderType);
@@ -4001,6 +4065,10 @@ export default function POSPage() {
 
   // Add cart items directly to existing order
   const handleAddCartToOrder = async (table: Table, order: Order) => {
+    if (!isShiftOpen) {
+      notifyShiftRequired();
+      return;
+    }
     if (cart.items.length === 0) {
       toast.error(t('cartEmpty'));
       return;
@@ -4172,6 +4240,10 @@ export default function POSPage() {
 
   const handlePayScheduledOrder = async (order: Order) => {
     if (!canPayScheduledOrder(order)) return;
+    if (!isShiftOpen) {
+      notifyShiftRequired();
+      return;
+    }
     try {
       const existingBills =
         order.bills && order.bills.length > 0 ? order.bills : order.bill ? [order.bill] : [];
@@ -4191,6 +4263,11 @@ export default function POSPage() {
       setPaymentBill(billToPay);
       void refreshScheduledOrders();
     } catch (err: unknown) {
+      if (isCashSessionRequiredError(err)) {
+        void shift.refresh();
+        toast.error(tExpenses('cashSessionClosed'), { id: 'pos-shift-required' });
+        return;
+      }
       const errData = (err as { response?: { data?: { error?: string } } })?.response?.data;
       toast.error(errData?.error || t('billOutcomeUnknown'));
     }
@@ -4239,6 +4316,11 @@ export default function POSPage() {
       setPendingOrder(null);
       cart.clearCart();
     },
+    shiftRequired: !isShiftOpen,
+    canOpenShift,
+    onOpenShift: () => {
+      void handleShowShift();
+    },
   };
 
   const itemCount = cart.itemCount();
@@ -4249,6 +4331,10 @@ export default function POSPage() {
         dispatchQuickSearchRequest();
       },
       onTender: () => {
+        if (!isShiftOpen) {
+          notifyShiftRequired();
+          return;
+        }
         if (!submitting && cart.items.length > 0) {
           if (pendingOrder) {
             void handlePlaceOrder();
@@ -4813,16 +4899,7 @@ export default function POSPage() {
         // Re-fetch on entry: the mount snapshot can be hours stale on a
         // multi-terminal POS (backend still guards stale operations). On a
         // load failure offer nothing — unknown state is not "no shift".
-        onShowShift={async () => {
-          const result = await shift.refresh();
-          if (result.status !== 'ok') return;
-          if (result.error) {
-            toast.error(result.error || shift.shiftLoadFailedMessage);
-            return;
-          }
-          if (result.session) shift.setCloseModalOpen(true);
-          else shift.setOpenModalOpen(true);
-        }}
+        onShowShift={handleShowShift}
         onShowCloseStaffShift={
           !shift.session && shift.openSessions.length > 0
             ? async () => {
@@ -4867,6 +4944,38 @@ export default function POSPage() {
           setShowScheduledOrders(true);
         }}
       />
+
+      {!isShiftOpen && (
+        <div
+          data-testid="pos-shift-required-banner"
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-100 sm:px-4"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <LockOpen size={16} className="shrink-0 text-amber-700 dark:text-amber-300" />
+            <span className="font-medium leading-snug">
+              {shift.loading
+                ? tCommon('loading')
+                : canOpenShift
+                  ? t('shiftRequiredBanner')
+                  : t('shiftRequiredAskStaff')}
+            </span>
+          </div>
+          {canOpenShift && !shift.loading && (
+            <button
+              type="button"
+              data-testid="pos-shift-required-open-btn"
+              onClick={() => {
+                void handleShowShift();
+              }}
+              className="touch-target shrink-0 gap-1.5 rounded-lg bg-brand px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-hover active:bg-brand-hover transition-colors whitespace-nowrap"
+            >
+              <LockOpen size={14} />
+              <span>{t('validationOpenShiftAction')}</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {tableFirst && !showFloor && (
         <div className="flex items-center gap-3 px-3 pt-2 sm:px-4 animate-in fade-in slide-in-from-top-1 duration-200">
@@ -5052,8 +5161,13 @@ export default function POSPage() {
           reservePrintWindow={reserveModalPrintWindow}
           canGenerateBill={tenantCan(currentTenant, 'bills.generate')}
           canReadBills={tenantCan(currentTenant, 'bills.read')}
+          isShiftOpen={isShiftOpen}
           onPayment={(bill, overridePin) => {
             if (!checkoutTable) return;
+            if (!isShiftOpen) {
+              notifyShiftRequired();
+              return;
+            }
             setCheckoutTable(null);
             setPaymentBill(bill);
             setCheckoutOverridePin(overridePin);
@@ -5090,6 +5204,7 @@ export default function POSPage() {
       <PaymentQueueDrawer
         open={showPaymentQueue}
         suspended={anyModalOpenExcludingPaymentQueue}
+        isShiftOpen={isShiftOpen}
         onClose={() => setShowPaymentQueue(false)}
         onPayOrder={handlePayScheduledOrder}
         onScanTicket={handleLookupAndPayTicket}
@@ -5130,6 +5245,10 @@ export default function POSPage() {
           onRegisterDismissHandler={registerPaymentModalDismiss}
           onPrintBill={handleModalPrintBill}
           reservePrintWindow={reserveModalPrintWindow}
+          canOpenShift={canOpenShift}
+          onOpenShift={() => {
+            void handleShowShift();
+          }}
           onClose={() => {
             setPaymentBill(null);
             setCheckoutOverridePin(undefined);
@@ -5223,6 +5342,10 @@ export default function POSPage() {
           orderCommitted={Boolean(prepaidModalAttempt?.order || prepaidModalAttempt?.bill)}
           recovery={prepaidRecovery}
           failure={prepaidFailure}
+          canOpenShift={canOpenShift}
+          onOpenShift={() => {
+            void handleShowShift();
+          }}
           onRegisterDismissHandler={registerPrepaidModalDismiss}
           onPrintBill={handleModalPrintBill}
           reservePrintWindow={reserveModalPrintWindow}

@@ -15,8 +15,8 @@ import { Loader2, Lock, Printer, AlertTriangle } from 'lucide-react';
 import type { CashSessionModel } from '@/hooks/useCashSession';
 
 /** Shift-close ("Cerrar turno") modal. Pure view over useCashSession:
- *  count form with live expected + variance preview, then the immutable
- *  result with a print button. */
+ *  blind cash count form (expected cash and variance remain hidden until
+ *  submitted), then the immutable reconciliation result with a print button. */
 export function ShiftCloseModal({ model }: { model: CashSessionModel }) {
   const {
     closeModalOpen,
@@ -33,7 +33,6 @@ export function ShiftCloseModal({ model }: { model: CashSessionModel }) {
     closedResult,
     setClosedResult,
     printing,
-    variancePreviewCents,
     minorFactor,
     fmt,
     t,
@@ -161,12 +160,6 @@ export function ShiftCloseModal({ model }: { model: CashSessionModel }) {
                   )}
                 </div>
               )}
-              <div className="flex items-center justify-between text-sm">
-                <span className="text-muted-foreground">{t('expectedCash')}</span>
-                <span className="font-semibold text-foreground">
-                  <Ltr>{fmt(targetSession.expected_cash_cents / minorFactor)}</Ltr>
-                </span>
-              </div>
               <div>
                 <label
                   htmlFor="shift-counted-cash"
@@ -184,19 +177,17 @@ export function ShiftCloseModal({ model }: { model: CashSessionModel }) {
                   className="w-full rounded-lg border border-border bg-card px-3 py-2 text-foreground"
                   placeholder="0"
                 />
+                <p
+                  data-testid="shift-close-blind-hint"
+                  className="mt-1.5 text-xs text-muted-foreground"
+                >
+                  {t('blindShiftCloseHint')}
+                </p>
               </div>
-              {variancePreviewCents !== null && (
-                <div className="flex items-center justify-between text-sm">
-                  <span className="text-muted-foreground">{t('variance')}</span>
-                  <span className="font-semibold text-foreground">
-                    <Ltr>{fmt(variancePreviewCents / minorFactor)}</Ltr>
-                  </span>
-                </div>
-              )}
             </>
           )}
           {closedResult && (
-            <div className="space-y-2 text-sm">
+            <div data-testid="shift-close-result-summary" className="space-y-2 text-sm">
               <div className="flex items-center justify-between">
                 <span className="text-muted-foreground">{t('expectedCash')}</span>
                 <span className="font-semibold text-foreground">

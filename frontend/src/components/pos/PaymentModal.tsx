@@ -113,6 +113,8 @@ interface Props {
   onRegisterDismissHandler?: (handler: (() => boolean) | undefined) => void;
   onPrintBill?: (bill: Bill, reservedWindow?: Window | null) => Promise<void> | void;
   reservePrintWindow?: () => Window | null | undefined;
+  canOpenShift?: boolean;
+  onOpenShift?: () => void;
 }
 
 interface Payment {
@@ -223,6 +225,8 @@ export default function PaymentModal({
   onRegisterDismissHandler,
   onPrintBill,
   reservePrintWindow,
+  canOpenShift = false,
+  onOpenShift,
 }: Props) {
   const remaining = Number(bill.balance);
   const cartCustomerId = useCartStore((s) => s.customerId);
@@ -364,6 +368,7 @@ export default function PaymentModal({
   const [requestFailure, setRequestFailure] = useState<{
     message: string;
     nextStep: string;
+    displayCode?: string | null;
     details: Pick<
       OperationFailureMetadata,
       'operation' | 'stage' | 'outcome' | 'reasonCode' | 'correlationId'
@@ -1878,6 +1883,7 @@ export default function PaymentModal({
             status?: number;
             data?: {
               code?: string;
+              display_code?: string;
               error?: string;
               undeliveredCount?: number;
               undeliveredItems?: unknown;
@@ -1923,24 +1929,35 @@ export default function PaymentModal({
       if (failure.displayCode === 'card_transaction_id_required') {
         setCardTransactionIdRequired(true);
       }
+      const isShiftRequiredFailure =
+        failure.displayCode === 'cash_session_required' ||
+        payload?.code === 'cash_session_required' ||
+        payload?.display_code === 'cash_session_required';
+      if (isShiftRequiredFailure && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('flo-shift-changed'));
+      }
       const reasonMessage =
         failure.outcome === 'applied'
           ? t('paymentCompletionApplied')
-          : failure.reasonCode === 'payment.invalid'
-            ? failure.displayCode
-              ? paymentDisplayMessages[failure.displayCode] || t('paymentValidationRejected')
-              : t('paymentValidationRejected')
-            : knownNotApplied
-              ? t('operationNotSaved')
-              : t('operationOutcomeUnknown');
+          : isShiftRequiredFailure
+            ? tExpenses('cashSessionClosed')
+            : failure.reasonCode === 'payment.invalid'
+              ? failure.displayCode
+                ? paymentDisplayMessages[failure.displayCode] || t('paymentValidationRejected')
+                : t('paymentValidationRejected')
+              : knownNotApplied
+                ? t('operationNotSaved')
+                : t('operationOutcomeUnknown');
       const setFailure = (outcome: 'not_applied' | 'applied' | 'unknown') => {
         setPaymentOutcomeUnknown(outcome !== 'not_applied');
         setRequestFailure({
           message: reasonMessage,
-          nextStep:
-            outcome === 'not_applied'
+          nextStep: isShiftRequiredFailure
+            ? t('validationShiftRequiredGuidance')
+            : outcome === 'not_applied'
               ? t('operationNotSavedNextStep')
               : t('operationCheckBeforeRetry'),
+          displayCode: isShiftRequiredFailure ? 'cash_session_required' : failure.displayCode,
           details: {
             operation: failure.operation,
             stage: failure.stage || 'unknown',
@@ -2443,10 +2460,14 @@ export default function PaymentModal({
 
   const stationStatusBanner: CheckoutStatusBanner | null = (() => {
     if (requestFailure) {
+      const needsShift = requestFailure.displayCode === 'cash_session_required';
       return {
         tone: paymentOutcomeUnknown ? 'warning' : 'error',
         message: requestFailure.message,
         nextStep: requestFailure.nextStep,
+        ...(needsShift && canOpenShift && onOpenShift
+          ? { actionLabel: t('validationOpenShiftAction'), onAction: onOpenShift }
+          : {}),
         technicalDetails: JSON.stringify(
           { ...requestFailure.details, httpStatus: requestFailure.status },
           null,

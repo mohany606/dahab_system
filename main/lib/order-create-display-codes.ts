@@ -23,6 +23,7 @@ const ERROR_CODE_TO_DISPLAY_CODE: Readonly<Record<string, OrderCreateDisplayCode
   DELIVERY_ADDRESS_TOO_LONG: 'delivery_address_too_long',
   DELIVERY_NOTE_TOO_LONG: 'delivery_note_too_long',
   EXPECTED_PAYMENT_METHOD_INVALID: 'expected_payment_method_invalid',
+  cash_session_required: 'cash_session_required',
 };
 
 /** Maps a thrown error to its display code; unknown errors stay uncoded instead of guessed. */

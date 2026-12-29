@@ -15,6 +15,7 @@ import { tenantCan } from '@/lib/permissions';
 import MoveTableModal from '@/components/tables/MoveTableModal';
 import EditOrderItemModal from '@/components/orders/EditOrderItemModal';
 import { isTerminalItemStatus } from '../../../../shared/order-item-status';
+import { isCashSessionRequiredError } from '@/lib/cash-session-failure';
 import {
   canCheckoutOrder,
   isOrderItemEditLocked,
@@ -42,6 +43,7 @@ interface Props {
   onOrderMoved?: (result: { sourceTable: Table; targetTable: Table; order: Order }) => void;
   onRegisterDismissHandler?: (handler?: () => boolean) => void;
   tables?: Table[];
+  isShiftOpen?: boolean;
 }
 
 export default function TableCheckoutModal({
@@ -59,11 +61,13 @@ export default function TableCheckoutModal({
   onOrderMoved,
   onRegisterDismissHandler,
   tables,
+  isShiftOpen = true,
 }: Props) {
   const t = useTranslations('pos');
   const tOrders = useTranslations('orders');
   const tTables = useTranslations('tables');
   const tReceipt = useTranslations('receipt');
+  const tExpenses = useTranslations('expenses');
   const { currentTenant } = useAuthStore();
   const canMoveTable = tenantCan(currentTenant, 'tables.orders.move');
   const canEditItems = tenantCan(currentTenant, 'orders.item.edit');
@@ -204,6 +208,10 @@ export default function TableCheckoutModal({
 
   const handleCheckout = async () => {
     if (!order || !canCheckoutOrder(order)) return;
+    if (!isShiftOpen) {
+      toast.error(tExpenses('cashSessionClosed'), { id: 'pos-shift-required' });
+      return;
+    }
     setGenerating(true);
     try {
       if (order.bill) {
@@ -212,7 +220,14 @@ export default function TableCheckoutModal({
       }
       const { data } = await api.post('/bills/generate', { order_id: order.id });
       handlePayment(data.bill);
-    } catch {
+    } catch (err: unknown) {
+      if (isCashSessionRequiredError(err)) {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('flo-shift-changed'));
+        }
+        toast.error(tExpenses('cashSessionClosed'), { id: 'pos-shift-required' });
+        return;
+      }
       toast.error(t('generateBillFailed'));
     } finally {
       setGenerating(false);
@@ -259,6 +274,10 @@ export default function TableCheckoutModal({
       let targetBill = currentOrder.bill;
       if (!targetBill) {
         if (!canGenerateBill) return;
+        if (!isShiftOpen) {
+          toast.error(tExpenses('cashSessionClosed'), { id: 'pos-shift-required' });
+          return;
+        }
         const { data } = await api.post('/bills/generate', { order_id: currentOrder.id });
         targetBill = data.bill;
         setOrder({ ...currentOrder, bill: targetBill });
@@ -275,7 +294,14 @@ export default function TableCheckoutModal({
           reservedWindow,
         );
       }
-    } catch {
+    } catch (err: unknown) {
+      if (isCashSessionRequiredError(err)) {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('flo-shift-changed'));
+        }
+        toast.error(tExpenses('cashSessionClosed'), { id: 'pos-shift-required' });
+        return;
+      }
       toast.error(t('generateBillFailed'));
     } finally {
       if (!windowTransferred && reservedWindow && !reservedWindow.closed) reservedWindow.close();
@@ -285,6 +311,10 @@ export default function TableCheckoutModal({
 
   const handleSplitCheck = async (sourceBill?: Bill) => {
     if (!order) return;
+    if (!isShiftOpen) {
+      toast.error(tExpenses('cashSessionClosed'), { id: 'pos-shift-required' });
+      return;
+    }
     setGenerating(true);
     try {
       const bill = sourceBill
@@ -308,7 +338,14 @@ export default function TableCheckoutModal({
         return;
       }
       setSplitBill(detailedBill);
-    } catch {
+    } catch (err: unknown) {
+      if (isCashSessionRequiredError(err)) {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('flo-shift-changed'));
+        }
+        toast.error(tExpenses('cashSessionClosed'), { id: 'pos-shift-required' });
+        return;
+      }
       toast.error(t('splitCheckFailed'));
     } finally {
       setGenerating(false);

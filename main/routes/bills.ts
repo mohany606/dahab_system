@@ -46,7 +46,7 @@ import {
   isCashTender,
   isPerStaffShiftsEnabled,
   NO_CASH_SESSION_ID,
-  requireOpenSessionForCashTender,
+  requireOpenSession,
 } from '../services/shift-session-gate';
 import { closedDayExists, tenantTimezone } from '../services/cash-drawer-movements';
 import { RegionalNotConfiguredError } from '../countries';
@@ -788,11 +788,15 @@ router.post('/generate', requirePermission('bills.generate'), (req: Request, res
         .json(structuredBillFailure(req, 'fc.backend.bill.generate.validation', 'Order not found'));
     }
 
+    const actorUserId = String(
+      (req as Request & { user?: { userId?: string } }).user?.userId || '',
+    );
     const result = withTxn(() => {
       const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(order_id) as any;
       if (!order) {
         throw Object.assign(new Error('Order not found'), { statusCode: 404 });
       }
+      requireOpenSession(db, actorUserId);
       const existingBill = db
         .prepare('SELECT * FROM bills WHERE order_id = ?')
         .get(order_id) as any;
@@ -984,22 +988,25 @@ router.post('/generate', requirePermission('bills.generate'), (req: Request, res
     res.locals.postHogError = error;
     console.error('[API] Internal error:', error);
     const statusCode = error.statusCode || 500;
-    return res
-      .status(statusCode)
-      .json(
-        structuredBillFailure(
-          req,
-          operationCommitted
-            ? 'fc.backend.bill.generate.completion'
+    const isExpectedRejection = !operationCommitted && statusCode < 500;
+    return res.status(statusCode).json({
+      ...structuredBillFailure(
+        req,
+        operationCommitted
+          ? 'fc.backend.bill.generate.completion'
+          : isExpectedRejection
+            ? 'fc.backend.bill.generate.validation'
             : 'fc.backend.bill.generate.failure',
-          error.statusCode ? error.message : 'Internal server error',
-          undefined,
-          operationCommitted ? 'applied' : 'unknown',
-          operationCommitted
-            ? undefined
-            : { failure_class: classifySqlitePersistenceFailure(error) },
-        ),
-      );
+        error.statusCode ? error.message : 'Internal server error',
+        undefined,
+        operationCommitted ? 'applied' : isExpectedRejection ? 'not_applied' : 'unknown',
+        operationCommitted || isExpectedRejection
+          ? undefined
+          : { failure_class: classifySqlitePersistenceFailure(error) },
+      ),
+      ...(error.statusCode && error.code ? { code: error.code } : {}),
+      ...(error.statusCode && error.diagnosticCode ? { display_code: error.diagnosticCode } : {}),
+    });
   }
 });
 
@@ -2108,6 +2115,9 @@ router.post(
       )
         return res.status(400).json({ error: 'Create between 2 and 20 guest checks' });
 
+      const actorUserId = String(
+        (req as Request & { user?: { userId?: string } }).user?.userId || '',
+      );
       const result = withTxn(() => {
         const txnSource = db.prepare('SELECT * FROM bills WHERE id = ?').get(req.params.id) as any;
         if (!txnSource) throw Object.assign(new Error('Bill not found'), { statusCode: 404 });
@@ -2115,6 +2125,7 @@ router.post(
           .prepare('SELECT * FROM orders WHERE id = ?')
           .get(txnSource.order_id) as any;
         if (!txnOrder) throw Object.assign(new Error('Order not found'), { statusCode: 404 });
+        requireOpenSession(db, actorUserId);
         if (['completed', 'cancelled'].includes(txnOrder.status))
           throw Object.assign(
             new Error('Cannot split a check for a completed or cancelled order'),
@@ -2507,7 +2518,11 @@ router.post(
       res.status(201).json({ bills: result });
     } catch (error: any) {
       res.locals.postHogError = error;
-      res.status(error.statusCode || 500).json({ error: error.message || 'Unable to split check' });
+      res.status(error.statusCode || 500).json({
+        error: error.message || 'Unable to split check',
+        ...(error.statusCode && error.code ? { code: error.code } : {}),
+        ...(error.statusCode && error.diagnosticCode ? { display_code: error.diagnosticCode } : {}),
+      });
     }
   },
 );
@@ -3414,6 +3429,9 @@ function applyPaymentBatch(
     }
     return result;
   }
+  // Mandatory open-shift enforcement runs after idempotency replay detection
+  // for every role and every payment method (cash, card, wallet, custom).
+  requireOpenSession(db, idempotencyUserId);
   const kitchenStatus = checkKitchenDeliveryStatus(
     db,
     bill.order_id,
@@ -3531,13 +3549,6 @@ function applyPaymentBatch(
     }
     return result;
   }
-  // Shift enforcement (#279) runs after replay detection: retrying an already
-  // recorded payment must succeed even if its shift has since closed.
-  requireOpenSessionForCashTender(
-    db,
-    prepared.map((line) => line.payment),
-    idempotencyUserId,
-  );
   const activeSessionId = getOpenSession(db, idempotencyUserId)?.id ?? NO_CASH_SESSION_ID;
   const currency = getTenantCurrency();
   const minorFactor = getCurrencyMinorUnitFactor(currency);

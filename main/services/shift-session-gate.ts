@@ -8,7 +8,7 @@ import { getDatabase, getSettingValue } from '../db';
 function httpError(message: string, statusCode: number, diagnosticCode?: string): Error {
   return Object.assign(new Error(message), {
     statusCode,
-    ...(diagnosticCode ? { diagnosticCode } : {}),
+    ...(diagnosticCode ? { code: diagnosticCode, diagnosticCode } : {}),
   });
 }
 
@@ -86,6 +86,29 @@ export function isCashTender(db: ReturnType<typeof getDatabase>, payment: unknow
           .get(method)
   ) as { name?: string } | undefined;
   return typeof row?.name === 'string' && row.name.toLowerCase() === 'cash';
+}
+
+/**
+ * Mandatory open-shift gate for creating or processing orders and payments.
+ * Always enforced for every role (owner, manager, cashier, server) regardless
+ * of payment method or the legacy `require_open_shift` setting.
+ * Respects `one_shift_per_staff`: in shared-shift mode any open store shift
+ * satisfies the check; in per-staff mode the acting user must have their own
+ * open shift.
+ */
+export function requireOpenSession(
+  db: ReturnType<typeof getDatabase>,
+  userId?: string | null,
+): CashSessionRow {
+  const session = getOpenSession(db, userId);
+  if (!session) {
+    throw httpError(
+      'No open shift: open a shift before creating or processing orders',
+      409,
+      'cash_session_required',
+    );
+  }
+  return session;
 }
 
 /**

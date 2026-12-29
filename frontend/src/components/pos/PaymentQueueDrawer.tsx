@@ -22,6 +22,7 @@ import { Ltr } from '@/components/layout/Ltr';
 import api from '@/lib/api';
 import { useFormatCurrency } from '@/hooks/useFormatCurrency';
 import { useFormatDate } from '@/hooks/useFormatDate';
+import { isCashSessionRequiredError } from '@/lib/cash-session-failure';
 import { tenantCan } from '@/lib/permissions';
 import { useAuthStore } from '@/store/auth';
 import { printerService } from '@/lib/printer/PrinterService';
@@ -64,6 +65,7 @@ interface Props {
   onCountsChanged?: (awaiting: number, blocked: number) => void;
   onQueueChanged?: () => void;
   refreshKey?: number;
+  isShiftOpen?: boolean;
 }
 
 export function PaymentQueueDrawer({
@@ -76,11 +78,13 @@ export function PaymentQueueDrawer({
   onCountsChanged,
   onQueueChanged,
   refreshKey,
+  isShiftOpen = true,
 }: Props) {
   const t = useTranslations('pos');
   const tOrders = useTranslations('orders');
   const tCommon = useTranslations('common');
   const tSettings = useTranslations('settings');
+  const tExpenses = useTranslations('expenses');
   const fmt = useFormatCurrency();
   const { formatTime } = useFormatDate();
   const { currentTenant } = useAuthStore();
@@ -298,6 +302,10 @@ export function PaymentQueueDrawer({
   };
 
   const handleRetryRelease = async (order: AwaitingPaymentOrder) => {
+    if (!isShiftOpen) {
+      toast.error(tExpenses('cashSessionClosed'), { id: 'pos-shift-required' });
+      return;
+    }
     setReleasingId(order.id);
     try {
       await api.post(`/orders/${order.id}/release`);
@@ -307,6 +315,13 @@ export function PaymentQueueDrawer({
       await fetchQueue(null, search);
       onQueueChanged?.();
     } catch (err: unknown) {
+      if (isCashSessionRequiredError(err)) {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('flo-shift-changed'));
+        }
+        toast.error(tExpenses('cashSessionClosed'), { id: 'pos-shift-required' });
+        return;
+      }
       const errData = (err as { response?: { data?: { error?: string } } })?.response?.data;
       toast.error(
         errData?.error === 'refunded'

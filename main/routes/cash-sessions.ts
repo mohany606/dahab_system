@@ -364,7 +364,6 @@ router.post('/open', requirePermission('cash.shifts.open'), (req: Request, res: 
 router.get('/open', requirePermission('cash.shifts.view'), (req: Request, res: Response) => {
   try {
     const db = getDatabase();
-    const asOf = now();
     const role = actorRole(req);
     const callerId = actorId(req);
     const allOpen = listOpenSessions(db);
@@ -372,11 +371,10 @@ router.get('/open', requirePermission('cash.shifts.view'), (req: Request, res: R
       role === 'owner' || role === 'manager'
         ? allOpen
         : allOpen.filter((s) => s.opened_by === callerId);
+    // Blind shift close: omit expected_cash_cents while shifts are open;
+    // expected cash and variance are revealed only in POST /:id/close.
     res.json({
-      sessions: visible.map((session) => ({
-        ...session,
-        expected_cash_cents: sessionExpectedCash(db, session, asOf),
-      })),
+      sessions: visible,
       one_shift_per_staff: isPerStaffShiftsEnabled(db),
     });
   } catch (error: unknown) {
@@ -481,13 +479,9 @@ router.get('/current', requirePermission('cash.shifts.view'), (req: Request, res
     // Documented contract (docs/reference/api.md): 200 with `null` when no
     // shift is open. A 404 here logged a failed request on every POS mount.
     if (!session) return res.json(null);
-    // Single timestamp for the whole snapshot: now() has second granularity,
-    // so two evaluations could straddle a second boundary and disagree.
-    // Lightweight path: the snapshot only needs expected cash, none of the
-    // display sections (payment breakdown, staff sales, tax hydration).
-    const asOf = now();
-    const expectedCashCents = sessionExpectedCash(db, session, asOf);
-    res.json({ ...session, expected_cash_cents: expectedCashCents });
+    // Blind shift close: never expose expected_cash_cents on live GET; it is
+    // revealed only after counted_cash_cents is submitted via POST /:id/close.
+    res.json(session);
   } catch (error: unknown) {
     res.locals.postHogError = error;
     const status = errorStatus(error);

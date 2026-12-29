@@ -185,6 +185,16 @@ async function main() {
   seedTable(db(), 'tbl-sm-3', 13);
   seedTable(db(), 'tbl-sm-4', 14);
 
+  // Open an initial shift for SM-1..SM-6 order/payment checks (closed before SM-7's fresh shift check)
+  const initialShiftRes = await call('POST', '/api/cash-sessions/open', {
+    opening_float_cents: 0,
+  });
+  assertOrThrow(
+    initialShiftRes.status === 200 || initialShiftRes.status === 201,
+    `SM setup: open initial shift (got ${initialShiftRes.status})`,
+  );
+  const initialSessionId = initialShiftRes.body.id ?? initialShiftRes.body.session?.id;
+
   // Scheduled order release skips refunded & void_adjustment items and excludes them from KOT printing
   console.log('Running scheduled release terminal-item & KOT checks...');
   {
@@ -1254,6 +1264,19 @@ async function main() {
     await pendingAccept;
   }
 
+  // Close the initial fixture shift before SM-7 tests opening today's shift with a fresh float
+  {
+    const closeInitial = await call('POST', `/api/cash-sessions/${initialSessionId}/close`, {
+      counted_cash_cents: 0,
+    });
+    assertOrThrow(
+      closeInitial.status === 200,
+      `SM setup: close initial fixture shift before SM-7 (got ${closeInitial.status})`,
+    );
+    // Clear any cash_drawer_movements from fixture shift so SM-7 starts with clean drawer state
+    run('DELETE FROM cash_drawer_movements');
+  }
+
   // Prior-day cash closure opening_float never leaks into today's open shift
   console.log('Running prior-day cash closure opening_float isolation checks...');
   {
@@ -1296,12 +1319,20 @@ async function main() {
       'SM-7: prior-day opening_float tagged with NO_CASH_SESSION_ID (0), not NULL',
     );
 
-    // Verify today's current shift summary does NOT include yesterday's $50 float
+    // Verify today's current shift omits expected_cash_cents (blind close) and close confirms $100 float without prior-day leak
     const currentShift = await call('GET', '/api/cash-sessions/current');
     assertEqualOrThrow(currentShift.status, 200, 'SM-7: fetch current shift');
     assertEqualOrThrow(currentShift.body.id, todaySessionId, 'SM-7: same active shift');
+    assertOrThrow(
+      !('expected_cash_cents' in (currentShift.body || {})),
+      'SM-7: GET /current omits expected_cash_cents for blind close',
+    );
+    const closeTodayShift = await call('POST', `/api/cash-sessions/${todaySessionId}/close`, {
+      counted_cash_cents: 10_000,
+    });
+    assertEqualOrThrow(closeTodayShift.status, 200, 'SM-7: close today shift');
     assertEqualOrThrow(
-      currentShift.body.expected_cash_cents,
+      closeTodayShift.body.expected_cash_cents,
       10_000,
       'SM-7: today shift expected cash remains $100 (10000 cents) without prior-day float leak',
     );

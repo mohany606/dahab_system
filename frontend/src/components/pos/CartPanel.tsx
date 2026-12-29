@@ -16,6 +16,7 @@ import {
   CalendarClock,
   CreditCard,
   ChevronRight,
+  LockOpen,
   X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -50,6 +51,7 @@ import { getCurrencyFractionDigits } from '@countries';
 import { isTerminalItemStatus } from '../../../../shared/order-item-status';
 import { formatScheduledInstantForDisplay, parseScheduledForInput } from '@/lib/scheduled-time';
 import { addonStockCeiling } from '@/lib/addon-inventory';
+import { isCashSessionRequiredError } from '@/lib/cash-session-failure';
 
 interface Props {
   tables: Table[];
@@ -69,6 +71,10 @@ interface Props {
   onCancelExistingOrderMode?: () => void;
   /** Table-first POS fixes the order type before the menu opens, so the type tabs are hidden. */
   hideOrderTypeTabs?: boolean;
+  /** True when no cash shift is open (fail-closed) and order submission must be disabled. */
+  shiftRequired?: boolean;
+  canOpenShift?: boolean;
+  onOpenShift?: () => void;
 }
 
 function ItemQuantityControl({
@@ -192,6 +198,9 @@ export default function CartPanel({
   storeTimezone,
   onCancelExistingOrderMode,
   hideOrderTypeTabs = false,
+  shiftRequired = false,
+  canOpenShift = false,
+  onOpenShift,
 }: Props) {
   const cart = useCartStore();
   const heldOrders = useHeldOrdersStore();
@@ -224,6 +233,7 @@ export default function CartPanel({
   const t = useTranslations('pos');
   const tCommon = useTranslations('common');
   const tOrders = useTranslations('orders');
+  const tExpenses = useTranslations('expenses');
   const tPrintKot = useTranslations('print.kot');
   const isRestaurant = (currentTenant?.business_type ?? 'restaurant') === 'restaurant';
   const dtConfig = useDriveThroughConfig();
@@ -364,6 +374,12 @@ export default function CartPanel({
   );
 
   const handleHold = async () => {
+    if (shiftRequired) {
+      toast.error(canOpenShift ? t('shiftRequiredBanner') : t('shiftRequiredAskStaff'), {
+        id: 'pos-shift-required',
+      });
+      return;
+    }
     if (!cart.tableId) {
       toast.error(t('selectTableFirst'));
       return;
@@ -385,7 +401,14 @@ export default function CartPanel({
       );
       cart.clearCart();
       toast.success(t('orderHeldFor', { table: tableName }));
-    } catch {
+    } catch (err: unknown) {
+      if (isCashSessionRequiredError(err)) {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('flo-shift-changed'));
+        }
+        toast.error(tExpenses('cashSessionClosed'), { id: 'pos-shift-required' });
+        return;
+      }
       toast.error(t('holdOrderFailed'));
     }
   };
@@ -1110,11 +1133,36 @@ export default function CartPanel({
             )}
           </div>
         )}
+        {shiftRequired && (
+          <div
+            data-testid="cart-shift-required-hint"
+            role="status"
+            className="flex items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/35 dark:text-amber-200"
+          >
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <LockOpen size={13} className="shrink-0" />
+              <span className="leading-snug">
+                {canOpenShift ? t('shiftRequiredCartHint') : t('shiftRequiredAskStaff')}
+              </span>
+            </span>
+            {canOpenShift && onOpenShift && (
+              <button
+                type="button"
+                data-testid="cart-open-shift-btn"
+                onClick={onOpenShift}
+                className="shrink-0 rounded-md bg-brand px-2 py-1 text-[11px] font-semibold text-white hover:bg-brand-hover transition-colors whitespace-nowrap"
+              >
+                {t('validationOpenShiftAction')}
+              </button>
+            )}
+          </div>
+        )}
         <div className="flex flex-wrap gap-2">
           {canHold && (
             <Button
               variant="outline"
               onClick={handleHold}
+              disabled={shiftRequired || submitting}
               data-tour="pos-hold"
               className="shrink-0 px-3"
             >
@@ -1131,7 +1179,12 @@ export default function CartPanel({
           {existingOrder ? (
             <Button
               onClick={onPlaceOrder}
-              disabled={submitting || cart.items.length === 0 || Boolean(scheduleErrorMessage)}
+              disabled={
+                shiftRequired ||
+                submitting ||
+                cart.items.length === 0 ||
+                Boolean(scheduleErrorMessage)
+              }
               className={`flex-1 min-w-0 px-3 ${CHECKOUT_PRIMARY_CTA_CLASS}`}
               data-tour="pos-place-order"
               data-testid="pos-append-existing-order-btn"
@@ -1151,6 +1204,7 @@ export default function CartPanel({
               <Button
                 type="button"
                 onClick={onOpenPaymentQueue}
+                disabled={shiftRequired}
                 className={`flex-1 min-w-0 px-3 ${CHECKOUT_PRIMARY_CTA_CLASS}`}
                 data-testid="pos-open-payment-queue-btn"
               >
@@ -1164,6 +1218,7 @@ export default function CartPanel({
                     type="button"
                     variant="outline"
                     onClick={onOpenPaymentQueue}
+                    disabled={shiftRequired}
                     className="flex-1 min-w-0 px-3"
                     data-testid="pos-open-payment-queue-btn"
                   >
@@ -1173,7 +1228,7 @@ export default function CartPanel({
                 )}
                 <Button
                   onClick={onPlaceOrder}
-                  disabled={submitting || Boolean(scheduleErrorMessage)}
+                  disabled={shiftRequired || submitting || Boolean(scheduleErrorMessage)}
                   className={`flex-1 min-w-0 px-3 ${CHECKOUT_PRIMARY_CTA_CLASS}`}
                   data-tour="pos-place-order"
                 >
@@ -1197,7 +1252,12 @@ export default function CartPanel({
             supportsSendToPayment(cart.orderType) ? (
             <Button
               onClick={onSendToPayment}
-              disabled={submitting || cart.items.length === 0 || Boolean(scheduleErrorMessage)}
+              disabled={
+                shiftRequired ||
+                submitting ||
+                cart.items.length === 0 ||
+                Boolean(scheduleErrorMessage)
+              }
               className={`flex-1 min-w-0 px-3 ${CHECKOUT_PRIMARY_CTA_CLASS}`}
               data-tour="pos-place-order"
               data-testid="pos-send-to-payment-btn"
@@ -1220,7 +1280,12 @@ export default function CartPanel({
               <Button
                 variant="outline"
                 onClick={onSendToPayment}
-                disabled={submitting || cart.items.length === 0 || Boolean(scheduleErrorMessage)}
+                disabled={
+                  shiftRequired ||
+                  submitting ||
+                  cart.items.length === 0 ||
+                  Boolean(scheduleErrorMessage)
+                }
                 className="flex-1 min-w-0 px-3"
                 data-testid="pos-send-to-payment-btn"
               >
@@ -1228,7 +1293,12 @@ export default function CartPanel({
               </Button>
               <Button
                 onClick={onPlaceOrder}
-                disabled={submitting || cart.items.length === 0 || Boolean(scheduleErrorMessage)}
+                disabled={
+                  shiftRequired ||
+                  submitting ||
+                  cart.items.length === 0 ||
+                  Boolean(scheduleErrorMessage)
+                }
                 className={`flex-1 min-w-0 px-3 ${CHECKOUT_PRIMARY_CTA_CLASS}`}
                 data-tour="pos-place-order"
               >
@@ -1248,7 +1318,12 @@ export default function CartPanel({
           ) : (
             <Button
               onClick={onPlaceOrder}
-              disabled={submitting || cart.items.length === 0 || Boolean(scheduleErrorMessage)}
+              disabled={
+                shiftRequired ||
+                submitting ||
+                cart.items.length === 0 ||
+                Boolean(scheduleErrorMessage)
+              }
               className={`flex-1 min-w-0 px-3 ${CHECKOUT_PRIMARY_CTA_CLASS}`}
               data-tour="pos-place-order"
             >

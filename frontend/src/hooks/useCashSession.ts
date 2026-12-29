@@ -13,9 +13,9 @@ import { printCashClosure } from '@/lib/cash-closure-print';
 import { displayAmountToCents } from '@/lib/money';
 import { cashSessionCloseErrorKey } from '@/lib/cash-session-failure';
 
-/** Open cash session row plus the live expected figure, from
- *  GET /api/cash-sessions/current. The endpoint answers 200 with `null` when
- *  no shift is open. Money fields are integer cents. */
+/** Open cash session row from GET /api/cash-sessions/current. The endpoint
+ *  answers 200 with `null` when no shift is open. Expected cash is intentionally
+ *  omitted during an open shift (blind close) and returned by POST /:id/close. */
 export interface CashSession {
   id: number;
   opened_by: string;
@@ -23,7 +23,7 @@ export interface CashSession {
   opened_at: string;
   opening_float_cents: number;
   status: string;
-  expected_cash_cents: number;
+  expected_cash_cents?: number;
 }
 
 export interface ShiftCloseResult {
@@ -143,6 +143,7 @@ export function useCashSession() {
   // Sequence guard and explicit superseded result: a stale response must not
   // write state or route shift entry when a newer request owns the UI.
   const refreshSeq = useRef(0);
+  const selfDispatchingShiftRef = useRef(false);
   /** Refreshes the current shift and commits state only for the latest request. */
   const refresh = useCallback(async (): Promise<CashSessionRefreshResult> => {
     const seq = ++refreshSeq.current;
@@ -176,14 +177,23 @@ export function useCashSession() {
     };
   }, [fetchState, user?.id]);
 
-  // Refresh live expected cash when an order is paid, edited, or cancelled.
+  // Refresh live shift state when an order is paid, edited, cancelled, or
+  // another component signals that the shift state changed (e.g. 409 cash_session_required).
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onOrderUpdated = () => {
       void refresh();
     };
+    const onShiftChanged = () => {
+      if (selfDispatchingShiftRef.current) return;
+      void refresh();
+    };
     window.addEventListener('flo:order-updated', onOrderUpdated);
-    return () => window.removeEventListener('flo:order-updated', onOrderUpdated);
+    window.addEventListener('flo-shift-changed', onShiftChanged);
+    return () => {
+      window.removeEventListener('flo:order-updated', onOrderUpdated);
+      window.removeEventListener('flo-shift-changed', onShiftChanged);
+    };
   }, [refresh]);
 
   const activeSession =
@@ -232,7 +242,14 @@ export function useCashSession() {
       setFloatInput('');
       setOpenModalOpen(false);
       toast.success(t('shiftOpened'));
-      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('flo-shift-changed'));
+      if (typeof window !== 'undefined') {
+        selfDispatchingShiftRef.current = true;
+        try {
+          window.dispatchEvent(new CustomEvent('flo-shift-changed'));
+        } finally {
+          selfDispatchingShiftRef.current = false;
+        }
+      }
       await refresh();
     } catch (err: unknown) {
       setSubmitError(extractApiErrorMessage(err, 'Open failed', { includeErrorMessage: false }));
@@ -261,7 +278,14 @@ export function useCashSession() {
       setSelectedSessionId(null);
       setClosePreview(null);
       toast.success(t('shiftClosed'));
-      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('flo-shift-changed'));
+      if (typeof window !== 'undefined') {
+        selfDispatchingShiftRef.current = true;
+        try {
+          window.dispatchEvent(new CustomEvent('flo-shift-changed'));
+        } finally {
+          selfDispatchingShiftRef.current = false;
+        }
+      }
       await refresh();
     } catch (err: unknown) {
       const messageKey = axios.isAxiosError(err)
@@ -292,12 +316,7 @@ export function useCashSession() {
     }
   };
 
-  const countedCentsOrNull = displayToCents(countedInput);
   const shiftLoadFailedMessage = t('shiftLoadFailed');
-  const variancePreviewCents =
-    activeSession && countedCentsOrNull !== null
-      ? countedCentsOrNull - activeSession.expected_cash_cents
-      : null;
 
   return {
     session,
@@ -322,7 +341,6 @@ export function useCashSession() {
     closedResult,
     setClosedResult,
     printing,
-    variancePreviewCents,
     minorFactor,
     fmt,
     unitAdapter,

@@ -876,43 +876,75 @@ try {
   );
 
   const { ShiftCloseModal } = require('../frontend/src/components/dashboard/ShiftCloseModal');
+  const baseShiftCloseModel = {
+    closeModalOpen: true,
+    setCloseModalOpen: () => {},
+    session: {
+      id: 1,
+      opened_by: 'u1',
+      opened_by_name: 'Owner',
+      opened_at: '2026-11-14T08:00:00Z',
+      opening_float_cents: 10000,
+      status: 'open',
+    },
+    activeSession: null,
+    openSessions: [],
+    selectedSessionId: null,
+    setSelectedSessionId: () => {},
+    countedInput: '145',
+    setCountedInput: () => {},
+    submitting: false,
+    submitError: null,
+    closedResult: null,
+    setClosedResult: () => {},
+    printing: false,
+    minorFactor: 100,
+    fmt: (v: number) => String(v),
+    t: (k: string) => k,
+    tCommon: (k: string) => k,
+    closeShift: async () => {},
+    printClosure: async () => false,
+    setSubmitError: () => {},
+    closePreview: null,
+    setClosePreview: () => {},
+  };
   const shiftCloseModalHtml = renderWithIntl(
+    React.createElement(ShiftCloseModal, { model: baseShiftCloseModel }),
+  );
+  assert.match(
+    shiftCloseModalHtml,
+    /id="shift-counted-cash"/,
+    'ShiftCloseModal pre-submission renders counted cash input',
+  );
+  assert.match(
+    shiftCloseModalHtml,
+    /data-testid="shift-close-blind-hint"[^>]*>blindShiftCloseHint</,
+    'ShiftCloseModal pre-submission renders blind-count helper hint',
+  );
+  assert.doesNotMatch(
+    shiftCloseModalHtml,
+    />expectedCash<|>variance</,
+    'ShiftCloseModal pre-submission hides expectedCash and variance even while countedInput is filled',
+  );
+
+  const shiftCloseResultHtml = renderWithIntl(
     React.createElement(ShiftCloseModal, {
       model: {
-        closeModalOpen: true,
-        setCloseModalOpen: () => {},
-        session: {
-          id: 1,
-          opened_by: 'u1',
-          opened_by_name: 'Owner',
-          opened_at: '2026-11-14T08:00:00Z',
-          opening_float_cents: 10000,
-          status: 'open',
-          expected_cash_cents: 15000,
-        },
-        activeSession: null,
-        openSessions: [],
-        selectedSessionId: null,
-        setSelectedSessionId: () => {},
+        ...baseShiftCloseModel,
         countedInput: '',
-        setCountedInput: () => {},
-        submitting: false,
-        submitError: null,
-        closedResult: null,
-        setClosedResult: () => {},
-        printing: false,
-        variancePreviewCents: null,
-        minorFactor: 100,
-        fmt: (v: number) => String(v),
-        t: (k: string) => k,
-        tCommon: (k: string) => k,
-        closeShift: async () => {},
-        printClosure: async () => false,
-        setSubmitError: () => {},
-        closePreview: null,
-        setClosePreview: () => {},
+        closedResult: {
+          closure_id: 7,
+          expected_cash_cents: 15000,
+          counted_cash_cents: 14500,
+          variance_cents: -500,
+        },
       },
     }),
+  );
+  assert.match(
+    shiftCloseResultHtml,
+    /data-testid="shift-close-result-summary"[\s\S]*?>expectedCash<[\s\S]*?150[\s\S]*?>countedCash<[\s\S]*?145[\s\S]*?>variance<[\s\S]*?-5/,
+    'ShiftCloseModal post-submission reveals expectedCash, countedCash, and variance',
   );
 
   const PrintMenuModal = require('../frontend/src/components/products/PrintMenuModal').default;

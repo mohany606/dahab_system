@@ -16,6 +16,7 @@ import {
 } from '../../shared/charges';
 import { recordAudit } from '../services/audit-log';
 import { emitDomainEvent } from '../services/domain-events';
+import { requireOpenSession } from '../services/shift-session-gate';
 
 const router = Router();
 const heldOrderReadRateLimit = expressRateLimit({
@@ -271,9 +272,13 @@ router.post(
       } = input;
       const serializedWaivedChargeIds = JSON.stringify(waivedChargeIds);
       const serializedOptedInChargeIds = JSON.stringify(optedInChargeIds);
+      const actorUserId = String(
+        (req as Request & { user?: { userId?: string } }).user?.userId || '',
+      );
       let heldOrderId = '';
 
       withTxn(() => {
+        requireOpenSession(db, actorUserId);
         const tableRow = db
           .prepare('SELECT id, is_active FROM tables WHERE id = ?')
           .get(tableId) as { id: string; is_active: number } | undefined;
@@ -379,6 +384,7 @@ router.post(
         return res.status(error.statusCode).json({
           error: error.message,
           ...(error.code ? { code: error.code } : {}),
+          ...(error.diagnosticCode ? { display_code: error.diagnosticCode } : {}),
           ...(error.existing_order_id !== undefined
             ? { existing_order_id: error.existing_order_id }
             : {}),
