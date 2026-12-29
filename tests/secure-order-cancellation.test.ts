@@ -1054,6 +1054,26 @@ async function main() {
     // checkout, active orders, shift expected cash, or EOD cash reports.
     {
       // Open a fresh shift for clean EOD / session cash reconciliation.
+      // Tag any earlier fixture payment_details lines missing cash_session_id with 0
+      // so same-second legacy timestamp fallback cannot pull prior test fixtures into this shift.
+      for (const row of db
+        .prepare('SELECT id, payment_details FROM bills WHERE payment_details IS NOT NULL')
+        .all() as Array<{ id: number; payment_details: string }>) {
+        try {
+          const parsed = JSON.parse(row.payment_details);
+          if (Array.isArray(parsed) && parsed.some((p: any) => p && p.cash_session_id == null)) {
+            const tagged = parsed.map((p: any) =>
+              p && p.cash_session_id == null ? { ...p, cash_session_id: 0 } : p,
+            );
+            db.prepare('UPDATE bills SET payment_details = ? WHERE id = ?').run(
+              JSON.stringify(tagged),
+              row.id,
+            );
+          }
+        } catch {
+          // ignore non-JSON rows
+        }
+      }
       db.prepare(
         "UPDATE cash_sessions SET status = 'closed', closed_at = ? WHERE status = 'open'",
       ).run(now());
@@ -1090,8 +1110,17 @@ async function main() {
       const shiftBaseline = await api(baseUrl, '/api/cash-sessions/current', {
         headers: cashier,
       });
+      assertOrThrow(
+        !('expected_cash_cents' in (shiftBaseline.data || {})),
+        'GET /cash-sessions/current omits expected_cash_cents before close (blind close)',
+      );
+      const shiftXBaseline = await api(
+        baseUrl,
+        `/api/reports/x-report?date=${todayDate}&session_id=${liveShiftId}`,
+        { headers: owner },
+      );
       assertEqualOrThrow(
-        Number(shiftBaseline.data.expected_cash_cents),
+        Number(shiftXBaseline.data.xReport.session.expected_cash_cents),
         60000,
         'shift expected cash equals 500 float + 100 kept cash order',
       );
@@ -1348,8 +1377,17 @@ async function main() {
       const shiftAfter = await api(baseUrl, '/api/cash-sessions/current', {
         headers: cashier,
       });
+      assertOrThrow(
+        !('expected_cash_cents' in (shiftAfter.data || {})),
+        'GET /cash-sessions/current omits expected_cash_cents after cancellations (blind close)',
+      );
+      const shiftXAfter = await api(
+        baseUrl,
+        `/api/reports/x-report?date=${todayDate}&session_id=${liveShiftId}`,
+        { headers: owner },
+      );
       assertEqualOrThrow(
-        Number(shiftAfter.data.expected_cash_cents),
+        Number(shiftXAfter.data.xReport.session.expected_cash_cents),
         60000,
         'shift expected cash excludes all 3 removed orders (500 float + 100 kept)',
       );

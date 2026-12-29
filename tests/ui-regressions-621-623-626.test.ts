@@ -774,6 +774,61 @@ async function run() {
       /<div class="relative w-full min-w-0 sm:max-w-72 md:max-w-80"><div class="relative flex items-center">[\s\S]*?data-testid="pos-customer-search-input"/,
       'rendered CustomerSearch in PosTopbar widens the search wrapper to sm:max-w-72 md:max-w-80',
     );
+    assert.match(
+      topbarSearchMarkup,
+      /<button[^>]*data-testid="pos-shift-toggle-btn"[^>]*data-shift-open="true"[^>]*>[\s\S]*?Close shift[\s\S]*?<\/button>/,
+      'rendered PosTopbar promotes Close shift to a standalone topbar button when a shift is open',
+    );
+
+    const topbarClosedShiftMarkup = renderWithIntl(
+      React.createElement(PosTopbar, {
+        products: [],
+        onTopItemSelect: () => {},
+        showTableButton: false,
+        tableName: null,
+        onShowTablePicker: () => {},
+        onActionsMenuOpenChange: () => {},
+        onShowCashMovement: () => {},
+        onShowShift: () => {},
+        shiftHasOpenSession: false,
+        shiftLoading: true,
+        shiftError: 'Shift check failed',
+        canUseShift: true,
+        onShowPrintMenu: () => {},
+        fullscreen: false,
+        onToggleFullscreen: () => {},
+      }),
+    );
+    assert.match(
+      topbarClosedShiftMarkup,
+      /<button[^>]*disabled=""[^>]*data-testid="pos-shift-toggle-btn"[^>]*data-shift-open="false"[^>]*title="Shift check failed"[^>]*>[\s\S]*?Open shift[\s\S]*?<\/button>/,
+      'rendered PosTopbar renders prominent standalone Open shift button respecting shiftLoading and shiftError',
+    );
+
+    const topbarNoShiftPermMarkup = renderWithIntl(
+      React.createElement(PosTopbar, {
+        products: [],
+        onTopItemSelect: () => {},
+        showTableButton: false,
+        tableName: null,
+        onShowTablePicker: () => {},
+        onActionsMenuOpenChange: () => {},
+        onShowCashMovement: () => {},
+        onShowShift: () => {},
+        shiftHasOpenSession: false,
+        shiftLoading: false,
+        shiftError: null,
+        canUseShift: false,
+        onShowPrintMenu: () => {},
+        fullscreen: false,
+        onToggleFullscreen: () => {},
+      }),
+    );
+    assert.doesNotMatch(
+      topbarNoShiftPermMarkup,
+      /data-testid="pos-shift-toggle-btn"/,
+      'rendered PosTopbar omits standalone shift button when canUseShift is false',
+    );
 
     // 6. InventoryPage, CustomersPage, and OrdersPage rendered output
     const InventoryPage = require('../frontend/src/app/(dashboard)/inventory/page').default;

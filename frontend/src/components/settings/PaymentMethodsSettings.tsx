@@ -54,7 +54,6 @@ export function PaymentMethodsSettings({
   const [mergeTargets, setMergeTargets] = useState<Record<number, string>>({});
   const [merges, setMerges] = useState<MergeRecord[]>([]);
   const [splitChecksEnabled, setSplitChecksEnabled] = useState(false);
-  const [requireOpenShift, setRequireOpenShift] = useState(false);
   const [oneShiftPerStaff, setOneShiftPerStaff] = useState(false);
   const [cardTransactionIdRequired, setCardTransactionIdRequired] = useState(false);
   const [freeCompEnabled, setFreeCompEnabled] = useState(true);
@@ -89,30 +88,25 @@ export function PaymentMethodsSettings({
   const [removal, setRemoval] = useState<RemovalTarget | null>(null);
 
   const load = async () => {
-    const [methodsRes, historyRes, splitRes, requireShiftRes, perStaffShiftRes, freeCompRes] =
-      await Promise.all([
-        api.get('/payment-methods?include_inactive=true'),
-        canManagePaymentMethods
-          ? api.get('/payment-methods/merge-history').catch(() => ({ data: { merges: [] } }))
-          : Promise.resolve({ data: { merges: [] } }),
-        api
-          .get('/settings/split_checks_enabled')
-          .catch(() => ({ data: { setting: { value: 'false' } } })),
-        api
-          .get('/settings/require_open_shift')
-          .catch(() => ({ data: { setting: { value: 'false' } } })),
-        api
-          .get('/settings/one_shift_per_staff')
-          .catch(() => ({ data: { setting: { value: 'false' } } })),
-        api.get('/settings/free-comp'),
-        loadCardTransactionSetting(),
-      ]);
+    const [methodsRes, historyRes, splitRes, perStaffShiftRes, freeCompRes] = await Promise.all([
+      api.get('/payment-methods?include_inactive=true'),
+      canManagePaymentMethods
+        ? api.get('/payment-methods/merge-history').catch(() => ({ data: { merges: [] } }))
+        : Promise.resolve({ data: { merges: [] } }),
+      api
+        .get('/settings/split_checks_enabled')
+        .catch(() => ({ data: { setting: { value: 'false' } } })),
+      api
+        .get('/settings/one_shift_per_staff')
+        .catch(() => ({ data: { setting: { value: 'false' } } })),
+      api.get('/settings/free-comp'),
+      loadCardTransactionSetting(),
+    ]);
     const rows = methodsRes.data.payment_methods || [];
     setMethods(rows);
     setNames(Object.fromEntries(rows.map((row: CustomPaymentMethod) => [row.id, row.name])));
     setMerges(historyRes.data.merges || []);
     setSplitChecksEnabled(splitRes.data?.setting?.value === 'true');
-    setRequireOpenShift(requireShiftRes.data?.setting?.value === 'true');
     setOneShiftPerStaff(perStaffShiftRes.data?.setting?.value === 'true');
     setFreeCompEnabled(freeCompRes.data?.setting?.value !== 'false');
     setFreeCompSettingReady(true);
@@ -421,19 +415,9 @@ export function PaymentMethodsSettings({
               aria-labelledby="require-open-shift-label"
               aria-describedby="require-open-shift-hint"
               className="size-5 shrink-0 disabled:cursor-not-allowed"
-              disabled={!isAdmin}
-              checked={requireOpenShift}
-              onChange={async (e) => {
-                if (!isAdmin) return;
-                const value = e.target.checked;
-                setRequireOpenShift(value);
-                try {
-                  await api.put('/settings/require_open_shift', { value: String(value) });
-                } catch {
-                  setRequireOpenShift(!value);
-                  toast.error(t('saveFailed'));
-                }
-              }}
+              disabled
+              checked
+              readOnly
             />
           </SettingsSectionCard>
 

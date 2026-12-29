@@ -32,6 +32,7 @@ export const ORDER_CREATE_DISPLAY_CODES = [
   'multi_counter_disabled',
   'scheduled_orders_disabled',
   'table_has_active_order',
+  'cash_session_required',
   'malformed_body',
 ] as const;
 

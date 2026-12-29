@@ -108,6 +108,10 @@ async function main() {
   const db = initTestDb();
   const managerAuth = seedUser(db, 'mgr-rl', 'manager', '1234');
   const serverAuth = seedUser(db, 'srv-rl', 'server');
+  db.prepare(
+    `INSERT INTO cash_sessions (opened_by, opened_by_name, opened_at, opening_float_cents, status)
+     VALUES ('mgr-rl', 'mgr-rl', ?, 0, 'open')`,
+  ).run(now());
 
   db.prepare(`INSERT INTO categories (id, name, sort_order) VALUES ('rl-category', 'RL', 1)`).run();
   db.prepare(

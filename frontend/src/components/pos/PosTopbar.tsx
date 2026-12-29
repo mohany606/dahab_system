@@ -104,6 +104,33 @@ export default function PosTopbar({
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-2">
+          {canUseShift && (
+            <button
+              type="button"
+              onClick={onShowShift}
+              disabled={shiftLoading}
+              data-testid="pos-shift-toggle-btn"
+              data-shift-open={shiftHasOpenSession ? 'true' : 'false'}
+              className={`touch-target shrink-0 gap-1.5 rounded-lg border px-3 text-sm font-semibold transition-colors whitespace-nowrap disabled:opacity-50 disabled:pointer-events-none ${
+                shiftHasOpenSession
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 active:bg-emerald-100 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-950/70'
+                  : 'border-brand bg-brand text-white hover:bg-brand-hover active:bg-brand-hover'
+              }`}
+              title={
+                shiftError ??
+                (shiftHasOpenSession ? tDashboard('closeShiftSession') : tDashboard('openShift'))
+              }
+              aria-label={
+                shiftHasOpenSession ? tDashboard('closeShiftSession') : tDashboard('openShift')
+              }
+            >
+              {shiftHasOpenSession ? <Lock size={16} /> : <LockOpen size={16} />}
+              <span>
+                {shiftHasOpenSession ? tDashboard('closeShiftSession') : tDashboard('openShift')}
+              </span>
+            </button>
+          )}
+
           {showTableButton && (
             <button
               type="button"
@@ -257,16 +284,6 @@ export default function PosTopbar({
                 <Banknote size={16} />
                 {tDashboard('cashMovement')}
               </DropdownMenuItem>
-              {canUseShift && (
-                <DropdownMenuItem
-                  onSelect={onShowShift}
-                  disabled={shiftLoading}
-                  title={shiftError ?? undefined}
-                >
-                  {shiftHasOpenSession ? <Lock size={16} /> : <LockOpen size={16} />}
-                  {shiftHasOpenSession ? tDashboard('closeShiftSession') : tDashboard('openShift')}
-                </DropdownMenuItem>
-              )}
               {canUseShift && !shiftHasOpenSession && onShowCloseStaffShift && (
                 <DropdownMenuItem
                   onSelect={onShowCloseStaffShift}

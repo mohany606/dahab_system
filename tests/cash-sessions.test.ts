@@ -328,8 +328,18 @@ async function main() {
       .set('Authorization', `Bearer ${cashierToken}`);
     assert(current.status === 200, 'current returns the open session (200)');
     assert(
-      current.body?.expected_cash_cents === 15000,
-      'live expected = float 5000 + cash sale 10000',
+      !('expected_cash_cents' in (current.body || {})),
+      'blind shift close: GET /current omits expected_cash_cents before close',
+    );
+    const openList = await request(app)
+      .get('/api/cash-sessions/open')
+      .set('Authorization', `Bearer ${cashierToken}`);
+    assert(
+      openList.status === 200 &&
+        Array.isArray(openList.body?.sessions) &&
+        openList.body.sessions.length === 1 &&
+        !('expected_cash_cents' in (openList.body.sessions[0] || {})),
+      'blind shift close: GET /open omits expected_cash_cents before close',
     );
 
     const closeRes = await request(app)
@@ -337,7 +347,12 @@ async function main() {
       .set('Authorization', `Bearer ${cashierToken}`)
       .send({ counted_cash_cents: 16000 });
     assert(closeRes.status === 200, 'cashier closes own session (200)');
-    assert(closeRes.body?.variance_cents === 1000, 'variance = counted 16000 - expected 15000');
+    assert(
+      closeRes.body?.expected_cash_cents === 15000 &&
+        closeRes.body?.counted_cash_cents === 16000 &&
+        closeRes.body?.variance_cents === 1000,
+      'close reveals expected 15000 (float 5000 + cash sale 10000), counted 16000, and variance 1000',
+    );
     const closure = db
       .prepare(`SELECT scope, z_number FROM cash_closures WHERE id = ?`)
       .get(closeRes.body?.closure_id) as any;
@@ -445,7 +460,10 @@ async function main() {
     .post(`/api/bills/${billOff}/payment`)
     .set('Authorization', `Bearer ${cashierToken}`)
     .send({ method: 'cash', amount: 50 });
-  assert(payOff.status === 200, 'enforcement off: cash payment without a session works (200)');
+  assert(
+    payOff.status === 409 && payOff.body?.code === 'cash_session_required',
+    'mandatory shift gate: cash payment without a session is 409 even when require_open_shift is off',
+  );
 
   const unauthorizedShiftSetting = await request(app)
     .put('/api/settings/require_open_shift')
@@ -539,8 +557,8 @@ async function main() {
     .set('Authorization', `Bearer ${cashierToken}`)
     .send({ payments: [{ method: 'card', amount: 50 }] });
   assert(
-    batchCard.status === 200,
-    'enforcement on: card batch payment without a session works (200)',
+    batchCard.status === 409 && batchCard.body?.code === 'cash_session_required',
+    'mandatory shift gate: card batch payment without a session is 409',
   );
 
   const billCard = seedUnpaidBill('card');
@@ -548,7 +566,10 @@ async function main() {
     .post(`/api/bills/${billCard}/payment`)
     .set('Authorization', `Bearer ${cashierToken}`)
     .send({ method: 'card', amount: 50 });
-  assert(cardOn.status === 200, 'enforcement on: non-cash payment without a session works (200)');
+  assert(
+    cardOn.status === 409 && cardOn.body?.code === 'cash_session_required',
+    'mandatory shift gate: non-cash payment without a session is 409',
+  );
 
   const billBatchCardUnusedCash = seedUnpaidBill('batch-card-unused-cash');
   const batchCardUnusedCash = await request(app)
@@ -561,16 +582,9 @@ async function main() {
       ],
     });
   assert(
-    batchCardUnusedCash.status === 200,
-    'enforcement on: unapplied cash line does not require a shift',
-  );
-  const unusedCashDetails = db
-    .prepare('SELECT payment_details FROM bills WHERE id = ?')
-    .get(billBatchCardUnusedCash) as any;
-  const recordedUnusedCashDetails = JSON.parse(unusedCashDetails?.payment_details || '[]');
-  assert(
-    recordedUnusedCashDetails.length === 1 && recordedUnusedCashDetails[0].method === 'card',
-    'enforcement on: zero-applied cash line is not recorded as a tender',
+    batchCardUnusedCash.status === 409 &&
+      batchCardUnusedCash.body?.code === 'cash_session_required',
+    'mandatory shift gate: mixed batch without a session is 409',
   );
 
   const movBlocked = await request(app)
@@ -591,14 +605,17 @@ async function main() {
     disableShiftString.status === 200 &&
       disableShiftString.body?.setting?.value === 'false' &&
       getSettingValue('require_open_shift') === 'false',
-    'owner PUT /api/settings/require_open_shift with "false" disables shift gate (200)',
+    'owner PUT /api/settings/require_open_shift with "false" persists setting (200)',
   );
-  const payOnLate = await request(app)
+  const payOnStillBlocked = await request(app)
     .post(`/api/bills/${billOn}/payment`)
     .set('Authorization', `Bearer ${cashierToken}`)
     .send({ method: 'cash', amount: 50 });
-  assert(payOnLate.status === 200, 'blocked bill pays fine once enforcement is off (200)');
-  const batchPaidLate = await request(app)
+  assert(
+    payOnStillBlocked.status === 409 && payOnStillBlocked.body?.code === 'cash_session_required',
+    'mandatory shift gate: payment remains blocked (409) even when require_open_shift is false',
+  );
+  const batchStillBlocked = await request(app)
     .post(`/api/bills/${billBatch}/payments`)
     .set('Authorization', `Bearer ${cashierToken}`)
     .send({
@@ -607,7 +624,15 @@ async function main() {
         { method: 'cash', amount: 25 },
       ],
     });
-  assert(batchPaidLate.status === 200, 'blocked cash batch pays once enforcement is off (200)');
+  assert(
+    batchStillBlocked.status === 409 && batchStillBlocked.body?.code === 'cash_session_required',
+    'mandatory shift gate: batch payment remains blocked (409) even when require_open_shift is false',
+  );
+  // Remove blocked unpaid fixture bills from Section 3 so later close-preview checks see clean state.
+  for (const tag of ['off', 'on', 'batch', 'batch-card', 'card', 'batch-card-unused-cash']) {
+    db.prepare(`DELETE FROM bills WHERE bill_number = ?`).run(`ENF-${tag}`);
+    db.prepare(`DELETE FROM orders WHERE order_number = ?`).run(`ORD-ENF-${tag}`);
+  }
 
   const replaySession = await request(app)
     .post('/api/cash-sessions/open')
@@ -713,14 +738,18 @@ async function main() {
     .get('/api/cash-sessions/current')
     .set('Authorization', `Bearer ${cashierToken}`);
   assert(
-    afterMovementCurrent.body?.expected_cash_cents === 0,
-    'same-second cash movement recorded before a shift does not enter its expected cash',
+    afterMovementCurrent.status === 200 &&
+      !('expected_cash_cents' in (afterMovementCurrent.body || {})),
+    'blind shift close: GET /current omits expected_cash_cents after movement',
   );
   const afterMovementClose = await request(app)
     .post(`/api/cash-sessions/${afterMovementOpen.body?.id}/close`)
     .set('Authorization', `Bearer ${cashierToken}`)
     .send({ counted_cash_cents: 0 });
-  assert(afterMovementClose.status === 200, 'sessionless-movement fixture closes');
+  assert(
+    afterMovementClose.status === 200 && afterMovementClose.body?.expected_cash_cents === 0,
+    'same-second cash movement recorded before a shift does not enter its expected cash (verified on close)',
+  );
 
   const { refundRoutes: lineRefundRoutes } = require('../main/routes/refunds');
   app.use('/api/refunds', lineRefundRoutes);
@@ -1613,11 +1642,24 @@ async function main() {
 
   // Cash refunds leave the drawer: gated like cash payments. The gate fires
   // before PIN verification, so no PIN fixture is needed for the 409 path.
+  const rfSession = await request(app)
+    .post('/api/cash-sessions/open')
+    .set('Authorization', `Bearer ${cashierToken}`)
+    .send({ opening_float_cents: 0 });
+  assert(rfSession.status === 200, 'refund fixture session opens (200)');
   const rfPay = await request(app)
     .post(`/api/bills/${ciBill}/payment`)
     .set('Authorization', `Bearer ${cashierToken}`)
     .send({ method: 'card', amount: 50 });
   assert(rfPay.status === 200, 'card payment for refund fixture (200)');
+  const rfClose = await request(app)
+    .post(`/api/cash-sessions/${rfSession.body?.id}/close`)
+    .set('Authorization', `Bearer ${cashierToken}`)
+    .send({ counted_cash_cents: 0 });
+  assert(
+    rfClose.status === 200,
+    'refund fixture session closes before cash-refund 409 check (200)',
+  );
   const rfBillId = ciBill;
   const rfBlocked = await request(app)
     .post('/api/refunds')
@@ -1662,14 +1704,19 @@ async function main() {
     .get('/api/cash-sessions/current')
     .set('Authorization', `Bearer ${cashierToken}`);
   assert(
-    customCurrent.body?.expected_cash_cents === 5000,
-    'configured Cash tender is included in session expected cash',
+    customCurrent.status === 200 && !('expected_cash_cents' in (customCurrent.body || {})),
+    'blind shift close: GET /current omits expected_cash_cents for custom Cash tender',
   );
   const customTidy = await request(app)
     .post(`/api/cash-sessions/${customSessionId}/close`)
     .set('Authorization', `Bearer ${cashierToken}`)
     .send({ counted_cash_cents: 5000 });
-  assert(customTidy.status === 200, 'configured Cash fixture closes cleanly');
+  assert(
+    customTidy.status === 200 &&
+      customTidy.body?.expected_cash_cents === 5000 &&
+      customTidy.body?.variance_cents === 0,
+    'configured Cash tender is included in session expected cash on close (5000)',
+  );
   db.prepare(`UPDATE settings SET value = 'false' WHERE key = 'require_open_shift'`).run();
 
   // ── Section 8: float mirror (day/session consistency) ───────────────
@@ -2693,9 +2740,8 @@ async function main() {
           '#1339: User B cash expense payment writes a pay_out movement on Shift B',
         );
 
-        // Manager without an open shift taking a cash bill payment:
-        // When require_open_shift is off -> NO_CASH_SESSION_ID (0)
-        // When require_open_shift is on -> 409 cash_session_required
+        // Manager without an open shift taking a payment in per-staff mode is
+        // always blocked (409 cash_session_required), even when require_open_shift is off.
         db.prepare(`UPDATE settings SET value = 'true' WHERE key = 'require_open_shift'`).run();
         const billMgrId = seedBillOnDate('MGR', '2026-11-10T11:00:00.000Z', 25);
         const payMgrBlocked = await request(app)
@@ -2703,28 +2749,32 @@ async function main() {
           .set('Authorization', `Bearer ${s11ManagerToken}`)
           .send({ method: 'cash', amount: 25 });
         assert(
-          payMgrBlocked.status === 409,
+          payMgrBlocked.status === 409 && payMgrBlocked.body?.code === 'cash_session_required',
           '#1339: with require_open_shift on, manager without own open shift is blocked from cash payment (409)',
         );
         db.prepare(`UPDATE settings SET value = 'false' WHERE key = 'require_open_shift'`).run();
-        const payMgrUnscoped = await request(app)
+        const payMgrStillBlocked = await request(app)
           .post(`/api/bills/${billMgrId}/payment`)
           .set('Authorization', `Bearer ${s11ManagerToken}`)
           .send({ method: 'cash', amount: 25 });
         assert(
-          payMgrUnscoped.status === 200,
-          '#1339: with require_open_shift off, manager without own open shift records cash payment with NO_CASH_SESSION_ID (200)',
+          payMgrStillBlocked.status === 409 &&
+            payMgrStillBlocked.body?.code === 'cash_session_required',
+          '#1339: with require_open_shift off, manager without own open shift is still blocked (409)',
         );
-        const detailsMgr = JSON.parse(
-          (db.prepare('SELECT payment_details FROM bills WHERE id = ?').get(billMgrId) as any)
-            .payment_details,
+        // Seed a legacy sessionless paid bill (cash_session_id === 0) to verify correcting it to card
+        // after opening a shift keeps cash_session_id = 0 so the manager's open shift expected_cash stays 0.
+        db.prepare(
+          `UPDATE bills SET paid_amount = 25, balance = 0, payment_status = 'paid',
+           paid_at = '2026-11-10 11:00:00',
+           payment_details = ?
+           WHERE id = ?`,
+        ).run(
+          JSON.stringify([
+            { method: 'cash', amount: 25, timestamp: '2026-11-10 11:00:00', cash_session_id: 0 },
+          ]),
+          billMgrId,
         );
-        assert(
-          Number(detailsMgr[0]?.cash_session_id) === 0,
-          '#1339: sessionless actor payment stores cash_session_id = 0 (NO_CASH_SESSION_ID) and does not leak into Shift A or B',
-        );
-        // If the manager subsequently opens a shift and corrects that sessionless cash payment line (cash_session_id === 0)
-        // to card, it succeeds while keeping cash_session_id = 0 so the manager's open shift expected_cash stays 0.
         const openMgrShift = await request(app)
           .post('/api/cash-sessions/open')
           .set('Authorization', `Bearer ${s11ManagerToken}`)
@@ -2742,16 +2792,25 @@ async function main() {
         assert(
           correctSessionless.status === 200 &&
             correctSessionless.body?.bill?.payment_details?.[0]?.cash_session_id === 0,
-          `#1339: correcting a sessionless cash payment line (cash_session_id=0) to card succeeds (200) and keeps cash_session_id=0 (got ${correctSessionless.status} sid=${correctSessionless.body?.bill?.payment_details?.[0]?.cash_session_id})`,
+          `#1339: correcting a legacy sessionless cash payment line (cash_session_id=0) to card succeeds (200) and keeps cash_session_id=0 (got ${correctSessionless.status} sid=${correctSessionless.body?.bill?.payment_details?.[0]?.cash_session_id})`,
         );
         const curMgrShift = await request(app)
           .get('/api/cash-sessions/current')
           .set('Authorization', `Bearer ${s11ManagerToken}`);
         assert(
-          curMgrShift.status === 200 && curMgrShift.body?.expected_cash_cents === 0,
-          `#1339: manager open shift expected_cash_cents stays 0 after pre-shift cash -> card correction (got ${curMgrShift.body?.expected_cash_cents})`,
+          curMgrShift.status === 200 && !('expected_cash_cents' in (curMgrShift.body || {})),
+          '#1339: manager GET /current omits expected_cash_cents (blind close)',
+        );
+        const closeMgrShift = await request(app)
+          .post(`/api/cash-sessions/${openMgrShift.body?.id}/close`)
+          .set('Authorization', `Bearer ${s11ManagerToken}`)
+          .send({ counted_cash_cents: 0 });
+        assert(
+          closeMgrShift.status === 200 && closeMgrShift.body?.expected_cash_cents === 0,
+          `#1339: manager open shift expected_cash_cents stays 0 after pre-shift cash -> card correction (got ${closeMgrShift.body?.expected_cash_cents})`,
         );
         db.prepare('DELETE FROM cash_sessions WHERE id = ?').run(openMgrShift.body?.id);
+        db.prepare('DELETE FROM cash_closures WHERE id = ?').run(closeMgrShift.body?.closure_id);
         // Delete the unscoped manager test bill so day close compares purely Shift A + Shift B
         db.prepare(
           `DELETE FROM order_audit_log WHERE order_id = (SELECT order_id FROM bills WHERE id = ?)`,
@@ -2769,8 +2828,8 @@ async function main() {
         assert(
           curA.status === 200 &&
             Number(curA.body?.id) === shiftAId &&
-            curA.body?.expected_cash_cents === 9000,
-          `#1339: User A GET /current returns Shift A with expected_cash_cents=9000 (got ${curA.body?.expected_cash_cents})`,
+            !('expected_cash_cents' in (curA.body || {})),
+          `#1339: User A GET /current returns Shift A without leaking expected_cash_cents`,
         );
 
         const curB = await request(app)
@@ -2779,8 +2838,8 @@ async function main() {
         assert(
           curB.status === 200 &&
             Number(curB.body?.id) === shiftBId &&
-            curB.body?.expected_cash_cents === 7000,
-          `#1339: User B GET /current returns Shift B with expected_cash_cents=7000 (got ${curB.body?.expected_cash_cents})`,
+            !('expected_cash_cents' in (curB.body || {})),
+          `#1339: User B GET /current returns Shift B without leaking expected_cash_cents`,
         );
 
         // Manager listing all open shifts via GET /api/cash-sessions/open
@@ -2790,8 +2849,9 @@ async function main() {
         assert(
           openListMgr.status === 200 &&
             Array.isArray(openListMgr.body?.sessions) &&
-            openListMgr.body.sessions.length === 2,
-          '#1339: manager GET /api/cash-sessions/open returns both open shifts',
+            openListMgr.body.sessions.length === 2 &&
+            openListMgr.body.sessions.every((s: any) => !('expected_cash_cents' in (s || {}))),
+          '#1339: manager GET /api/cash-sessions/open returns both open shifts without expected_cash_cents',
         );
         // Cashier listing via GET /api/cash-sessions/open sees only their own shift
         const openListCashierA = await request(app)
@@ -3234,8 +3294,21 @@ async function main() {
           .get('/api/cash-sessions/current')
           .set('Authorization', `Bearer ${staffBPinToken}`);
         assert(
-          curComboAAfterPay.body?.expected_cash_cents === 4000 &&
-            curComboBAfterPay.body?.expected_cash_cents === 13500,
+          curComboAAfterPay.status === 200 &&
+            !('expected_cash_cents' in (curComboAAfterPay.body || {})) &&
+            curComboBAfterPay.status === 200 &&
+            !('expected_cash_cents' in (curComboBAfterPay.body || {})),
+          'v3.14.0 combo: GET /current omits expected_cash_cents for both staff shifts (blind close)',
+        );
+        const xComboABefore = await request(app)
+          .get(`/api/reports/x-report?date=2026-11-12&session_id=${comboShiftAId}`)
+          .set('Authorization', `Bearer ${s11ManagerToken}`);
+        const xComboBBefore = await request(app)
+          .get(`/api/reports/x-report?date=2026-11-12&session_id=${comboShiftBId}`)
+          .set('Authorization', `Bearer ${s11ManagerToken}`);
+        assert(
+          xComboABefore.body?.xReport?.session?.expected_cash_cents === 4000 &&
+            xComboBBefore.body?.xReport?.session?.expected_cash_cents === 13500,
           `v3.14.0 combo: Staff B expected cash rises to 13500c (6000 + 7500) while Staff A stays at 4000c`,
         );
 
@@ -3305,22 +3378,18 @@ async function main() {
           `v3.14.0 combo: Manager M corrects cash -> card (200), amount stays 75, and payment remains in Staff B shift (${comboShiftBId})`,
         );
 
-        const curComboAAfterCorrect = await request(app)
-          .get('/api/cash-sessions/current')
-          .set('Authorization', `Bearer ${s11CashierAToken}`);
-        const curComboBAfterCorrect = await request(app)
-          .get('/api/cash-sessions/current')
-          .set('Authorization', `Bearer ${staffBPinToken}`);
-        assert(
-          curComboBAfterCorrect.body?.expected_cash_cents === 6000 &&
-            curComboAAfterCorrect.body?.expected_cash_cents === 4000,
-          `v3.14.0 combo: after cash -> card correction, Staff B expected cash drops to 6000c (float only) and Staff A remains untouched at 4000c`,
-        );
-
+        const xComboShiftAAfter = await request(app)
+          .get(`/api/reports/x-report?date=2026-11-12&session_id=${comboShiftAId}`)
+          .set('Authorization', `Bearer ${managerPinToken}`);
         const xComboShiftB = await request(app)
           .get(`/api/reports/x-report?date=2026-11-12&session_id=${comboShiftBId}`)
           .set('Authorization', `Bearer ${managerPinToken}`);
         const xComboShiftBRep = xComboShiftB.body?.xReport;
+        assert(
+          xComboShiftBRep?.session?.expected_cash_cents === 6000 &&
+            xComboShiftAAfter.body?.xReport?.session?.expected_cash_cents === 4000,
+          `v3.14.0 combo: after cash -> card correction, Staff B expected cash drops to 6000c (float only) and Staff A remains untouched at 4000c`,
+        );
         assert(
           xComboShiftB.status === 200 &&
             xComboShiftBRep?.expectedCashCents === 0 &&
@@ -4451,14 +4520,7 @@ async function main() {
             { label: 'Guest 2', items: checkItems },
             { label: 'Guest 3', items: checkItems },
           ];
-          const splitRes = await withFixedClock('2026-11-21T08:10:00.000Z', async () =>
-            request(app)
-              .post(`/api/bills/${srcBillId}/split-check`)
-              .set('Authorization', `Bearer ${s11ManagerToken}`)
-              .send({ checks: splitChecksPayload }),
-          );
-          const splitBills = splitRes.body?.bills || [];
-          const splitShiftA = await withFixedClock('2026-11-21T09:00:00.000Z', async () =>
+          const splitShiftA = await withFixedClock('2026-11-21T08:08:00.000Z', async () =>
             Number(
               (
                 await request(app)
@@ -4468,6 +4530,13 @@ async function main() {
               ).body.id,
             ),
           );
+          const splitRes = await withFixedClock('2026-11-21T08:10:00.000Z', async () =>
+            request(app)
+              .post(`/api/bills/${srcBillId}/split-check`)
+              .set('Authorization', `Bearer ${s11CashierAToken}`)
+              .send({ checks: splitChecksPayload }),
+          );
+          const splitBills = splitRes.body?.bills || [];
           const paySplit0 = await withFixedClock('2026-11-21T09:30:00.000Z', async () =>
             request(app)
               .post(`/api/bills/${splitBills[0].id}/payment`)
@@ -4862,7 +4931,7 @@ async function main() {
           const splitCancelRes = await withFixedClock('2026-11-24T08:30:00.000Z', async () =>
             request(app)
               .post(`/api/bills/${splitCancelSrcBillId}/split-check`)
-              .set('Authorization', `Bearer ${s11ManagerToken}`)
+              .set('Authorization', `Bearer ${s11CashierAToken}`)
               .send({
                 checks: [
                   {
@@ -5099,6 +5168,264 @@ async function main() {
         );
       }
     }
+  }
+
+  // ── Section 15: Mandatory open-shift gate for ALL roles & ALL payment methods ──
+  console.log(
+    'Section 15: mandatory open-shift gate across all roles, order routes, payments, and replay',
+  );
+  {
+    const { orderRoutes } = require('../main/routes/orders');
+    const { heldOrderRoutes } = require('../main/routes/held-orders');
+    app.use('/api/orders', orderRoutes);
+    app.use('/api/held-orders', heldOrderRoutes);
+
+    // Ensure no open shift and require_open_shift = false, shared-shift mode (one_shift_per_staff = false)
+    db.prepare(
+      `UPDATE cash_sessions SET status = 'closed', closed_at = ? WHERE status = 'open'`,
+    ).run(now());
+    db.prepare(
+      `INSERT INTO settings (key, value, updated_at) VALUES ('require_open_shift', 'false', ?)
+       ON CONFLICT(key) DO UPDATE SET value = 'false', updated_at = excluded.updated_at`,
+    ).run(now());
+    db.prepare(
+      `INSERT INTO settings (key, value, updated_at) VALUES ('one_shift_per_staff', 'false', ?)
+       ON CONFLICT(key) DO UPDATE SET value = 'false', updated_at = excluded.updated_at`,
+    ).run(now());
+    db.prepare(
+      `INSERT INTO settings (key, value, updated_at) VALUES ('split_checks_enabled', 'true', ?)
+       ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at`,
+    ).run(now());
+    db.prepare(
+      `INSERT OR IGNORE INTO categories (id, name, sort_order) VALUES ('s15-cat', 'Juices', 1)`,
+    ).run();
+    db.prepare(
+      `INSERT OR IGNORE INTO products (id, category_id, name, price, is_active, sort_order)
+       VALUES ('s15-juice', 's15-cat', 'Mango Juice', 50, 1, 1)`,
+    ).run();
+    db.prepare(
+      `INSERT OR IGNORE INTO tables (id, number, capacity, status, is_active, created_at, updated_at)
+       VALUES ('s15-table', 'S15', 4, 'available', 1, ?, ?)`,
+    ).run(now(), now());
+
+    const s15Date = '2026-12-01';
+    await withFixedClock(`${s15Date}T10:00:00.000Z`, async () => {
+      // Seed an existing order + unpaid bill directly for append / bill-generate / split / payment checks
+      const preOrderId = Number(
+        db
+          .prepare(
+            `INSERT INTO orders (order_number, user_id, type, status, subtotal, total, created_at, updated_at)
+             VALUES ('ORD-S15-PRE', 'owner-sess', 'dine_in', 'pending', 50, 50, ?, ?)`,
+          )
+          .run(now(), now()).lastInsertRowid,
+      );
+      const preItemId = Number(
+        db
+          .prepare(
+            `INSERT INTO order_items (order_id, product_id, product_name, unit_price, quantity, subtotal, tax_amount, total, status, created_at, updated_at)
+             VALUES (?, 's15-juice', 'Mango Juice', 50, 2, 100, 0, 100, 'pending', ?, ?)`,
+          )
+          .run(preOrderId, now(), now()).lastInsertRowid,
+      );
+      const preBillId = Number(
+        db
+          .prepare(
+            `INSERT INTO bills (bill_number, order_id, subtotal, total, paid_amount, balance, payment_status, payment_details, created_at, updated_at)
+             VALUES ('BILL-S15-PRE', ?, 100, 100, 0, 100, 'unpaid', '[]', ?, ?)`,
+          )
+          .run(preOrderId, now(), now()).lastInsertRowid,
+      );
+
+      const s15ServerToken = jwt.sign(
+        { userId: 'server-sess', email: 'server-sess@test.local', role: 'server' },
+        getJWTSecret(),
+        { expiresIn: '365d' },
+      );
+
+      // 1. Every role (owner, manager, cashier, server) is rejected (409 cash_session_required) when creating orders, appending items, or holding orders without an open shift.
+      const roleCases: Array<{ label: string; token: string }> = [
+        { label: 'owner', token: ownerSettingsToken },
+        { label: 'manager', token: managerToken },
+        { label: 'cashier', token: cashierToken },
+        { label: 'server', token: s15ServerToken },
+      ];
+      for (const { label, token } of roleCases) {
+        const createRes = await request(app)
+          .post('/api/orders')
+          .set('Authorization', `Bearer ${token}`)
+          .send({ type: 'takeaway', items: [{ product_id: 's15-juice', quantity: 1 }] });
+        assert(
+          createRes.status === 409 &&
+            createRes.body?.code === 'cash_session_required' &&
+            createRes.body?.display_code === 'cash_session_required',
+          `Section 15: ${label} cannot create order without an open shift (409 cash_session_required, got ${createRes.status})`,
+        );
+
+        const appendRes = await request(app)
+          .post(`/api/orders/${preOrderId}/items`)
+          .set('Authorization', `Bearer ${token}`)
+          .send({ items: [{ product_id: 's15-juice', quantity: 1 }] });
+        assert(
+          appendRes.status === 409 &&
+            appendRes.body?.code === 'cash_session_required' &&
+            appendRes.body?.display_code === 'cash_session_required',
+          `Section 15: ${label} cannot append items without an open shift (409 cash_session_required, got ${appendRes.status})`,
+        );
+
+        const holdRes = await request(app)
+          .post('/api/held-orders')
+          .set('Authorization', `Bearer ${token}`)
+          .send({
+            tableId: 's15-table',
+            items: [
+              {
+                id: 's15-cart-item-1',
+                product: { id: 's15-juice', name: 'Mango Juice', price: 50 },
+                quantity: 1,
+                addons: [],
+              },
+            ],
+          });
+        assert(
+          holdRes.status === 409 &&
+            holdRes.body?.code === 'cash_session_required' &&
+            holdRes.body?.display_code === 'cash_session_required',
+          `Section 15: ${label} cannot hold order without an open shift (409 cash_session_required, got ${holdRes.status})`,
+        );
+      }
+
+      // 2. Owner, manager, and cashier are all rejected for bill generate, split-check, and cash/card payments without an open shift.
+      for (const { label, token } of roleCases.slice(0, 3)) {
+        const genRes = await request(app)
+          .post('/api/bills/generate')
+          .set('Authorization', `Bearer ${token}`)
+          .send({ order_id: preOrderId });
+        assert(
+          genRes.status === 409 &&
+            genRes.body?.code === 'cash_session_required' &&
+            genRes.body?.display_code === 'cash_session_required',
+          `Section 15: ${label} cannot generate bill without an open shift (409, got ${genRes.status})`,
+        );
+
+        const splitBlocked = await request(app)
+          .post(`/api/bills/${preBillId}/split-check`)
+          .set('Authorization', `Bearer ${token}`)
+          .send({
+            checks: [
+              { label: 'G1', items: [{ order_item_id: preItemId, quantity: 1 }] },
+              { label: 'G2', items: [{ order_item_id: preItemId, quantity: 1 }] },
+            ],
+          });
+        assert(
+          splitBlocked.status === 409 &&
+            splitBlocked.body?.code === 'cash_session_required' &&
+            splitBlocked.body?.display_code === 'cash_session_required',
+          `Section 15: ${label} cannot split check without an open shift (409, got ${splitBlocked.status})`,
+        );
+
+        for (const method of ['cash', 'card']) {
+          const payBlocked = await request(app)
+            .post(`/api/bills/${preBillId}/payment`)
+            .set('Authorization', `Bearer ${token}`)
+            .send({ method, amount: 50 });
+          assert(
+            payBlocked.status === 409 &&
+              payBlocked.body?.code === 'cash_session_required' &&
+              payBlocked.body?.display_code === 'cash_session_required',
+            `Section 15: ${label} cannot take ${method} payment without an open shift (409, got ${payBlocked.status})`,
+          );
+        }
+      }
+
+      // 3. Opening a shift unlocks order creation, item append, bill generation, and cash/card payments for everyone.
+      const openS15 = await request(app)
+        .post('/api/cash-sessions/open')
+        .set('Authorization', `Bearer ${cashierToken}`)
+        .send({ opening_float_cents: 1000 });
+      assert(openS15.status === 200, 'Section 15: shift opens (200)');
+      const s15SessionId = Number(openS15.body?.id);
+
+      const orderIdemKey = 's15-order-idem-1';
+      const createdWhileOpen = await request(app)
+        .post('/api/orders')
+        .set('Authorization', `Bearer ${ownerSettingsToken}`)
+        .set('Idempotency-Key', orderIdemKey)
+        .send({ type: 'takeaway', items: [{ product_id: 's15-juice', quantity: 1 }] });
+      assert(
+        createdWhileOpen.status === 201,
+        `Section 15: owner creates order while shift is open (201, got ${createdWhileOpen.status})`,
+      );
+      const createdOrderId = createdWhileOpen.body?.order?.id;
+
+      const serverOrderWhileOpen = await request(app)
+        .post('/api/orders')
+        .set('Authorization', `Bearer ${s15ServerToken}`)
+        .send({ type: 'takeaway', items: [{ product_id: 's15-juice', quantity: 1 }] });
+      assert(
+        serverOrderWhileOpen.status === 201,
+        `Section 15: server creates order in shared-shift mode while shift is open (201, got ${serverOrderWhileOpen.status})`,
+      );
+
+      const appendWhileOpen = await request(app)
+        .post(`/api/orders/${createdOrderId}/items`)
+        .set('Authorization', `Bearer ${cashierToken}`)
+        .send({ items: [{ product_id: 's15-juice', quantity: 1 }] });
+      assert(
+        appendWhileOpen.status === 200,
+        `Section 15: cashier appends items while shift is open (200, got ${appendWhileOpen.status})`,
+      );
+
+      const genWhileOpen = await request(app)
+        .post('/api/bills/generate')
+        .set('Authorization', `Bearer ${cashierToken}`)
+        .send({ order_id: createdOrderId });
+      assert(
+        genWhileOpen.status === 201 || genWhileOpen.status === 200,
+        `Section 15: cashier generates bill while shift is open (got ${genWhileOpen.status})`,
+      );
+      const s15BillId = genWhileOpen.body?.bill?.id;
+      const s15BillTotal = Number(genWhileOpen.body?.bill?.total || 100);
+
+      const payIdemKey = 's15-pay-idem-1';
+      const cardPayWhileOpen = await request(app)
+        .post(`/api/bills/${s15BillId}/payment`)
+        .set('Authorization', `Bearer ${cashierToken}`)
+        .set('Idempotency-Key', payIdemKey)
+        .send({ method: 'card', amount: s15BillTotal });
+      assert(
+        cardPayWhileOpen.status === 200,
+        `Section 15: card payment succeeds while shift is open (200, got ${cardPayWhileOpen.status})`,
+      );
+
+      // 4. Close shift -> idempotent replays of already-created order and already-recorded payment still succeed!
+      const closeS15 = await request(app)
+        .post(`/api/cash-sessions/${s15SessionId}/close`)
+        .set('Authorization', `Bearer ${cashierToken}`)
+        .send({ counted_cash_cents: 1000 });
+      assert(closeS15.status === 200, 'Section 15: shift closes (200)');
+
+      const orderReplayAfterClose = await request(app)
+        .post('/api/orders')
+        .set('Authorization', `Bearer ${ownerSettingsToken}`)
+        .set('Idempotency-Key', orderIdemKey)
+        .send({ type: 'takeaway', items: [{ product_id: 's15-juice', quantity: 1 }] });
+      assert(
+        orderReplayAfterClose.status === 200 &&
+          orderReplayAfterClose.body?.order?.id === createdOrderId,
+        `Section 15: idempotent order replay succeeds after shift close (200, got ${orderReplayAfterClose.status})`,
+      );
+
+      const paymentReplayAfterClose = await request(app)
+        .post(`/api/bills/${s15BillId}/payment`)
+        .set('Authorization', `Bearer ${cashierToken}`)
+        .set('Idempotency-Key', payIdemKey)
+        .send({ method: 'card', amount: s15BillTotal });
+      assert(
+        paymentReplayAfterClose.status === 200 &&
+          paymentReplayAfterClose.body?.bill?.id === s15BillId,
+        `Section 15: idempotent payment replay succeeds after shift close (200, got ${paymentReplayAfterClose.status})`,
+      );
+    });
   }
 
   console.log('='.repeat(50));

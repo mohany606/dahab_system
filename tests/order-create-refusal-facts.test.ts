@@ -147,6 +147,53 @@ async function main() {
       guest_count: 2,
       items: [{ product_id: 'refusal-burger', quantity: 1 }],
     };
+    const noShiftOrder = await api(baseUrl, '/api/orders', {
+      method: 'POST',
+      headers: owner.authHeader,
+      body: dineInBody,
+    });
+    assertEqualOrThrow(
+      noShiftOrder.status,
+      409,
+      'an order without an open shift is refused with 409',
+    );
+    assertEqualOrThrow(
+      noShiftOrder.data.display_code,
+      'cash_session_required',
+      'the refusal emits cash_session_required display_code',
+    );
+    assertEqualOrThrow(
+      noShiftOrder.data.code,
+      'cash_session_required',
+      'the refusal emits cash_session_required code',
+    );
+    assertEqualOrThrow(
+      noShiftOrder.data.outcome,
+      'not_applied',
+      'the no-shift refusal is filed as not applied',
+    );
+    const classifiedNoShift = classifyOrderRequestFailure(
+      { response: { status: 409, data: noShiftOrder.data } },
+      { operation: 'order.create', correlationId: noShiftOrder.data.correlation_id },
+    );
+    assertEqualOrThrow(
+      classifiedNoShift.trusted,
+      true,
+      'the client trusts the cash_session_required refusal',
+    );
+    assertEqualOrThrow(
+      classifiedNoShift.displayCode,
+      'cash_session_required',
+      'the client preserves cash_session_required displayCode',
+    );
+
+    const openShiftRes = await api(baseUrl, '/api/cash-sessions/open', {
+      method: 'POST',
+      headers: owner.authHeader,
+      body: { opening_float_cents: 0 },
+    });
+    assertEqualOrThrow(openShiftRes.status, 200, 'opening a shift succeeds before order creation');
+
     const firstTableOrder = await api(baseUrl, '/api/orders', {
       method: 'POST',
       headers: owner.authHeader,

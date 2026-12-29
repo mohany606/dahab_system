@@ -110,6 +110,13 @@ async function main() {
   const { baseUrl, server } = await startServer(app);
 
   try {
+    const openShiftRes = await api(baseUrl, '/api/cash-sessions/open', {
+      method: 'POST',
+      body: { opening_float_cents: 0 },
+      headers: ownerAuth,
+    });
+    assertEqual(openShiftRes.status, 200, 'opened shift for orders-authz test fixture');
+
     const statusOrder = seedOrderWithItem(db, 'STATUS', 'cashier-authz');
     const cashierStatus = await api(baseUrl, `/api/orders/${statusOrder.orderId}/status`, {
       method: 'PATCH',

@@ -105,6 +105,7 @@ interface Props {
     message: string;
     nextStep?: string;
     terminal?: boolean;
+    displayCode?: string | null;
     details: {
       operation: string;
       stage: string;
@@ -114,6 +115,8 @@ interface Props {
       httpStatus: number | null;
     };
   } | null;
+  canOpenShift?: boolean;
+  onOpenShift?: () => void;
   onCheckRecovery?: () => Promise<void>;
   onRegisterDismissHandler?: (handler?: () => boolean) => void;
   onPrintBill?: (bill: Bill, reservedWindow?: Window | null) => Promise<void> | void;
@@ -167,6 +170,8 @@ export default function PrepaidCheckoutModal({
   orderCommitted = false,
   recovery = null,
   failure = null,
+  canOpenShift = false,
+  onOpenShift,
   onCheckRecovery,
   onRegisterDismissHandler,
   onPrintBill,
@@ -1389,10 +1394,14 @@ export default function PrepaidCheckoutModal({
       };
     }
     if (failure) {
+      const needsShift = failure.displayCode === 'cash_session_required';
       return {
         tone: 'error',
         message: failure.message,
         nextStep: failure.nextStep || null,
+        ...(needsShift && canOpenShift && onOpenShift
+          ? { actionLabel: t('validationOpenShiftAction'), onAction: onOpenShift }
+          : {}),
         technicalDetails: JSON.stringify(failure.details, null, 2),
         technicalDetailsLabel: t('operationTechnicalDetails'),
         closeLabel: t('close'),

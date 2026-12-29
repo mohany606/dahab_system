@@ -320,10 +320,10 @@ test.describe('Clean Cashier Status Bar & Telemetry Drawer', () => {
       await page.reload();
       await page.waitForURL(/\/pos/, { timeout: 20000 });
 
-      // Open shift close modal by clicking the shift action in topbar
-      await page.getByRole('button', { name: 'More actions' }).click();
-      const shiftButton = page.getByRole('menuitem', { name: /close shift/i });
+      // Open shift close modal by clicking the standalone shift button in topbar
+      const shiftButton = page.getByTestId('pos-shift-toggle-btn');
       await expect(shiftButton).toBeVisible();
+      await expect(shiftButton).toContainText(/close shift/i);
       await shiftButton.click();
 
       // Verify ShiftCloseModal is visible and shows the unpaid carry-over warning banner

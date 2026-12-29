@@ -161,7 +161,7 @@ import {
   validateOwnerPinAuthorization,
 } from '../services/owner-pin-authorization';
 import { createRefund } from '../services/refund';
-import { getOpenSession } from '../services/shift-session-gate';
+import { getOpenSession, requireOpenSession } from '../services/shift-session-gate';
 
 type PinApproverCandidate = { id: string; role: string; pin_hash: string };
 
@@ -2470,6 +2470,7 @@ router.post(
             }
           }
         }
+        requireOpenSession(db, String(authenticatedUserId || ''));
         const prepaid =
           (req as { internalInvocation?: boolean }).internalInvocation === true &&
           req.get('X-Flo-Channel-Prepaid') === '1';
@@ -3287,6 +3288,12 @@ router.post(
     try {
       const db = getDatabase();
       const actorId = String((req as Request & { user?: { userId?: string } }).user?.userId || '');
+      const existingReleaseRow = db
+        .prepare('SELECT release_status FROM orders WHERE id = ?')
+        .get(String(req.params.id)) as { release_status?: string | null } | undefined;
+      if (!existingReleaseRow || existingReleaseRow.release_status !== 'released') {
+        requireOpenSession(db, actorId);
+      }
       const result = await releaseScheduledOrder(db, String(req.params.id), {
         trigger: 'manual',
         actorUserId: actorId || null,
@@ -3309,11 +3316,20 @@ router.post(
       if (error instanceof ScheduledOrderError) {
         return res.status(error.statusCode).json({ error: error.message, code: error.code });
       }
-      const errObj = error as { statusCode?: number; message?: string };
+      const errObj = error as {
+        statusCode?: number;
+        message?: string;
+        code?: string;
+        diagnosticCode?: string;
+      };
       console.error('[Orders] Release error:', error);
-      return res
-        .status(errObj.statusCode || 500)
-        .json({ error: errObj.statusCode ? errObj.message : 'Internal server error' });
+      return res.status(errObj.statusCode || 500).json({
+        error: errObj.statusCode ? errObj.message : 'Internal server error',
+        ...(errObj.statusCode && errObj.code ? { code: errObj.code } : {}),
+        ...(errObj.statusCode && errObj.diagnosticCode
+          ? { display_code: errObj.diagnosticCode }
+          : {}),
+      });
     }
   }),
 );
@@ -3412,6 +3428,8 @@ router.post(
           );
           if (replayResponse) return { replayResponse };
         }
+
+        requireOpenSession(db, idempotencyUserId);
 
         assertScheduledOrderUnpaidForEdit(db, req.params.id as string, currentOrder);
 
@@ -3645,6 +3663,7 @@ router.post(
           message,
         ),
         ...(error.code ? { code: error.code } : {}),
+        ...(error.statusCode && error.diagnosticCode ? { display_code: error.diagnosticCode } : {}),
       });
     }
   },

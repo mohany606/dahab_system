@@ -33,6 +33,8 @@ export interface CheckoutStatusBanner {
   partial?: boolean;
   message: string;
   nextStep?: string | null;
+  actionLabel?: string;
+  onAction?: () => void;
   technicalDetails?: string | null;
   technicalDetailsLabel?: string;
   closeLabel?: string;
@@ -291,21 +293,36 @@ export function CheckoutPaymentStation({
                 </div>
               </div>
 
-              {statusBanner.technicalDetails ? (
+              {(statusBanner.actionLabel && statusBanner.onAction) ||
+              statusBanner.technicalDetails ? (
                 <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    aria-expanded={detailsOpen}
-                    onClick={() =>
-                      setDetailsToken(detailsOpen ? null : (statusBanner.technicalDetails ?? null))
-                    }
-                    className="ms-auto inline-flex items-center gap-0.5 rounded px-1.5 py-0 text-[11px] font-medium leading-tight underline-offset-2 hover:underline"
-                  >
-                    <span>{statusBanner.technicalDetailsLabel || 'Technical details'}</span>
-                    <ChevronDown
-                      className={cn('h-3 w-3 transition-transform', detailsOpen && 'rotate-180')}
-                    />
-                  </button>
+                  {statusBanner.actionLabel && statusBanner.onAction ? (
+                    <button
+                      type="button"
+                      data-testid="checkout-status-action-btn"
+                      onClick={statusBanner.onAction}
+                      className="inline-flex items-center gap-1 rounded bg-brand px-2 py-0.5 text-[11px] font-semibold leading-tight text-white hover:bg-brand-hover transition-colors"
+                    >
+                      {statusBanner.actionLabel}
+                    </button>
+                  ) : null}
+                  {statusBanner.technicalDetails ? (
+                    <button
+                      type="button"
+                      aria-expanded={detailsOpen}
+                      onClick={() =>
+                        setDetailsToken(
+                          detailsOpen ? null : (statusBanner.technicalDetails ?? null),
+                        )
+                      }
+                      className="ms-auto inline-flex items-center gap-0.5 rounded px-1.5 py-0 text-[11px] font-medium leading-tight underline-offset-2 hover:underline"
+                    >
+                      <span>{statusBanner.technicalDetailsLabel || 'Technical details'}</span>
+                      <ChevronDown
+                        className={cn('h-3 w-3 transition-transform', detailsOpen && 'rotate-180')}
+                      />
+                    </button>
+                  ) : null}
                 </div>
               ) : null}
             </>
