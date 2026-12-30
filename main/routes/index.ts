@@ -25,6 +25,7 @@ import { customerProfileRoutes } from './customer-profile';
 import { driveThroughRoutes } from './drive-through';
 import { orderTypeReportRoutes } from './order-type-report';
 import { staffRoutes } from './staff';
+import { tableStaffRoutes } from './table-staff';
 import { settingsRoutes } from './settings';
 import { diagnosticsPromptRoutes } from './diagnostics-prompt';
 import { freeCompSettingsRoutes, requireFreeCompEnabled } from './free-comp-settings';
@@ -164,6 +165,7 @@ export function registerRoutes(app: Express): void {
   app.use('/api/drive-through', driveThroughRoutes);
   app.use('/api/staff', staffRoutes); // users with POS roles
   app.use('/api/users', staffRoutes); // same router, dual-mounted
+  app.use('/api/table-staff', tableStaffRoutes);
   // Registered before the settings wildcard, which would otherwise swallow it.
   app.use('/api/settings/diagnostics-prompt', diagnosticsPromptRoutes);
   app.use('/api/settings/free-comp', freeCompSettingsRoutes);

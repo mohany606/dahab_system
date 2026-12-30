@@ -167,6 +167,7 @@ export const ORDER_TYPE_KEYS = {
   delivery: 'delivery',
   online: 'online',
   drive_through: 'driveThrough',
+  table: 'table',
 } as const satisfies Record<Order['type'], OrdersKey>;
 interface OrderCardProps {
   order: Order;
@@ -361,6 +362,8 @@ export function OrderCard({
         return <Truck size={13} className="shrink-0 text-muted-foreground" />;
       case 'online':
         return <Globe size={13} className="shrink-0 text-muted-foreground" />;
+      case 'table':
+        return <User size={13} className="shrink-0 text-muted-foreground" />;
       default:
         return <ShoppingBag size={13} className="shrink-0 text-muted-foreground" />;
     }
@@ -505,6 +508,15 @@ export function OrderCard({
             {order.table && (
               <span className="font-medium text-orange-600 dark:text-orange-400 bg-orange-50 dark:bg-orange-950/40 px-2 py-0.5 rounded-md">
                 {order.table.name}
+              </span>
+            )}
+            {order.table_staff_name && (
+              <span
+                data-testid="order-card-table-staff"
+                className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-md"
+              >
+                <User size={11} className="shrink-0" />
+                {order.table_staff_name}
               </span>
             )}
 

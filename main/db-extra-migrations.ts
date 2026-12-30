@@ -276,3 +276,40 @@ export function migration150(getDb: () => Database.Database): Entry[] {
     },
   ];
 }
+
+/** Migration 151: table_staff directory and per-order table staff attribution/snapshot. */
+export function tableStaffSchema(db: Database.Database): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS table_staff (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      phone TEXT DEFAULT NULL,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_table_staff_active_name ON table_staff(is_active, name);
+  `);
+  const columns = db.prepare('PRAGMA table_info(orders)').all() as Array<{ name: string }>;
+  if (!columns.some((column) => column.name === 'table_staff_id')) {
+    db.exec(
+      'ALTER TABLE orders ADD COLUMN table_staff_id TEXT DEFAULT NULL REFERENCES table_staff(id)',
+    );
+  }
+  if (!columns.some((column) => column.name === 'table_staff_name')) {
+    db.exec('ALTER TABLE orders ADD COLUMN table_staff_name TEXT DEFAULT NULL');
+  }
+  db.exec(
+    'CREATE INDEX IF NOT EXISTS idx_orders_table_staff_created ON orders(table_staff_id, created_at)',
+  );
+}
+
+export function migration151(getDb: () => Database.Database): Entry[] {
+  return [
+    {
+      version: 151,
+      name: 'add_table_staff_and_order_table_staff',
+      up: () => tableStaffSchema(getDb()),
+    },
+  ];
+}

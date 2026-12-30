@@ -1401,7 +1401,9 @@
     "bdListTitle": "ఈ వారం పుట్టినరోజులు",
     "bdPerkLabel": "పుట్టినరోజు పాయింట్ల గుణకం",
     "bdPerkHelp": "కస్టమర్ పుట్టినరోజున వచ్చే లాయల్టీ పాయింట్లు దీనితో గుణించబడతాయి. 1 అంటే ఆఫ్.",
-    "orderTypesTitle": "రకం వారీగా ఆర్డర్లు"
+    "orderTypesTitle": "రకం వారీగా ఆర్డర్లు",
+    "orderTypeTable": "Table",
+    "tableStaff": "Table Staff"
   },
   "printTest": {
     "amt": "మొత్తం",

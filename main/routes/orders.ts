@@ -847,6 +847,7 @@ router.get(
         }
         const udfClause = `(
         orders_search_contains(orders.order_number, ?)
+        OR (orders.table_staff_name IS NOT NULL AND orders_search_contains(orders.table_staff_name, ?))
         OR EXISTS (
           SELECT 1 FROM customers AS search_customer
           WHERE search_customer.id = orders.customer_id
@@ -870,6 +871,7 @@ router.get(
             // full orders scan while preserving full parity across phone formats.
             candidateClause = `(
               orders.id IN (SELECT rowid FROM orders_search_fts WHERE orders_search_fts MATCH ?)
+              OR (orders.table_staff_name IS NOT NULL AND orders_search_contains(orders.table_staff_name, ?))
               OR orders.customer_id IN (
                 SELECT id FROM customers
                 WHERE (phone_digits IS NOT NULL AND orders_search_digits_contains(phone_digits, ?))
@@ -878,25 +880,26 @@ router.get(
               )
               OR (orders.delivery_phone IS NOT NULL AND orders_search_digits_contains(orders.delivery_phone, ?))
             )`;
-            candidateParams.push(ftsSearch, phoneDigits, phoneDigits, search, phoneDigits);
+            candidateParams.push(ftsSearch, search, phoneDigits, phoneDigits, search, phoneDigits);
           } else {
             candidateClause = `(
               orders.id IN (SELECT rowid FROM orders_search_fts WHERE orders_search_fts MATCH ?)
+              OR (orders.table_staff_name IS NOT NULL AND orders_search_contains(orders.table_staff_name, ?))
               OR orders.customer_id IN (
                 SELECT id FROM customers WHERE rowid IN (
                   SELECT rowid FROM customers_search_fts WHERE customers_search_fts MATCH ?
                 )
               )
             )`;
-            candidateParams.push(ftsSearch, ftsSearch);
+            candidateParams.push(ftsSearch, search, ftsSearch);
           }
 
           wheres.push(`(${candidateClause} AND ${udfClause})`);
-          params.push(...candidateParams, search, search);
+          params.push(...candidateParams, search, search, search);
           if (isPhoneSearch) params.push(phoneDigits, phoneDigits, phoneDigits);
         } else {
           wheres.push(udfClause);
-          params.push(search, search);
+          params.push(search, search, search);
           if (isPhoneSearch) params.push(phoneDigits, phoneDigits, phoneDigits);
         }
       }
@@ -931,6 +934,16 @@ router.get(
         if (req.query.table_id) {
           wheres.push('orders.table_id = ?');
           params.push(req.query.table_id);
+        }
+      }
+      if (req.query.table_staff_id !== undefined) {
+        if (typeof req.query.table_staff_id !== 'string') {
+          return res.status(400).json({ error: 'table_staff_id must be a single string value' });
+        }
+        const tableStaffFilter = req.query.table_staff_id.trim();
+        if (tableStaffFilter) {
+          wheres.push('orders.table_staff_id = ?');
+          params.push(tableStaffFilter);
         }
       }
       // Cursor pagination: `before` / `after` are ORDER BY keys (created_at),
@@ -1826,6 +1839,8 @@ router.get(
           o.type,
           o.table_id,
           t.number AS table_name,
+          o.table_staff_id,
+          o.table_staff_name,
           o.customer_id,
           c.name AS customer_name,
           c.phone AS customer_phone,
@@ -1858,8 +1873,8 @@ router.get(
 
       if (search) {
         const searchPattern = `%${search.replace(/[\\%_]/g, '\\$&')}%`;
-        sql += ` AND (o.order_number LIKE ? ESCAPE '\\' OR t.number LIKE ? ESCAPE '\\' OR c.name LIKE ? ESCAPE '\\' OR c.phone LIKE ? ESCAPE '\\')`;
-        params.push(searchPattern, searchPattern, searchPattern, searchPattern);
+        sql += ` AND (o.order_number LIKE ? ESCAPE '\\' OR t.number LIKE ? ESCAPE '\\' OR c.name LIKE ? ESCAPE '\\' OR c.phone LIKE ? ESCAPE '\\' OR o.table_staff_name LIKE ? ESCAPE '\\')`;
+        params.push(searchPattern, searchPattern, searchPattern, searchPattern, searchPattern);
       }
 
       if (cursor) {
@@ -2036,6 +2051,7 @@ router.post(
       const body = req.body || {};
       const {
         table_id,
+        table_staff_id,
         customer_id,
         type,
         guest_count,
@@ -2112,7 +2128,7 @@ router.post(
           .json(
             orderRefusal(
               req,
-              'Valid type is required (dine_in, takeaway, delivery, online, drive_through)',
+              'Valid type is required (dine_in, takeaway, delivery, online, drive_through, table)',
               'invalid_type',
             ),
           );
@@ -2151,7 +2167,7 @@ router.post(
           .json(
             orderRefusal(
               req,
-              'Multi-counter payment flow is only supported for takeaway, dine-in and drive-through orders',
+              'Multi-counter payment flow is only supported for takeaway, dine-in, drive-through and table orders',
               'dispatch_policy_unsupported',
             ),
           );
@@ -2299,6 +2315,38 @@ router.post(
         (req as Request & { internalInvocation?: boolean }).internalInvocation === true;
       const deliveryNote =
         isDelivery && typeof delivery_note === 'string' ? delivery_note.trim() || null : null;
+      if (
+        table_staff_id !== undefined &&
+        table_staff_id !== null &&
+        typeof table_staff_id !== 'string'
+      ) {
+        return res.status(400).json({
+          ...orderRefusal(req, 'table_staff_id must be a string', 'invalid_table_staff'),
+          code: 'invalid_table_staff',
+        });
+      }
+      const normalizedTableStaffId =
+        typeof table_staff_id === 'string' ? table_staff_id.trim() || null : null;
+      if (type === 'table' && !normalizedTableStaffId) {
+        return res.status(400).json({
+          ...orderRefusal(
+            req,
+            'A table staff member is required for table orders',
+            'table_staff_required',
+          ),
+          code: 'table_staff_required',
+        });
+      }
+      if (type !== 'table' && normalizedTableStaffId) {
+        return res.status(400).json({
+          ...orderRefusal(
+            req,
+            'table_staff_id is only allowed for table orders',
+            'invalid_table_staff',
+          ),
+          code: 'invalid_table_staff',
+        });
+      }
       const onlinePlatform =
         typeof online_platform === 'string' ? online_platform.trim().slice(0, 100) : null;
       const externalOrderId =
@@ -2578,6 +2626,27 @@ router.post(
         }
         const orderTableId = tableRow?.id ?? null;
 
+        let orderTableStaffId: string | null = null;
+        let orderTableStaffName: string | null = null;
+        if (type === 'table') {
+          const tableStaffRow = normalizedTableStaffId
+            ? (db
+                .prepare('SELECT id, name, is_active FROM table_staff WHERE id = ?')
+                .get(normalizedTableStaffId) as
+                | { id: string; name: string; is_active: number }
+                | undefined)
+            : undefined;
+          if (!tableStaffRow || Number(tableStaffRow.is_active) !== 1) {
+            throw Object.assign(new Error('Selected table staff member is invalid or inactive'), {
+              statusCode: 400,
+              code: 'invalid_table_staff',
+              diagnosticCode: 'invalid_table_staff',
+            });
+          }
+          orderTableStaffId = tableStaffRow.id;
+          orderTableStaffName = tableStaffRow.name;
+        }
+
         let validCustomer: { id: string; address: string | null; phone: string | null } | undefined;
         if (normalizedCustomerId) {
           validCustomer = db
@@ -2633,17 +2702,19 @@ router.post(
 
         const orderResult = db
           .prepare(`
-        INSERT INTO orders (order_number, table_id, customer_id, user_id, type, delivery_address, delivery_phone, expected_payment_method, expected_payment_method_id, delivery_note, guest_count, special_instructions,
+        INSERT INTO orders (order_number, table_id, table_staff_id, table_staff_name, customer_id, user_id, type, delivery_address, delivery_phone, expected_payment_method, expected_payment_method_id, delivery_note, guest_count, special_instructions,
           packaging_charge, delivery_charge, packaging_tax_category_id, delivery_tax_category_id,
           service_charge, service_charge_tax_category_id, online_platform, external_order_id,
           scheduled_for, release_status, released_at, release_blocked_reason,
           checkout_stage, dispatch_policy,
           status, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, 'pending', ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, 'pending', ?, ?)
       `)
           .run(
             orderNumber,
             orderTableId,
+            orderTableStaffId,
+            orderTableStaffName,
             orderCustomerId,
             authenticatedUserId,
             type,

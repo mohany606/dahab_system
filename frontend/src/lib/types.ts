@@ -216,7 +216,9 @@ export interface Order {
   expected_payment_method_id?: number | null;
   /** Courier-only note, printed on the delivery slip. */
   delivery_note?: string | null;
-  type: 'dine_in' | 'takeaway' | 'delivery' | 'online' | 'drive_through';
+  type: 'dine_in' | 'takeaway' | 'delivery' | 'online' | 'drive_through' | 'table';
+  table_staff_id?: string | null;
+  table_staff_name?: string | null;
   status: 'pending' | 'preparing' | 'ready' | 'served' | 'completed' | 'cancelled';
   subtotal: number;
   tax_amount: number;
@@ -366,6 +368,15 @@ export interface Staff {
   role: string;
   has_pin?: boolean | number;
   is_active: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TableStaffMember {
+  id: string;
+  name: string;
+  phone?: string | null;
+  is_active: number | boolean;
   created_at: string;
   updated_at: string;
 }

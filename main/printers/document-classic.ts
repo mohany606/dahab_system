@@ -144,6 +144,7 @@ export function buildBillPrintData(
       orderNumber: safeLine(order?.order_number),
       createdAt: String(order?.created_at ?? ''),
       tableName: safeLine(order?.table?.name),
+      tableStaffName: safeLine(order?.table_staff_name),
       onlinePlatform: safeLine(order?.online_platform),
       externalOrderId: safeLine(order?.external_order_id),
       deliveryAddress: safeMultiline(resolvedContact.address),
@@ -754,6 +755,22 @@ export function renderBillDocumentToClassicLines(
           segment.sourceLines.main.push(
             block.table.label.primary.replace('{name}', block.table.name.text),
           );
+          segment.sourceControlLines.main.push(segment.main.at(-1) ?? '');
+        }
+        if (block.tableStaff) {
+          const staffLine = `${labelOf(block.tableStaff.label)}: ${block.tableStaff.name.text}`;
+          segment.main.push(
+            '{CENTER}{BOLD}' +
+              truncateShapedLine(
+                staffLine,
+                cols,
+                options.arabicShaping,
+                options.language,
+                options.capabilities,
+              ) +
+              '{/BOLD}{/CENTER}',
+          );
+          segment.sourceLines.main.push(staffLine);
           segment.sourceControlLines.main.push(segment.main.at(-1) ?? '');
         }
         segment.main.push(dash);

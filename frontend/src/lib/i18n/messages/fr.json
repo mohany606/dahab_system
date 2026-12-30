@@ -1401,7 +1401,9 @@
     "bdListTitle": "Anniversaires de la semaine",
     "bdPerkLabel": "Multiplicateur de points d’anniversaire",
     "bdPerkHelp": "Les points de fidélité gagnés le jour de l’anniversaire du client sont multipliés par cette valeur. 1 signifie désactivé.",
-    "orderTypesTitle": "Commandes par type"
+    "orderTypesTitle": "Commandes par type",
+    "orderTypeTable": "Table",
+    "tableStaff": "Table Staff"
   },
   "printTest": {
     "amt": "Montant",

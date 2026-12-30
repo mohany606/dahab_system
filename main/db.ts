@@ -10816,6 +10816,7 @@ export const MIGRATIONS: { version: number; name: string; up: () => void }[] = [
   ...extra.migration148(() => db),
   ...extra.migration149(() => db),
   ...extra.migration150(() => db),
+  ...extra.migration151(() => db),
 ];
 
 /** Hosted-checkout attempts, deduped provider events, and owner-configured Manual-confirm methods. */
@@ -11426,6 +11427,15 @@ function createSchema(): void {
       reservation_customer_id TEXT REFERENCES customers(id) ON DELETE SET NULL
     );
 
+    CREATE TABLE IF NOT EXISTS table_staff (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      phone TEXT DEFAULT NULL,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS customers (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -11466,6 +11476,8 @@ function createSchema(): void {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       order_number TEXT UNIQUE NOT NULL,
       table_id TEXT,
+      table_staff_id TEXT DEFAULT NULL REFERENCES table_staff(id),
+      table_staff_name TEXT DEFAULT NULL,
       customer_id TEXT,
       user_id TEXT,
       type TEXT DEFAULT 'takeaway',
@@ -11705,6 +11717,7 @@ function createSchema(): void {
     CREATE INDEX IF NOT EXISTS idx_orders_status     ON orders(status);
     CREATE INDEX IF NOT EXISTS idx_orders_created    ON orders(created_at);
     CREATE INDEX IF NOT EXISTS idx_orders_user       ON orders(user_id);
+    CREATE INDEX IF NOT EXISTS idx_table_staff_active_name ON table_staff(is_active, name);
     CREATE INDEX IF NOT EXISTS idx_order_items_order ON order_items(order_id);
     CREATE INDEX IF NOT EXISTS idx_bills_order       ON bills(order_id);
     CREATE INDEX IF NOT EXISTS idx_country_pack_versions_pack ON country_pack_versions(pack_id);
@@ -12801,6 +12814,8 @@ export function projectKdsOrder(order: any, restricted: boolean): any {
     'scheduled_for',
     'table_name',
     'table_number',
+    'table_staff_id',
+    'table_staff_name',
     'floor',
     'section',
   ];

@@ -151,6 +151,7 @@ export function resolveEffectiveDeliveryContact(cartState: DeliveryContactState)
 
 export interface CartStateForFingerprint extends DeliveryContactState {
   tableId: string | null;
+  tableStaffId?: string | null;
   customerId: number | string | null;
   guestCount: number;
   orderNotes?: string | null;
@@ -170,7 +171,7 @@ export function buildCartFingerprintFromState(
   orderItems: OrderItemPayload[] = cartState.items.map(cartItemToOrderItem),
 ): string {
   return JSON.stringify({
-    table_id: cartState.tableId,
+    table_id: cartState.orderType === 'table' ? null : cartState.tableId,
     customer_id: cartState.customerId,
     ...orderTypeFields(cartState),
     guest_count: cartState.guestCount,

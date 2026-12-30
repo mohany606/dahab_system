@@ -1401,7 +1401,9 @@
     "bdListTitle": "Siku za kuzaliwa wiki hii",
     "bdPerkLabel": "Kigawe cha pointi za siku ya kuzaliwa",
     "bdPerkHelp": "Pointi za uaminifu zinazopatikana siku ya kuzaliwa ya mteja huzidishwa kwa nambari hii. 1 inamaanisha imezimwa.",
-    "orderTypesTitle": "Oda kwa aina"
+    "orderTypesTitle": "Oda kwa aina",
+    "orderTypeTable": "Table",
+    "tableStaff": "Table Staff"
   },
   "printTest": {
     "amt": "Kiasi",

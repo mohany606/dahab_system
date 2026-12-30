@@ -425,6 +425,7 @@ const ORDER_TYPE_KEYS = {
   delivery: 'delivery',
   online: 'online',
   drive_through: 'driveThrough',
+  table: 'table',
 } as const satisfies Record<Order['type'], OrdersKey>;
 
 function HistoryOrderCard({
@@ -471,6 +472,8 @@ function HistoryOrderCard({
         <p className="text-sm text-muted-foreground">
           {tOrders(ORDER_TYPE_KEYS[order.type])}
           {order.table && ` · ${tOrders('tableAt', { name: order.table.name })}`}
+          {order.table_staff_name &&
+            ` · ${tOrders('tableStaffLabel', { name: order.table_staff_name })}`}
           {order.guest_count ? ` · ${tOrders('guestCount', { count: order.guest_count })}` : ''}
         </p>
       </CardHeader>

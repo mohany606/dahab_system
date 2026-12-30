@@ -1401,7 +1401,9 @@
     "bdListTitle": "Дні народження цього тижня",
     "bdPerkLabel": "Множник балів у день народження",
     "bdPerkHelp": "Бали лояльності, нараховані в день народження клієнта, множаться на це число. 1 — вимкнено.",
-    "orderTypesTitle": "Замовлення за типом"
+    "orderTypesTitle": "Замовлення за типом",
+    "orderTypeTable": "Table",
+    "tableStaff": "Table Staff"
   },
   "printTest": {
     "amt": "Сума",

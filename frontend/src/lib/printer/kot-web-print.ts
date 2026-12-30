@@ -114,6 +114,8 @@ function resolveOrderType(type: unknown, tr: (key: string) => string): string {
     delivery: 'pos.orderTypeDelivery',
     online: 'pos.orderTypeOnline',
     takeaway: 'pos.orderTypeTakeaway',
+    drive_through: 'pos.orderTypeDriveThrough',
+    table: 'pos.orderTypeTable',
   };
   const normalized = String(type ?? '').trim();
   const key = keys[normalized];
@@ -255,6 +257,7 @@ export function generateKotHtml(order: Order, opts: KotWebPrintOptions = {}): st
       <p style="margin:2px 0;font-weight:bold;">${formatOrderNumberLabel(tr('pos.orderNumber'), orderNumber, base)}</p>
       ${order.table?.name ? `<p style="margin:2px 0;">${escapeHtml(labelWithoutPlaceholder(tr('pos.tableLabel')))}: ${directionalValue(directionalText(String(order.table.name), base), base)}</p>` : ''}
       ${orderType ? `<p style="margin:2px 0;">${escapeHtml(tr('print.kot.type'))}: ${escapeHtml(orderType)}</p>` : ''}
+      ${order.table_staff_name?.trim() ? `<p style="margin:2px 0;font-weight:bold;">${escapeHtml(tr('pos.tableStaff'))}: ${directionalValue(directionalText(String(order.table_staff_name).trim(), base), base)}</p>` : ''}
       ${order.customer?.name ? `<p style="margin:2px 0;">${escapeHtml(tr('pos.customer'))}: ${directionalValue(directionalText(String(order.customer.name), base), base)}</p>` : ''}
       <p style="margin:2px 0;">${escapeHtml(`${tr('print.time')}: ${formatTime(createdAt, locale, timezone ? { timeZone: timezone } : undefined)}`)}</p>
       ${orderNotes ? `<p style="margin:${padding} 0 2px 0;font-weight:bold;">!! ${escapeHtml(tr('print.note'))}: ${directionalValue(directionalText(orderNotes, base), base)}</p>` : ''}

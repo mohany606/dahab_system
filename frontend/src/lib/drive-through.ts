@@ -35,8 +35,19 @@ export const VEHICLE_COLOURS = [
   'green',
 ] as const;
 
-/** Spread into an order payload: sets `type` and, for drive-through only, the optional snapshot. */
-export function orderTypeFields(cart: { orderType: string; driveThrough?: DriveThroughDraft }) {
+/** Spread into an order payload: sets `type`, table staff id for table orders, and drive-through snapshot. */
+export function orderTypeFields(cart: {
+  orderType: string;
+  driveThrough?: DriveThroughDraft;
+  tableStaffId?: string | null;
+}) {
+  if (cart.orderType === 'table') {
+    const trimmedStaffId = cart.tableStaffId?.trim();
+    return {
+      type: cart.orderType,
+      ...(trimmedStaffId ? { table_staff_id: trimmedStaffId } : {}),
+    };
+  }
   if (cart.orderType !== 'drive_through' || !cart.driveThrough) return { type: cart.orderType };
   const entries = Object.entries(cart.driveThrough).filter(([, v]) => v.trim() !== '');
   return { type: cart.orderType, drive_through: Object.fromEntries(entries) };

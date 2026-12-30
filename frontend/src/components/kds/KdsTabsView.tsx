@@ -127,6 +127,11 @@ export function KdsTabsView({ orders, updating, updateItemStatus }: KdsTabsViewP
                   {order.table?.name && (
                     <Badge variant="secondary">{t('tableLabel', { name: order.table.name })}</Badge>
                   )}
+                  {order.table_staff_name && (
+                    <Badge variant="secondary" data-testid="kds-table-staff-badge">
+                      {order.table_staff_name}
+                    </Badge>
+                  )}
                 </div>
                 <div className="flex items-center gap-1 text-sm text-slate-700 dark:text-slate-300 font-mono shrink-0">
                   <Clock size={12} />

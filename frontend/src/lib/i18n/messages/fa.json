@@ -1401,7 +1401,9 @@
     "bdListTitle": "تولدهای این هفته",
     "bdPerkLabel": "ضریب امتیاز تولد",
     "bdPerkHelp": "امتیازهای وفاداری کسب‌شده در روز تولد مشتری در این عدد ضرب می‌شوند. مقدار ۱ یعنی خاموش.",
-    "orderTypesTitle": "سفارش‌ها بر اساس نوع"
+    "orderTypesTitle": "سفارش‌ها بر اساس نوع",
+    "orderTypeTable": "Table",
+    "tableStaff": "Table Staff"
   },
   "printTest": {
     "amt": "مبلغ",

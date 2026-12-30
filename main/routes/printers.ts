@@ -1950,6 +1950,7 @@ router.post(
           type: order.type,
           table_id: order.table_id,
           table_name: tableName,
+          table_staff_name: order.table_staff_name ?? null,
           total: ticketTotal,
           created_at: order.created_at,
           scheduled_for: order.scheduled_for,

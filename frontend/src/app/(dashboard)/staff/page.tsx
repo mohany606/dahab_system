@@ -5,8 +5,8 @@ import axios from 'axios';
 import api from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import toast from 'react-hot-toast';
-import { Plus, X, Edit, RotateCcw, Eye, EyeOff, KeyRound } from 'lucide-react';
-import type { Staff } from '@/lib/types';
+import { Plus, X, Edit, RotateCcw, Eye, EyeOff, KeyRound, Users } from 'lucide-react';
+import type { Staff, TableStaffMember } from '@/lib/types';
 import { useTranslations, type AppConfig } from 'use-intl';
 import { useAuthStore } from '@/store/auth';
 import { PermissionMatrix } from '@/components/settings/PermissionMatrix';
@@ -53,8 +53,15 @@ export default function StaffPage() {
   const canManagePermissions = tenantCan(currentTenant, 'authorization.manage');
   const canManageStaff = tenantCan(currentTenant, 'staff.operational.manage');
   const canManagePrivilegedStaff = tenantCan(currentTenant, 'staff.privileged.manage');
+  const canManageTableStaff = canManageStaff || canManagePrivilegedStaff;
   const canResetCredentials = tenantCan(currentTenant, 'staff.credentials.reset');
   const [staff, setStaff] = useState<Staff[]>([]);
+  const [tableStaff, setTableStaff] = useState<TableStaffMember[]>([]);
+  const [tableStaffLoading, setTableStaffLoading] = useState(true);
+  const [showTableStaffForm, setShowTableStaffForm] = useState(false);
+  const [editingTableStaff, setEditingTableStaff] = useState<TableStaffMember | null>(null);
+  const [tableStaffForm, setTableStaffForm] = useState({ name: '', phone: '' });
+  const [savingTableStaff, setSavingTableStaff] = useState(false);
   const [kitchenStations, setKitchenStations] = useState<{ id: string; name: string }[]>([]);
   const [kdsEnabled, setKdsEnabled] = useState(true);
   const [, setLoading] = useState(true);
@@ -88,6 +95,9 @@ export default function StaffPage() {
   const formTriggerRef = useRef<HTMLElement | null>(null);
   const resetPwTriggerRef = useRef<HTMLElement | null>(null);
   const resetPinTriggerRef = useRef<HTMLElement | null>(null);
+  const addTableStaffTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const editTableStaffTriggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const tableStaffFormTriggerRef = useRef<HTMLElement | null>(null);
 
   const fetchStaff = async () => {
     try {
@@ -100,12 +110,28 @@ export default function StaffPage() {
     }
   };
 
+  const fetchTableStaff = async () => {
+    try {
+      const { data } = await api.get('/table-staff');
+      setTableStaff(data.tableStaff || []);
+    } catch {
+      toast.error(t('tableStaffLoadFailed'));
+    } finally {
+      setTableStaffLoading(false);
+    }
+  };
+
   useEffect(() => {
     api
       .get(canManagePermissions ? '/authorization/users' : '/staff')
       .then(({ data }) => setStaff(data.staff || data.users || []))
       .catch(() => toast.error(t('failedToLoad')))
       .finally(() => setLoading(false));
+    api
+      .get('/table-staff')
+      .then(({ data }) => setTableStaff(data.tableStaff || []))
+      .catch(() => toast.error(t('tableStaffLoadFailed')))
+      .finally(() => setTableStaffLoading(false));
     api
       .get('/kitchen-stations')
       .then(({ data }) => setKitchenStations(data.kitchenStations || []))
@@ -293,17 +319,79 @@ export default function StaffPage() {
     resetPinTriggerRef.current?.focus();
   };
 
+  const openAddTableStaff = (e?: React.MouseEvent<HTMLButtonElement>) => {
+    tableStaffFormTriggerRef.current = e?.currentTarget ?? addTableStaffTriggerRef.current;
+    setEditingTableStaff(null);
+    setTableStaffForm({ name: '', phone: '' });
+    setShowTableStaffForm(true);
+  };
+
+  const openEditTableStaff = (
+    member: TableStaffMember,
+    e?: React.MouseEvent<HTMLButtonElement>,
+  ) => {
+    tableStaffFormTriggerRef.current =
+      e?.currentTarget ?? editTableStaffTriggerRefs.current[member.id] ?? null;
+    setEditingTableStaff(member);
+    setTableStaffForm({ name: member.name, phone: member.phone || '' });
+    setShowTableStaffForm(true);
+  };
+
+  const closeTableStaffForm = () => {
+    setShowTableStaffForm(false);
+    setEditingTableStaff(null);
+    tableStaffFormTriggerRef.current?.focus();
+  };
+
+  const handleSaveTableStaff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedName = tableStaffForm.name.trim();
+    if (!trimmedName || savingTableStaff) return;
+    setSavingTableStaff(true);
+    try {
+      const payload = {
+        name: trimmedName,
+        phone: tableStaffForm.phone.trim() || null,
+      };
+      if (editingTableStaff) {
+        await api.put(`/table-staff/${editingTableStaff.id}`, payload);
+        toast.success(t('tableStaffUpdated'));
+      } else {
+        await api.post('/table-staff', payload);
+        toast.success(t('tableStaffAdded'));
+      }
+      closeTableStaffForm();
+      await fetchTableStaff();
+    } catch (error: unknown) {
+      toast.error(extractErrorMessage(error, t('failedToSave')));
+    } finally {
+      setSavingTableStaff(false);
+    }
+  };
+
+  const toggleTableStaffActive = async (member: TableStaffMember) => {
+    const active = Boolean(member.is_active);
+    try {
+      await api.post(`/table-staff/${member.id}/${active ? 'deactivate' : 'reactivate'}`);
+      toast.success(active ? t('tableStaffDeactivated') : t('tableStaffReactivated'));
+      await fetchTableStaff();
+    } catch (error: unknown) {
+      toast.error(extractErrorMessage(error, t('failedToUpdate')));
+    }
+  };
+
   useEffect(() => {
-    if (!showForm && !showResetPw && !showResetPin) return;
+    if (!showForm && !showResetPw && !showResetPin && !showTableStaffForm) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (showForm) closeForm();
       if (showResetPw) closeResetPassword();
       if (showResetPin) closeResetPin();
+      if (showTableStaffForm) closeTableStaffForm();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [showForm, showResetPw, showResetPin]);
+  }, [showForm, showResetPw, showResetPin, showTableStaffForm]);
 
   const toggleActive = async (s: Staff) => {
     try {
@@ -418,6 +506,99 @@ export default function StaffPage() {
         <p className="text-center text-muted-foreground py-12">{t('empty')}</p>
       )}
 
+      <section data-testid="table-staff-section" className="mt-10 pt-8 border-t border-border">
+        <div className="flex flex-wrap justify-between items-start gap-4 mb-5">
+          <div>
+            <h2 className="text-xl font-bold text-foreground flex items-center gap-2">
+              <Users size={20} className="text-brand" />
+              {t('tableStaff')}
+            </h2>
+            <p className="text-sm text-muted-foreground mt-1">{t('tableStaffSubtitle')}</p>
+          </div>
+          {canManageTableStaff && (
+            <Button
+              ref={addTableStaffTriggerRef}
+              data-testid="add-table-staff-btn"
+              onClick={openAddTableStaff}
+            >
+              <Plus size={16} className="me-1" /> {t('addTableStaff')}
+            </Button>
+          )}
+        </div>
+
+        {tableStaffLoading ? (
+          <p className="text-sm text-muted-foreground py-6">{tCommon('loading')}</p>
+        ) : tableStaff.length === 0 ? (
+          <div className="bg-card rounded-xl border border-dashed border-border p-8 text-center">
+            <p className="text-sm text-muted-foreground">{t('noTableStaffYet')}</p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {tableStaff.map((member) => {
+              const active = Boolean(member.is_active);
+              return (
+                <div
+                  key={member.id}
+                  data-testid={`table-staff-row-${member.id}`}
+                  className={`bg-card rounded-xl p-5 border ${active ? 'border-border' : 'border-border opacity-60'}`}
+                >
+                  <div className="flex justify-between items-start gap-3 mb-3">
+                    <div className="min-w-0">
+                      <p className="font-bold text-foreground truncate">{member.name}</p>
+                      {member.phone && (
+                        <p className="text-xs text-muted-foreground mt-0.5" dir="ltr">
+                          {member.phone}
+                        </p>
+                      )}
+                    </div>
+                    <span
+                      className={`shrink-0 inline-block px-2.5 py-0.5 rounded-full text-xs font-medium ${
+                        active
+                          ? 'bg-green-100 text-green-800 dark:bg-emerald-500/15 dark:text-emerald-300'
+                          : 'bg-muted text-muted-foreground'
+                      }`}
+                    >
+                      {active ? tCommon('active') : tCommon('inactive')}
+                    </span>
+                  </div>
+                  {canManageTableStaff && (
+                    <div className="flex flex-wrap gap-2 mt-3">
+                      <Button
+                        ref={(el) => {
+                          editTableStaffTriggerRefs.current[member.id] = el;
+                        }}
+                        variant="outline"
+                        size="sm"
+                        onClick={(e) => openEditTableStaff(member, e)}
+                      >
+                        <Edit size={14} className="me-1" /> {tCommon('edit')}
+                      </Button>
+                      <HistoryButton
+                        entityType="table_staff"
+                        entityId={member.id}
+                        name={member.name}
+                      />
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => void toggleTableStaffActive(member)}
+                        className={
+                          active
+                            ? 'text-red-500 hover:text-red-700 hover:bg-red-50 dark:text-red-400 dark:hover:text-red-300 dark:hover:bg-red-950/40'
+                            : 'text-green-500 hover:text-green-700 hover:bg-green-50 dark:text-emerald-400 dark:hover:text-emerald-300 dark:hover:bg-emerald-950/40'
+                        }
+                      >
+                        {active ? t('deactivate') : t('reactivate')}
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
       <RemovalDialog
         target={removal}
         onClose={() => setRemoval(null)}
@@ -426,6 +607,59 @@ export default function StaffPage() {
 
       {canManagePermissions && <PermissionMatrix staff={staff} />}
       {canManagePermissions && <PermissionAuditLog staff={staff} />}
+
+      {showTableStaffForm && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="table-staff-modal-title"
+            className="bg-card rounded-2xl p-6 w-full max-w-sm"
+          >
+            <div className="flex justify-between items-center mb-4">
+              <h2 id="table-staff-modal-title" className="text-lg font-bold">
+                {editingTableStaff ? t('editTableStaff') : t('addTableStaff')}
+              </h2>
+              <button type="button" onClick={closeTableStaffForm} aria-label={tCommon('close')}>
+                <X size={20} className="text-gray-400" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveTableStaff} className="space-y-4">
+              <input
+                type="text"
+                data-testid="table-staff-name-input"
+                placeholder={t('tableStaffName')}
+                value={tableStaffForm.name}
+                onChange={(e) => setTableStaffForm({ ...tableStaffForm, name: e.target.value })}
+                className="w-full px-3 py-2 border rounded-lg outline-none focus:ring-2 focus:ring-brand"
+                maxLength={100}
+                autoFocus
+                required
+              />
+              <input
+                type="tel"
+                placeholder={t('tableStaffPhoneOptional')}
+                value={tableStaffForm.phone}
+                onChange={(e) => setTableStaffForm({ ...tableStaffForm, phone: e.target.value })}
+                className="w-full px-3 py-2 border rounded-lg outline-none focus:ring-2 focus:ring-brand"
+                maxLength={40}
+                dir="ltr"
+              />
+              <Button
+                type="submit"
+                disabled={savingTableStaff || !tableStaffForm.name.trim()}
+                className="w-full"
+              >
+                {savingTableStaff
+                  ? tCommon('saving')
+                  : editingTableStaff
+                    ? t('updateButton')
+                    : t('addTableStaff')}
+              </Button>
+            </form>
+          </div>
+        </div>
+      )}
 
       {showForm && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">

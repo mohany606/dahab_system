@@ -1401,7 +1401,9 @@
     "bdListTitle": "Ranakun haihuwa na wannan mako",
     "bdPerkLabel": "Ninkin maki a ranar haihuwa",
     "bdPerkHelp": "Makin amincewa da aka samu a ranar haihuwar abokin ciniki ana ninka shi da wannan. 1 yana nufin a kashe.",
-    "orderTypesTitle": "Oda bisa nau’i"
+    "orderTypesTitle": "Oda bisa nau’i",
+    "orderTypeTable": "Table",
+    "tableStaff": "Table Staff"
   },
   "printTest": {
     "amt": "Kuɗi",

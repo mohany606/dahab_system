@@ -13,4 +13,5 @@ export const ORDER_TYPE_LABEL_KEYS = {
   delivery: 'delivery',
   online: 'online',
   drive_through: 'driveThrough',
+  table: 'table',
 } as const satisfies Record<OrderType, OrdersKey>;

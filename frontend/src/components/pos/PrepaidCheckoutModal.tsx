@@ -134,7 +134,7 @@ const LOYALTY_REDEMPTION_RATE = 1;
 
 type PosKey = keyof AppConfig['Messages']['pos'];
 
-type OrderType = 'dine_in' | 'takeaway' | 'delivery' | 'online' | 'drive_through';
+type OrderType = 'dine_in' | 'takeaway' | 'delivery' | 'online' | 'drive_through' | 'table';
 
 const ORDER_TYPE_KEYS = {
   dine_in: 'orderTypeDineIn',
@@ -142,6 +142,7 @@ const ORDER_TYPE_KEYS = {
   delivery: 'orderTypeDelivery',
   online: 'orderTypeOnline',
   drive_through: 'orderTypeDriveThrough',
+  table: 'orderTypeTable',
 } as const satisfies Record<OrderType, PosKey>;
 // Built-in payment method label keys mapped to typed `pos` leaf keys.
 const BUILT_IN_PAYMENT_KEYS = {
@@ -1488,6 +1489,15 @@ export default function PrepaidCheckoutModal({
 
   const headerChips: CheckoutHeaderChipItem[] = [
     { key: 'type', label: t(ORDER_TYPE_KEYS[cart.orderType]), variant: 'brand' },
+    ...(cart.orderType === 'table' && cart.tableStaffName?.trim()
+      ? [
+          {
+            key: 'table_staff',
+            label: `${t('tableStaff')}: ${cart.tableStaffName.trim()}`,
+            variant: 'neutral' as const,
+          },
+        ]
+      : []),
     ...(cart.orderType === 'online' && cart.onlinePlatform?.trim()
       ? [{ key: 'platform', label: cart.onlinePlatform.trim(), variant: 'neutral' as const }]
       : []),

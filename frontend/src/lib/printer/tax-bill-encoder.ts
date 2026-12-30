@@ -389,6 +389,20 @@ export function buildTaxBillBytes(
       language,
     ).newline();
   }
+  if (typeof order?.table_staff_name === 'string' && order.table_staff_name.trim().length > 0) {
+    enc.bold(true);
+    safePrinterText(
+      enc,
+      `${labelFor('pos.tableStaff')}: ${order.table_staff_name.trim()}`,
+      warnings,
+      false,
+      arabicShaping,
+      undefined,
+      cols,
+      language,
+    );
+    enc.bold(false).newline();
+  }
   // The heading marks the block as the customer's details, so a bill that also
   // prints the store address cannot read as carrying a second business address.
   const deliveryAddress = deliveryContact?.address ?? String(order?.delivery_address ?? '').trim();

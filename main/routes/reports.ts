@@ -4,12 +4,15 @@ import { cloudSync } from '../services/cloud-sync';
 import { serializeOperationFailure } from '../lib/operation-failure';
 import Decimal from 'decimal.js';
 import {
+  attachEffectiveAddons,
   dayBoundsInTimezone,
   getDatabase,
   getSettingValue,
   localDateInTimezone,
   now,
   parseDbTimestamp,
+  parseItemJson,
+  parseRowJson,
   tenantBusinessDayStartTime,
 } from '../db';
 import { hasPermission, requirePermission } from '../services/authorization';
@@ -2165,6 +2168,286 @@ router.get(
         return res.status(400).json({ error: error.message });
       }
       console.error('[API] Customer sales export error:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  },
+);
+
+// ── Table Staff Reporting ────────────────────────────────────────────────────
+
+router.get('/table-staff', requirePermission('reports.view'), (req: Request, res: Response) => {
+  try {
+    const today = reportToday();
+    const startDate = reportDate(req.query.start_date, today);
+    const endDate = reportDate(req.query.end_date, startDate);
+    if (
+      (req.query.start_date !== undefined && reportDate(req.query.start_date, '') === '') ||
+      (req.query.end_date !== undefined && reportDate(req.query.end_date, '') === '')
+    ) {
+      return res.status(400).json({ error: 'start_date and end_date must use YYYY-MM-DD format' });
+    }
+    if (startDate > endDate) {
+      return res.status(400).json({ error: 'start_date cannot be after end_date' });
+    }
+
+    const db = getDatabase();
+    const [start] = reportDayBounds(startDate);
+    const [, end] = reportDayBounds(endDate);
+
+    const rows = db
+      .prepare(
+        `SELECT
+           o.id,
+           o.table_staff_id,
+           o.table_staff_name,
+           o.status,
+           o.total,
+           o.created_at,
+           ts.name AS current_staff_name,
+           ts.is_active AS staff_is_active,
+           COALESCE(
+             (SELECT SUM(b.paid_amount)
+              FROM bills b
+              WHERE b.order_id = o.id
+                AND COALESCE(b.payment_status, 'unpaid') != 'refunded'),
+             0
+           ) AS paid_amount
+         FROM orders o
+         LEFT JOIN table_staff ts ON ts.id = o.table_staff_id
+         WHERE o.type = 'table'
+           AND o.table_staff_id IS NOT NULL
+           AND o.created_at >= ?
+           AND o.created_at < ?
+         ORDER BY o.created_at DESC, o.id DESC`,
+      )
+      .all(start, end) as Array<{
+      id: number;
+      table_staff_id: string;
+      table_staff_name: string | null;
+      status: string;
+      total: number;
+      created_at: string;
+      current_staff_name: string | null;
+      staff_is_active: number | null;
+      paid_amount: number;
+    }>;
+
+    type StaffAccumulator = {
+      table_staff_id: string;
+      table_staff_name: string;
+      is_active: boolean;
+      order_count: number;
+      total_dec: Decimal;
+      paid_dec: Decimal;
+      cancelled_count: number;
+    };
+
+    const byStaff = new Map<string, StaffAccumulator>();
+    for (const row of rows) {
+      const staffId = String(row.table_staff_id);
+      const snapshotName =
+        (row.table_staff_name && row.table_staff_name.trim()) ||
+        (row.current_staff_name && row.current_staff_name.trim()) ||
+        'Unknown';
+      let acc = byStaff.get(staffId);
+      if (!acc) {
+        acc = {
+          table_staff_id: staffId,
+          table_staff_name: snapshotName,
+          is_active: Number(row.staff_is_active) === 1,
+          order_count: 0,
+          total_dec: new Decimal(0),
+          paid_dec: new Decimal(0),
+          cancelled_count: 0,
+        };
+        byStaff.set(staffId, acc);
+      }
+      if (row.status === 'cancelled') {
+        acc.cancelled_count += 1;
+      } else {
+        const orderTotal = new Decimal(Number(row.total) || 0);
+        const orderPaid = Decimal.min(orderTotal, new Decimal(Number(row.paid_amount) || 0));
+        acc.order_count += 1;
+        acc.total_dec = acc.total_dec.plus(orderTotal);
+        acc.paid_dec = acc.paid_dec.plus(Decimal.max(0, orderPaid));
+      }
+    }
+
+    const decimals = getCurrencyFractionDigits(getTenantCurrency());
+    const roundMoney = (d: Decimal) => Number(d.toDecimalPlaces(decimals).toNumber());
+
+    const staff = Array.from(byStaff.values())
+      .map((acc) => {
+        const unpaidDec = Decimal.max(0, acc.total_dec.minus(acc.paid_dec));
+        return {
+          table_staff_id: acc.table_staff_id,
+          table_staff_name: acc.table_staff_name,
+          is_active: acc.is_active,
+          order_count: acc.order_count,
+          total_amount: roundMoney(acc.total_dec),
+          paid_amount: roundMoney(acc.paid_dec),
+          unpaid_amount: roundMoney(unpaidDec),
+          cancelled_count: acc.cancelled_count,
+        };
+      })
+      .sort(
+        (a, b) =>
+          b.total_amount - a.total_amount ||
+          b.order_count - a.order_count ||
+          a.table_staff_name.localeCompare(b.table_staff_name),
+      );
+
+    let totalOrders = 0;
+    let totalAmountDec = new Decimal(0);
+    let totalPaidDec = new Decimal(0);
+    let totalCancelled = 0;
+    for (const acc of byStaff.values()) {
+      totalOrders += acc.order_count;
+      totalAmountDec = totalAmountDec.plus(acc.total_dec);
+      totalPaidDec = totalPaidDec.plus(acc.paid_dec);
+      totalCancelled += acc.cancelled_count;
+    }
+    const totalUnpaidDec = Decimal.max(0, totalAmountDec.minus(totalPaidDec));
+
+    res.json({
+      startDate,
+      endDate,
+      staff,
+      totals: {
+        order_count: totalOrders,
+        total_amount: roundMoney(totalAmountDec),
+        paid_amount: roundMoney(totalPaidDec),
+        unpaid_amount: roundMoney(totalUnpaidDec),
+        cancelled_count: totalCancelled,
+      },
+    });
+  } catch (error: unknown) {
+    res.locals.postHogError = error;
+    console.error('[API] Table staff report error:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+router.get(
+  '/table-staff/:staffId/orders',
+  requirePermission('reports.view'),
+  (req: Request, res: Response) => {
+    try {
+      const staffId = String(req.params.staffId || '').trim();
+      if (!staffId) {
+        return res.status(400).json({ error: 'staffId is required' });
+      }
+      const today = reportToday();
+      const startDate = reportDate(req.query.start_date, today);
+      const endDate = reportDate(req.query.end_date, startDate);
+      if (
+        (req.query.start_date !== undefined && reportDate(req.query.start_date, '') === '') ||
+        (req.query.end_date !== undefined && reportDate(req.query.end_date, '') === '')
+      ) {
+        return res
+          .status(400)
+          .json({ error: 'start_date and end_date must use YYYY-MM-DD format' });
+      }
+      if (startDate > endDate) {
+        return res.status(400).json({ error: 'start_date cannot be after end_date' });
+      }
+
+      const db = getDatabase();
+      const [start] = reportDayBounds(startDate);
+      const [, end] = reportDayBounds(endDate);
+
+      const staffRow = db
+        .prepare('SELECT id, name, phone, is_active FROM table_staff WHERE id = ?')
+        .get(staffId) as
+        | { id: string; name: string; phone: string | null; is_active: number }
+        | undefined;
+
+      const orderRows = db
+        .prepare(
+          `SELECT * FROM orders
+           WHERE type = 'table'
+             AND table_staff_id = ?
+             AND created_at >= ?
+             AND created_at < ?
+           ORDER BY created_at DESC, id DESC`,
+        )
+        .all(staffId, start, end)
+        .map(parseRowJson) as Array<Record<string, unknown> & { id: number }>;
+
+      const orderIds = orderRows.map((o) => o.id);
+      const itemsByOrder = new Map<number, unknown[]>();
+      const billsByOrder = new Map<number, Array<Record<string, unknown>>>();
+
+      if (orderIds.length > 0) {
+        const ph = orderIds.map(() => '?').join(',');
+        const rawItems = db
+          .prepare(`SELECT * FROM order_items WHERE order_id IN (${ph}) ORDER BY order_id, id`)
+          .all(...orderIds)
+          .map(parseItemJson);
+        const itemsWithAddons = attachEffectiveAddons(db, rawItems as any[]);
+        for (const item of itemsWithAddons) {
+          const oid = Number((item as { order_id: number }).order_id);
+          const list = itemsByOrder.get(oid) || [];
+          list.push(item);
+          itemsByOrder.set(oid, list);
+        }
+
+        const rawBills = db
+          .prepare(`SELECT * FROM bills WHERE order_id IN (${ph}) ORDER BY id ASC`)
+          .all(...orderIds)
+          .map(parseRowJson) as Array<Record<string, unknown>>;
+        for (const bill of rawBills) {
+          const oid = Number(bill.order_id);
+          const list = billsByOrder.get(oid) || [];
+          list.push(bill);
+          billsByOrder.set(oid, list);
+        }
+      }
+
+      const orders = orderRows.map((order) => {
+        const orderBills = billsByOrder.get(order.id) || [];
+        const primaryBill =
+          orderBills.find((b) => b.payment_status !== 'paid') || orderBills[0] || null;
+        return {
+          ...order,
+          items: itemsByOrder.get(order.id) || [],
+          bill: primaryBill,
+          bills: orderBills,
+        };
+      });
+
+      const firstSnapshotName =
+        (typeof orderRows[0]?.table_staff_name === 'string' &&
+          orderRows[0].table_staff_name.trim()) ||
+        null;
+
+      const staffMember = staffRow
+        ? {
+            id: staffRow.id,
+            name: firstSnapshotName || staffRow.name,
+            current_name: staffRow.name,
+            phone: staffRow.phone,
+            is_active: Number(staffRow.is_active) === 1,
+          }
+        : firstSnapshotName
+          ? {
+              id: staffId,
+              name: firstSnapshotName,
+              current_name: firstSnapshotName,
+              phone: null,
+              is_active: false,
+            }
+          : null;
+
+      res.json({
+        startDate,
+        endDate,
+        staffMember,
+        orders,
+      });
+    } catch (error: unknown) {
+      res.locals.postHogError = error;
+      console.error('[API] Table staff orders report error:', error);
       res.status(500).json({ error: 'Internal server error' });
     }
   },

@@ -7,7 +7,13 @@ import { onSessionBoundary } from './session-events';
 
 export { generateCartItemId, normalizeCartItems } from '@/lib/cart-identity';
 
-export type CartOrderType = 'dine_in' | 'takeaway' | 'delivery' | 'online' | 'drive_through';
+export type CartOrderType =
+  | 'dine_in'
+  | 'takeaway'
+  | 'delivery'
+  | 'online'
+  | 'drive_through'
+  | 'table';
 
 interface CartState {
   items: CartItem[];
@@ -15,6 +21,8 @@ interface CartState {
   addCount: number;
   orderType: CartOrderType;
   tableId: string | null;
+  tableStaffId: string | null;
+  tableStaffName: string | null;
   heldOrderId: string | null;
   customerId: number | string | null;
   customer: Customer | null;
@@ -71,6 +79,7 @@ interface CartState {
   ) => void;
   setOrderType: (type: CartState['orderType']) => void;
   setTableId: (id: string | null) => void;
+  setTableStaff: (id: string | null, name?: string | null) => void;
   setCustomerId: (id: number | string | null) => void;
   setCustomer: (customer: Customer | null) => void;
   hydrateCustomer: (expectedCustomerId: number | string, customer: Customer) => void;
@@ -103,6 +112,8 @@ export const useCartStore = create<CartState>((set, get) => ({
   addCount: 0,
   orderType: 'dine_in',
   tableId: null,
+  tableStaffId: null,
+  tableStaffName: null,
   heldOrderId: null,
   customerId: null,
   customer: null,
@@ -299,6 +310,8 @@ export const useCartStore = create<CartState>((set, get) => ({
     set({
       items: [],
       tableId: null,
+      tableStaffId: null,
+      tableStaffName: null,
       heldOrderId: null,
       customerId: null,
       customer: null,
@@ -335,6 +348,8 @@ export const useCartStore = create<CartState>((set, get) => ({
     set((state) => ({
       items: normalizeCartItems(items),
       tableId,
+      tableStaffId: null,
+      tableStaffName: null,
       heldOrderId: heldOrderId || null,
       customerId,
       customer:
@@ -356,6 +371,8 @@ export const useCartStore = create<CartState>((set, get) => ({
   setOrderType: (type) =>
     set((state) => ({
       orderType: type,
+      tableStaffId: type === 'table' ? state.tableStaffId : null,
+      tableStaffName: type === 'table' ? state.tableStaffName : null,
       driveThrough: type === 'drive_through' ? state.driveThrough : { ...EMPTY_DRIVE_THROUGH },
       deliveryAddress:
         type !== 'delivery' ? '' : state.deliveryAddress.trim() || state.customer?.address || '',
@@ -377,6 +394,11 @@ export const useCartStore = create<CartState>((set, get) => ({
         : { waivedChargeIds: new Set<string>(), optedInChargeIds: new Set<string>() }),
     })),
   setTableId: (id) => set({ tableId: id, heldOrderId: null }),
+  setTableStaff: (id, name = null) =>
+    set({
+      tableStaffId: id && id.trim() ? id.trim() : null,
+      tableStaffName: id && id.trim() ? (name ?? null) : null,
+    }),
   setCustomerId: (id) =>
     set((state) => ({
       customerId: id,

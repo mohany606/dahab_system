@@ -17,6 +17,7 @@ const LABEL_KEYS: Record<string, string> = {
   delivery: 'orderTypeDelivery',
   online: 'orderTypeOnline',
   drive_through: 'orderTypeDriveThrough',
+  table: 'orderTypeTable',
 };
 
 /** Orders and sales per order type (dine-in, takeaway, drive-through, ...) for the report range. */

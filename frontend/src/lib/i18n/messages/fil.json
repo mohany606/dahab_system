@@ -1401,7 +1401,9 @@
     "bdListTitle": "Mga kaarawan ngayong linggo",
     "bdPerkLabel": "Multiplier ng puntos sa kaarawan",
     "bdPerkHelp": "Ang loyalty points na makukuha sa kaarawan ng customer ay imumultiply nito. Ang 1 ay nangangahulugang naka-off.",
-    "orderTypesTitle": "Mga order ayon sa uri"
+    "orderTypesTitle": "Mga order ayon sa uri",
+    "orderTypeTable": "Table",
+    "tableStaff": "Table Staff"
   },
   "printTest": {
     "amt": "Halaga",

@@ -226,6 +226,7 @@ export function buildBillPrintData(bill: Bill, opts: BillBusinessOptions = {}): 
       orderNumber: String(order?.order_number ?? ''),
       createdAt: String(order?.created_at ?? ''),
       tableName: String(order?.table?.name ?? ''),
+      tableStaffName: String(order?.table_staff_name ?? '').trim(),
       onlinePlatform: String(order?.online_platform ?? ''),
       externalOrderId: String(order?.external_order_id ?? ''),
       deliveryAddress: deliveryContact?.address ?? String(order?.delivery_address ?? ''),
@@ -377,6 +378,7 @@ export function buildFrontendKotDocument(
   const orderShape = order as Order & {
     table_name?: unknown;
     tableName?: unknown;
+    tableStaffName?: unknown;
     customer_name?: unknown;
     customerName?: unknown;
     order_notes?: unknown;
@@ -419,6 +421,7 @@ export function buildFrontendKotDocument(
       createdAt: String(order.created_at ?? ''),
       tableName: firstText(order.table?.name, orderShape.table_name, orderShape.tableName),
       orderType: String(order.type ?? '').trim(),
+      tableStaffName: firstText(order.table_staff_name, orderShape.tableStaffName).trim(),
       customerName: firstText(
         order.customer?.name,
         orderShape.customer_name,

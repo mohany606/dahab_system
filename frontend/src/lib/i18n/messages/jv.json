@@ -1401,7 +1401,9 @@
     "bdListTitle": "Ulang taun minggu iki",
     "bdPerkLabel": "Pangaliné poin ulang taun",
     "bdPerkHelp": "Poin kasetyan sing dikumpulaké ing dina ulang taun pelanggan diping karo angka iki. 1 tegesé mati.",
-    "orderTypesTitle": "Pesenan miturut jinis"
+    "orderTypesTitle": "Pesenan miturut jinis",
+    "orderTypeTable": "Table",
+    "tableStaff": "Table Staff"
   },
   "printTest": {
     "amt": "Gng",

@@ -1401,7 +1401,9 @@
     "bdListTitle": "Sinh nhật tuần này",
     "bdPerkLabel": "Hệ số nhân điểm sinh nhật",
     "bdPerkHelp": "Điểm tích lũy nhận trong ngày sinh nhật của khách được nhân với số này. 1 nghĩa là tắt.",
-    "orderTypesTitle": "Đơn hàng theo loại"
+    "orderTypesTitle": "Đơn hàng theo loại",
+    "orderTypeTable": "Table",
+    "tableStaff": "Table Staff"
   },
   "printTest": {
     "amt": "Số tiền",

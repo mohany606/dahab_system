@@ -670,6 +670,18 @@ export function buildClassicReceiptBytes(
     );
     enc.bold(false).newline();
   }
+  if (meta?.tableStaff) {
+    enc.bold(true);
+    safePrinterText(
+      enc,
+      `${labelOf(meta.tableStaff.label)}: ${meta.tableStaff.name.text}`,
+      warnings,
+      false,
+      arabicShaping,
+      cols,
+    );
+    enc.bold(false).newline();
+  }
   if (customer?.heading) {
     enc.bold(true);
     safePrinterText(enc, labelOf(customer.heading), warnings, false, arabicShaping, cols);
@@ -1240,6 +1252,19 @@ export function buildCompactReceiptBytes(
         cols,
       ).newline();
     }
+    if (meta.tableStaff) {
+      enc.bold(true);
+      safePrinterText(
+        enc,
+        `${labelOf(meta.tableStaff.label)}: ${meta.tableStaff.name.text}`,
+        warnings,
+        false,
+        arabicShaping,
+        undefined,
+        cols,
+      );
+      enc.bold(false).newline();
+    }
   }
   if (customer?.heading) {
     safePrinterText(
@@ -1743,6 +1768,19 @@ export function buildDetailedReceiptBytes(
       undefined,
       cols,
     ).newline();
+  }
+  if (typeof order?.table_staff_name === 'string' && order.table_staff_name.trim().length > 0) {
+    enc.bold(true);
+    safePrinterText(
+      enc,
+      `Table Staff: ${order.table_staff_name.trim()}`,
+      warnings,
+      false,
+      arabicShaping,
+      undefined,
+      cols,
+    );
+    enc.bold(false).newline();
   }
 
   enc.rule({ style: 'single' });

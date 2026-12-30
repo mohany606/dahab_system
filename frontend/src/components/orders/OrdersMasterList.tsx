@@ -1,6 +1,6 @@
 'use client';
 
-import { Utensils, ShoppingBag, Truck, Globe, Clock } from 'lucide-react';
+import { Utensils, ShoppingBag, Truck, Globe, Clock, Users } from 'lucide-react';
 import { useTranslations } from 'use-intl';
 import type { Order } from '@/lib/types';
 import { Ltr } from '@/components/layout/Ltr';
@@ -17,6 +17,8 @@ function OrderTypeIcon({ type }: { type: Order['type'] }) {
       return <Truck size={13} className={cls} />;
     case 'online':
       return <Globe size={13} className={cls} />;
+    case 'table':
+      return <Users size={13} className={cls} />;
     default:
       return <ShoppingBag size={13} className={cls} />;
   }
@@ -103,6 +105,11 @@ export function OrdersMasterList({
                 {order.table && (
                   <span className="font-medium text-orange-600 dark:text-orange-400 bg-orange-50 dark:bg-orange-950/40 px-1.5 py-0.5 rounded-md truncate">
                     {order.table.name}
+                  </span>
+                )}
+                {order.table_staff_name && (
+                  <span className="font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 px-1.5 py-0.5 rounded-md truncate">
+                    {order.table_staff_name}
                   </span>
                 )}
                 <span className="inline-flex items-center gap-1 ms-auto shrink-0">

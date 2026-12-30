@@ -6,6 +6,7 @@ export const CUSTOMER_DISPLAY_ORDER_TYPES = [
   'online',
   'delivery',
   'drive_through',
+  'table',
 ] as const;
 export type CustomerDisplayOrderType = (typeof CUSTOMER_DISPLAY_ORDER_TYPES)[number];
 

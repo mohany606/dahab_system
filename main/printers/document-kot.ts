@@ -62,6 +62,7 @@ export function buildKotPrintData(order: any, items: any[], stationName: string)
       createdAt: String(order?.created_at ?? ''),
       tableName: safeLine(order?.table?.name),
       orderType: safeLine(order?.type).trim(),
+      tableStaffName: safeLine(order?.table_staff_name).trim(),
       customerName: safeLine(order?.customer?.name ?? order?.customer_name).trim(),
       orderNotes: safeMultiline(
         [order?.special_instructions, order?.order_notes, order?.orderNotes, order?.notes]
@@ -399,6 +400,26 @@ function kotHeaderLines(
       ),
     );
     sourceLines?.push(`${labelOf(header.orderType!.label)}: ${header.orderType!.value.text}`);
+    sourceControlLines?.push(lines.at(-1) ?? '');
+  }
+  if (header.tableStaff) {
+    const tableStaffLine = thermalSafeText(
+      `${labelOf(header.tableStaff.label)}: ${header.tableStaff.name.text}`,
+      `Table Staff: ${thermalSafeMetadataValue(header.tableStaff.name.text, options.language, options.arabicShaping, options.capabilities)}`,
+      options.language,
+      options.arabicShaping,
+      options.capabilities,
+    );
+    lines.push(
+      truncateShapedLine(
+        tableStaffLine,
+        cols,
+        options.arabicShaping,
+        options.language,
+        options.capabilities,
+      ),
+    );
+    sourceLines?.push(`${labelOf(header.tableStaff.label)}: ${header.tableStaff.name.text}`);
     sourceControlLines?.push(lines.at(-1) ?? '');
   }
   if (header.customer) {
