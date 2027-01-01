@@ -8,6 +8,11 @@ uploads are separate from the GitHub release.
 
 ## Offline Windows acceptance and store upgrades
 
+Windows workflow-verification tests require Git Bash and jq on the test process's PATH. Confirm
+that `bash` resolves to Git Bash, not the Windows WSL launcher. The test harness restores its
+fake-command directory inside Bash after shell startup; Git Bash otherwise prepends its own Git
+binary ahead of inherited PATH entries. These are verification tools, not POS runtime dependencies.
+
 Build a local x64 NSIS candidate without publishing or installing it:
 
 ```sh
@@ -15,6 +20,9 @@ npm run build:frontend
 npm run build
 npx electron-builder --win nsis --x64 --publish never --config.npmRebuild=false
 ```
+
+For a beta-versioned candidate, add `--config.publish.channel=beta` so its local updater manifest
+uses the beta channel. Do not publish an acceptance candidate or install it on the production POS.
 
 The Windows executable is `Dahab.exe`; the established application ID, package identity, data
 directory conventions, and lowercase artifact naming remain unchanged. Do not change `productName`
