@@ -1,3 +1,4 @@
+const { openTestShift } = require('./helpers/open-test-shift');
 /**
  * Volume sale units (ml/cl/l/fl oz/oz), fractional quantity validation,
  * and 1-to-1 inventory-link deduction/restore coverage.
@@ -212,6 +213,7 @@ async function main() {
     db.prepare(`INSERT INTO settings (key, value, updated_at) VALUES ('country', 'IN', ?) ON CONFLICT(key) DO UPDATE SET value='IN', updated_at=excluded.updated_at`).run(now());
     db.prepare(`INSERT INTO settings (key, value, updated_at) VALUES ('timezone', 'Asia/Kolkata', ?) ON CONFLICT(key) DO UPDATE SET value='Asia/Kolkata', updated_at=excluded.updated_at`).run(now());
     const owner = seedOwnerUser(db);
+  await openTestShift(owner.authHeader);
     seedCategory(db, 'cat-link', 'Menu');
     seedProduct(db, 'milk-bottle', 'cat-link', 'Milk Bottle', 60, { track_inventory: true, stock_quantity: 10 });
     seedProduct(db, 'syrup-bottle', 'cat-link', 'Syrup Bottle', 80, { track_inventory: true, stock_quantity: 5 });

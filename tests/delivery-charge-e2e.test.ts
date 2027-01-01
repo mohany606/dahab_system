@@ -1,3 +1,4 @@
+const { openTestShift } = require('./helpers/open-test-shift');
 // Per-order cashier delivery fee: validation, tax preview & authoritative totals,
 // unpaid bill sync, receipts, balances, refunds, day-close, and daily-sales aggregation.
 
@@ -110,6 +111,7 @@ function seedBaseFixtures(db: any, withTaxes = true) {
 test('delivery_charge validation: rejects negative, non-numeric, excess precision, and overflow amounts', async () => {
   const db = freshTestDb();
   const { owner } = seedBaseFixtures(db, true);
+  await openTestShift(owner.authHeader);
   const { baseUrl, server } = await startServer(buildApp());
   try {
     const baseDelivery = {
@@ -187,6 +189,7 @@ test('delivery_charge totals, tax preview parity, unpaid bill sync, receipt, bal
     JSON.stringify(customCharges),
   );
 
+  await openTestShift(owner.authHeader);
   const { baseUrl, server } = await startServer(buildApp());
   try {
     // 1. Tax preview with discount + 5% exclusive tax + configured charges + per-order delivery_charge.
@@ -364,6 +367,7 @@ test('delivery_charge day-close and daily-sales report aggregate paid bills accu
     "INSERT OR REPLACE INTO settings (key, value) VALUES ('business_day_start_time', '04:00')",
   ).run();
 
+  await openTestShift(owner.authHeader);
   const { baseUrl, server } = await startServer(buildApp());
   try {
     // Helper to create a delivery order + bill and optionally mark it paid at a specific UTC timestamp.

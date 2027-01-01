@@ -1,3 +1,4 @@
+const { openTestShift } = require('./helpers/open-test-shift');
 /**
  * Order placement against catalog variants.
  *
@@ -42,6 +43,7 @@ async function main() {
 
   const db = initTestDb();
   const owner = seedOwnerUser(db);
+  await openTestShift(owner.authHeader);
   // Voiding a prepared item needs an owner/manager PIN, which the manager holds.
   seedManagerUser(db);
   seedCategory(db, 'cat-var-orders', 'Variant orders');
