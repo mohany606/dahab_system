@@ -6,6 +6,51 @@ packages are produced by the same tag build and uploaded as GitHub release asset
 consumed by `electron-updater` and are not submitted to their stores by this pipeline. Snap Store
 uploads are separate from the GitHub release.
 
+## Offline Windows acceptance and store upgrades
+
+Build a local x64 NSIS candidate without publishing or installing it:
+
+```sh
+npm run build:frontend
+npm run build
+npx electron-builder --win nsis --x64 --publish never --config.npmRebuild=false
+```
+
+The Windows executable is `Dahab.exe`; the established application ID, package identity, data
+directory conventions, and lowercase artifact naming remain unchanged. Do not change `productName`
+to rename an existing installation: Electron's default data directory can depend on that identity.
+Record the source commit, package version, runtime build identity, executable SHA-256, and signing
+status with the candidate. An unsigned local candidate is not a signed production release. Test
+only with an isolated profile and database; never launch an acceptance build against live data.
+
+Before a separately approved store upgrade:
+
+1. Stop sales and staff terminals. Record the running application/build identity and database
+   schema, shift totals, last invoice, printer assignments, and automatic-printing preferences.
+2. Review pending, dispatching, failed, and uncertain print jobs. Reconcile paper before any
+   explicit reprint; do not clear records or assume an offline queue rejected a submission.
+3. Use the authorized application backup action and verify the backup on an isolated copy.
+   Keep an external copy. After gracefully closing the app, preserve its configuration/profile,
+   any external database location, and the previous installer. Do not copy only a live WAL database
+   file; use the backup API or a complete, quiescent recovery copy.
+4. Install only the approved candidate. Verify the running build identity, expected schema,
+   integrity/foreign-key checks, retained business records, and receipt/station assignments.
+   Migration 152 adds empty print-job storage; it does not enqueue historical orders. Reopening
+   a migrated store must not recreate historical printing intents.
+5. Complete authorized [physical printer acceptance](../guides/testing-printers.md), including
+   mixed-station routing, independent failures, targeted retry, restart recovery, Arabic output,
+   and drawer behavior. Keep sales stopped until acceptance is signed off.
+
+If acceptance fails before new sales, preserve the failed installation and its print history, then
+use a verified compatible backup with the previous application through the supported recovery
+flow. A schema-151 build must not open a schema-152 database; reinstalling an older executable is
+not a database downgrade. See [database recovery](../architecture/data-and-migrations.md).
+After any new sales, do not restore the pre-upgrade database without explicit reconciliation of
+sales, payments, shifts, refunds, inventory, and print outcomes. Prefer correcting forward while
+preserving the current authoritative database. A restored backup may predate paper output:
+restored pending/failed jobs require review, and previously submitted documents must not be
+automatically reprinted. Review paper even after a financially successful restore.
+
 ## Channels
 
 The default install is the stable channel. There are exactly two channels, `stable` and `beta`.
