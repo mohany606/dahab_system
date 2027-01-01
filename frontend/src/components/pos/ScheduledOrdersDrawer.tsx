@@ -51,7 +51,7 @@ interface Props {
   storeTimezone: string;
   onClose: () => void;
   onRefresh: () => Promise<void> | void;
-  onOrderReleased: (order: Order, kotAutoPrinted: boolean) => Promise<void> | void;
+  onOrderReleased: (order: Order, jobs?: unknown[]) => Promise<void> | void;
   onAddItemsToOrder: (order: Order) => void;
   onPayOrder: (order: Order) => Promise<void> | void;
   onRefundOrder: (order: Order, bills: Bill[]) => void;
@@ -186,7 +186,7 @@ export default function ScheduledOrdersDrawer({
       const { data } = await api.post(`/orders/${order.id}/release`);
       const releasedOrder = data.order as Order;
       toast.success(t('scheduledReleasedSuccess', { number: order.order_number }));
-      await onOrderReleased(releasedOrder, Boolean(data.kot_auto_printed));
+      await onOrderReleased(releasedOrder, data.kot_print_jobs);
     } catch (err: unknown) {
       const errData = (err as { response?: { data?: { error?: string } } })?.response?.data;
       toast.error(

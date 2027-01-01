@@ -39,7 +39,7 @@ export function formatPrintJobLogLine(input: PrintJobLogInput): string {
   const { result } = input;
   const parts = [
     `[Print] job=${input.kind}`,
-    `outcome=${!result.ok ? 'failed' : input.dispatched === false ? 'prepared' : 'printed'}`,
+    `outcome=${!result.ok ? 'failed' : input.dispatched === false ? 'prepared' : 'submitted'}`,
     `stage=${result.stage}`,
     `transport=${input.transport}`,
   ];

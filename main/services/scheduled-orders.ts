@@ -6,7 +6,6 @@
  * notifying KDS/KOT. Inventory deduction, recipe depletion snapshots, KDS
  * broadcasts, and automatic KOT printing occur atomically at kitchen release.
  */
-
 import {
   getDatabase,
   getSettingValue,
@@ -28,12 +27,11 @@ import {
 } from './recipes';
 import { SupplyServiceError } from './supplies';
 import { notifyKdsUpdate, notifyOrderUpdated } from './kds';
-import { autoPrintReleasedOrderKot } from '../routes/printers';
+import { enqueueKitchenRelease } from '../printers/job-intents';
 import { parseScheduledForInput } from '../../shared/scheduled-time';
 import { emitDomainEvent } from './domain-events';
 import { isTerminalItemStatus } from '../../shared/order-item-status';
 import './order-events';
-
 export type OrderReleaseStatus = 'scheduled' | 'released' | 'blocked';
 export type ReleaseTrigger = 'sweep' | 'startup' | 'resume' | 'manual' | 'payment';
 export type CheckoutStage = 'building' | 'awaiting_payment' | 'paid';
@@ -102,7 +100,7 @@ export interface ReleaseScheduledOrderResult {
   outcome: 'released' | 'already_released' | 'blocked' | 'skipped';
   order: ScheduledOrderDbRow;
   reason?: string;
-  kotAutoPrinted: boolean;
+  kotPrintJobs: Record<string, unknown>[];
 }
 
 export interface ScheduledSweepSummary {
@@ -336,7 +334,8 @@ export async function releaseScheduledOrder(
   const isAutoTrigger = options.trigger !== 'manual';
 
   let releasedItemIds: number[] | undefined;
-  const txResult = db.transaction((): Omit<ReleaseScheduledOrderResult, 'kotAutoPrinted'> => {
+  let kotPrintJobs: Record<string, unknown>[] = [];
+  const txResult = db.transaction((): Omit<ReleaseScheduledOrderResult, 'kotPrintJobs'> => {
     const currentOrder = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId) as
       | ScheduledOrderDbRow
       | undefined;
@@ -914,26 +913,27 @@ export async function releaseScheduledOrder(
     const releasedOrder = db
       .prepare('SELECT * FROM orders WHERE id = ?')
       .get(currentOrder.id) as ScheduledOrderDbRow;
+    kotPrintJobs = enqueueKitchenRelease(
+      db,
+      orderId,
+      releasedItemIds,
+      options.autoPrintKot !== false,
+    );
     return {
       outcome: 'released',
       order: releasedOrder,
     };
   })();
 
-  let kotAutoPrinted = false;
   if (txResult.outcome === 'released') {
     notifyKdsUpdate();
-    if (options.autoPrintKot !== false) {
-      const releasedIds = releasedItemIds ? new Set(releasedItemIds) : undefined;
-      kotAutoPrinted = await autoPrintReleasedOrderKot(db, orderId, releasedIds);
-    }
   } else if (txResult.outcome === 'blocked') {
     notifyOrderUpdated();
   }
 
   return {
     ...txResult,
-    kotAutoPrinted,
+    kotPrintJobs,
   };
 }
 

@@ -873,9 +873,7 @@ export function buildBillDocument(printData: PrintData, printContext: PrintConte
 // ---------------------------------------------------------------------------
 
 /** Whether an order item belongs on a new kitchen ticket. */
-export function isKotItemPending(status: unknown): boolean {
-  return status !== 'served' && status !== 'ready';
-}
+export { isKotItemPending } from './item-status';
 
 /** One add-on under a KOT item row; quantity is display-only kitchen truth. */
 export interface KotAddonSnapshot {

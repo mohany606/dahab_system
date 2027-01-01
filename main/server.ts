@@ -1,3 +1,5 @@
+import { startPrintWorker, stopPrintWorker, recoverPrintJobs } from './printers/job-worker';
+import { getDatabase } from './db';
 import express, { Express, Request, Response, NextFunction } from 'express';
 import cors from 'cors';
 import { WebSocketServer } from 'ws';
@@ -479,10 +481,12 @@ export function startServer(): Promise<void> {
           console.error('[Server] WhatsApp startup initialization failed:', error);
         }
 
+        startPrintWorker();
         startScheduledOrderSweep();
 
         unsubscribeAiMcpDbReplaced?.();
         unsubscribeAiMcpDbReplaced = onDatabaseReplaced(() => {
+          recoverPrintJobs(getDatabase(), true);
           void syncAiMcpServerState().catch((error) => {
             console.error('[Server] Local MCP database-replace sync failed:', error);
           });
@@ -544,6 +548,7 @@ export function stopServer(): Promise<void> {
   stopPromise = Promise.all([
     closeServerResources(serverToClose, wssToClose, 'Main server'),
     stopAiMcpServer(),
+    stopPrintWorker(),
   ]).then(() => {
     console.log('[Server] HTTP/WebSocket server stopped');
   });

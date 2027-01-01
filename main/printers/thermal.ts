@@ -1,4 +1,6 @@
 import * as net from 'net';
+import { printCapture, readPrintSetting } from './job-context';
+import { shouldPulseForPayment } from './drawer-rules';
 import { driveThroughTicketFields } from '../services/drive-through';
 import { partnerTicketFields } from '../services/partners/ticket';
 import * as fs from 'fs';
@@ -7,7 +9,7 @@ import * as path from 'path';
 import crypto from 'crypto';
 import { exec, execFile } from 'child_process';
 import { promisify } from 'util';
-import { getDatabase, getSettingValue, parseDbTimestamp } from '../db';
+import { getDatabase, getSettingValue as readDatabaseSetting, parseDbTimestamp } from '../db';
 import { createValidatedPrinterLookup, validateNetworkPrinterTarget } from './network-target';
 import { logPrintJob, startPrintJob } from './print-job-log';
 import {
@@ -200,6 +202,7 @@ export type PrintResult = {
   stage: 'prepare' | 'dispatch';
   detail?: string;
   transport?: 'direct_tcp_fallback';
+  submission?: 'not_submitted' | 'submitted' | 'unknown';
   queuePort?: QueuePort;
   failureClass?: PrintFailureClass;
   platformErrorCode?: number;
@@ -212,6 +215,7 @@ export type PrintResult = {
 /** Low-level dispatch result — carries the actual OS/driver reason, not just ok/fail. */
 export type DispatchResult = {
   ok: boolean;
+  submission?: 'not_submitted' | 'submitted' | 'unknown';
   detail?: string;
   failureClass?: PrintFailureClass;
   platformErrorCode?: number;
@@ -1147,9 +1151,11 @@ export async function printReceipt(
     }
     const pulseSetting = getSettingValue('cash_drawer_pulse_enabled');
     const shouldPulse =
-      pulseSetting === null
+      !isReprint &&
+      !printCapture() &&
+      (pulseSetting === null
         ? printer.cash_drawer_pulse_enabled === 1
-        : pulseSetting === 'true' && shouldPulseForPayment(bill);
+        : pulseSetting === 'true' && shouldPulseForPayment(bill));
     const receiptData = shouldPulse ? appendCashDrawerPulse(data) : data;
     console.log(
       '[Printer] Using printer:',
@@ -1174,44 +1180,6 @@ export async function printReceipt(
   }
 }
 
-/** Determine whether paid bill contains a payment method configured to open cash drawer. */
-function shouldPulseForPayment(bill: any): boolean {
-  const configured = getSettingValue('cash_drawer_pulse_methods');
-  let methods: string[] = ['cash', 'card'];
-  try {
-    const parsed = configured ? JSON.parse(configured) : methods;
-    if (Array.isArray(parsed)) {
-      const valid = parsed.filter((value): value is string => typeof value === 'string');
-      // Non-empty array without valid strings restores defaults; empty array stays empty.
-      methods = parsed.length > 0 && valid.length === 0 ? ['cash', 'card'] : valid;
-    }
-  } catch {
-    /* Keep the safe cash/card defaults. */
-  }
-  if (!bill?.payment_details) return false;
-  try {
-    const payments =
-      typeof bill.payment_details === 'string'
-        ? JSON.parse(bill.payment_details)
-        : bill.payment_details;
-    if (!Array.isArray(payments)) return false;
-    const db = getDatabase();
-    return payments.some((payment: any) => {
-      if (!payment || Number(payment.amount || 0) <= 0) return false;
-      let method = String(payment.method || '').toLowerCase();
-      if (method === 'custom' && Number.isSafeInteger(Number(payment.payment_method_id))) {
-        const row = db
-          .prepare('SELECT name FROM payment_methods WHERE id = ?')
-          .get(Number(payment.payment_method_id)) as { name?: string } | undefined;
-        method = String(row?.name || method).toLowerCase();
-      }
-      return methods.some((selected) => selected.toLowerCase() === method);
-    });
-  } catch {
-    return false;
-  }
-}
-
 export async function printKOT(
   order: any,
   items: any[],
@@ -1232,7 +1200,7 @@ export async function printKOT(
       'station:',
       stationName,
     );
-    const printer = targetPrinter || getPrinterConfig();
+    const printer = targetPrinter;
     if (!printer) {
       console.log('[Printer] No printer configured');
       return { ok: false, detail: 'No printer configured' };
@@ -1265,10 +1233,13 @@ export async function printKOT(
         ? order.show_large_order_number
         : getSettingValue('bill_show_large_order_number') !== 'false';
     const lane = printLabel(normalizePrintLanguage(language ?? biz?.language), 'pos.dtLane');
-    const dtOrder = { ...order, ...driveThroughTicketFields(db, order, lane) };
+    const dtOrder = {
+      ...order,
+      ...(printCapture()?.kitchenMetadata ?? driveThroughTicketFields(db, order, lane)),
+    };
     const kotOrder = {
       ...dtOrder,
-      ...partnerTicketFields(db, dtOrder, language ?? biz?.language),
+      ...(printCapture() ? {} : partnerTicketFields(db, dtOrder, language ?? biz?.language)),
       show_large_order_number: showLargeOrderNumber,
     };
     let data: Buffer;
@@ -2125,6 +2096,7 @@ export function resolvePrinterContext(
   printer: any,
   arabicShapingOverride?: boolean,
 ): PrinterContext {
+  if (printCapture()?.printer.__printContext) return printCapture()!.printer.__printContext;
   const profile = resolvePrinterProfile(printer);
   const textSize = normalizePrinterTextSize(printer?.text_size);
   const columns = layoutColumnsForTextSize(getColumnsForPrinter(printer, profile), textSize);
@@ -2137,11 +2109,16 @@ export function resolvePrinterContext(
   return { profile, columns, capabilities };
 }
 
-async function dispatchPrint(
+export async function dispatchPrint(
   printer: any,
   data: Buffer,
   signal?: AbortSignal,
 ): Promise<DispatchResult> {
+  const capture = printCapture();
+  if (capture) {
+    capture.bytes = Buffer.from(data);
+    return { ok: true };
+  }
   switch (printer.connection_type) {
     case 'network':
       return await printViaNetwork(printer.ip_address, printer.port || 9100, data, signal);
@@ -2166,6 +2143,7 @@ async function dispatchPrint(
 }
 
 function getPrinterConfig(): any {
+  if (printCapture()) return printCapture()!.printer;
   const db = getDatabase();
   return db
     .prepare(
@@ -5066,7 +5044,10 @@ export async function printViaNetwork(
             if (closeTimer) clearTimeout(closeTimer);
             cleanupDrainListeners?.();
             signal?.removeEventListener('abort', onAbort);
-            resolve(result);
+            resolve({
+              ...result,
+              submission: result.ok ? 'submitted' : !connected ? 'not_submitted' : 'unknown',
+            });
           };
           const endAndWaitForClose = (): void => {
             if (settled || ending) return;
@@ -5509,7 +5490,7 @@ public static class FloRawPrinter {
             if (!GetPrinter(hPrinter, 2, buf, needed, out unused)) return;
             PRINTER_INFO_2 info = (PRINTER_INFO_2)Marshal.PtrToStructure(buf, typeof(PRINTER_INFO_2));
             string problem = DescribeBlockingState(info.Status, info.Attributes);
-            if (problem != null) throw new Exception(problem);
+            if (problem != null) { Console.WriteLine("FLO_PRE_SUBMIT=1"); throw new Exception(problem); }
         } finally {
             Marshal.FreeHGlobal(buf);
         }
@@ -5517,8 +5498,8 @@ public static class FloRawPrinter {
 
     public static uint SendRaw(string printerName, byte[] bytes) {
         IntPtr hPrinter = IntPtr.Zero;
-        if (!OpenPrinter(printerName, out hPrinter, IntPtr.Zero))
-            throw new Exception("cannot open printer '" + printerName + "' (Win32 error " + Marshal.GetLastWin32Error() + ")");
+        if (!OpenPrinter(printerName, out hPrinter, IntPtr.Zero)) {
+            Console.WriteLine("FLO_PRE_SUBMIT=1"); throw new Exception("cannot open printer '" + printerName + "' (Win32 error " + Marshal.GetLastWin32Error() + ")"); }
 
         try {
             EnsureReady(hPrinter);
@@ -5528,8 +5509,8 @@ public static class FloRawPrinter {
             docInfo.pDataType = "RAW";
 
             uint jobId = StartDocPrinter(hPrinter, 1, docInfo);
-            if (jobId == 0)
-                throw new Exception("StartDocPrinter failed (Win32 error " + Marshal.GetLastWin32Error() + ")");
+            if (jobId == 0) { Console.WriteLine("FLO_PRE_SUBMIT=1");
+                throw new Exception("StartDocPrinter failed (Win32 error " + Marshal.GetLastWin32Error() + ")"); }
 
             try {
                 if (!StartPagePrinter(hPrinter))
@@ -5601,6 +5582,7 @@ ${WINSPOOL_HELPER_SOURCE}
 `;
 
 const execFileAsync = promisify(execFile);
+const getSettingValue = (key: string) => readPrintSetting(key, readDatabaseSetting);
 
 function parseWindowsPrintOutput(
   output: unknown,
@@ -5745,7 +5727,7 @@ async function printViaUSBWindows(
     console.log(
       `[Printer] Windows raw print accepted for "${printerName}" (${String(stdout).trim()})`,
     );
-    return { ok: true, ...metadata, queuePort: windowsQueuePort(stdout) };
+    return { ok: true, ...metadata, submission: 'submitted', queuePort: windowsQueuePort(stdout) };
   } catch (err: any) {
     const detail = describeWindowsRawPrintFailure(err, { payloadPath: tmpFile, printerName });
     console.error(`[Printer] Windows raw print failed for "${printerName}": ${detail}`);
@@ -5755,6 +5737,9 @@ async function printViaUSBWindows(
         detail,
         failureClass: classifyPrintFailure(detail),
         platformErrorCode: extractPlatformErrorCode(detail),
+        submission: /^FLO_PRE_SUBMIT=1$/m.test(String(err.stdout || '').replace(/\r/g, ''))
+          ? 'not_submitted'
+          : 'unknown',
         ...parseWindowsPrintOutput(err.stdout),
         queuePort: windowsQueuePort(err.stdout),
       },

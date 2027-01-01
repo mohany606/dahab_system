@@ -35,20 +35,20 @@ checks the consumer boundary from outside the kernel; it does not close this gap
 
 ### Module map
 
-| File | Contents |
-| --- | --- |
-| `types.ts` | `PrintLanguageCode`, `TextDirection`, `DirectionScope`, the policy shapes, and `LanguageRegistryFacts`. |
-| `concepts.ts` | `PRINT_CONCEPT_IDS`, the typed concept-id catalog boundary. |
-| `document.ts` | `PrintDocument` v1, `KotDocument` v1, and `DeliverySlipDocument` v1, the block types, and the pure `buildBillDocument` / `buildKotDocument` / `buildDeliverySlipDocument` builders. |
-| `direction.ts` | Per-scope direction resolution and LTR-island classification. |
-| `policy.ts` | `parsePrintLanguagePolicy`, `parseKotLanguagePolicy`, and the language resolvers. |
-| `bilingual.ts` | `BilingualLabel` and width-fit strategies. |
-| `width.ts` | Grapheme- and display-cell-aware measurement and truncation. |
-| `thermal-capabilities.ts` | Capability shape, code pages, representability, and warning policy. |
-| `merchant-template.ts` | Merchant template payload validation and canonical serialization. |
-| `raster.ts`, `raster-canvas.ts`, `image-raster.ts` | Raster band construction, shared canvas painter (`paintRasterRequest`), ESC/POS raster encoding, and 1-bit logo trimming, contrast normalization, dithering, and packing. |
+| File                                                     | Contents                                                                                                                                                                                                   |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `types.ts`                                               | `PrintLanguageCode`, `TextDirection`, `DirectionScope`, the policy shapes, and `LanguageRegistryFacts`.                                                                                                    |
+| `concepts.ts`                                            | `PRINT_CONCEPT_IDS`, the typed concept-id catalog boundary.                                                                                                                                                |
+| `document.ts`                                            | `PrintDocument` v1, `KotDocument` v1, and `DeliverySlipDocument` v1, the block types, and the pure `buildBillDocument` / `buildKotDocument` / `buildDeliverySlipDocument` builders.                        |
+| `direction.ts`                                           | Per-scope direction resolution and LTR-island classification.                                                                                                                                              |
+| `policy.ts`                                              | `parsePrintLanguagePolicy`, `parseKotLanguagePolicy`, and the language resolvers.                                                                                                                          |
+| `bilingual.ts`                                           | `BilingualLabel` and width-fit strategies.                                                                                                                                                                 |
+| `width.ts`                                               | Grapheme- and display-cell-aware measurement and truncation.                                                                                                                                               |
+| `thermal-capabilities.ts`                                | Capability shape, code pages, representability, and warning policy.                                                                                                                                        |
+| `merchant-template.ts`                                   | Merchant template payload validation and canonical serialization.                                                                                                                                          |
+| `raster.ts`, `raster-canvas.ts`, `image-raster.ts`       | Raster band construction, shared canvas painter (`paintRasterRequest`), ESC/POS raster encoding, and 1-bit logo trimming, contrast normalization, dithering, and packing.                                  |
 | `z-report.ts`, `layout.ts`, `currency.ts`, `warnings.ts` | Z-report and interim X-report assembly (one document builder; X is stamped interim, omits count, variance and signature, and never pulses the drawer), column layout, currency tokens, and warning shapes. |
-| `text-size.ts` | `PrinterTextSize`, column halving (`layoutColumnsForTextSize`), ESC/POS enlargement (`applyTextSizeToLines`), and encoder wrapping (`configureEncoderTextSize`). |
+| `text-size.ts`                                           | `PrinterTextSize`, column halving (`layoutColumnsForTextSize`), ESC/POS enlargement (`applyTextSizeToLines`), and encoder wrapping (`configureEncoderTextSize`).                                           |
 
 ## Document models
 
@@ -96,24 +96,24 @@ regenerate it, and `npm run generate:print-labels -- --check` to assert it is no
 
 `MessageBlock` carries five semantic entries:
 
-| Entry | Type | Present when |
-| --- | --- | --- |
-| `reprintBanner` | `SemanticLabel \| null` | The receipt is a reprint. |
-| `onlineOrderBanner` | object or `null` | The order carries a platform or external id. |
-| `footerNote` | `DirectionalText \| null` | The merchant configured a footer note. |
-| `thankYou` | `SemanticLabel \| null` | A thank-you line applies. |
-| `taxIncluded` | `SemanticLabel` | Required; carries the tax-inclusive pricing note. |
+| Entry               | Type                      | Present when                                      |
+| ------------------- | ------------------------- | ------------------------------------------------- |
+| `reprintBanner`     | `SemanticLabel \| null`   | The receipt is a reprint.                         |
+| `onlineOrderBanner` | object or `null`          | The order carries a platform or external id.      |
+| `footerNote`        | `DirectionalText \| null` | The merchant configured a footer note.            |
+| `thankYou`          | `SemanticLabel \| null`   | A thank-you line applies.                         |
+| `taxIncluded`       | `SemanticLabel`           | Required; carries the tax-inclusive pricing note. |
 
 ## Language policy
 
 Four language domains are stored and resolved independently, so a receipt, a kitchen ticket, and a
 Z-report can each be in a different language from the same store:
 
-| Setting key | Policy type | Languages |
-| --- | --- | --- |
-| `bill_language_policy` | `ReceiptLanguagePolicy` | 1 or 2. |
-| `kot_language_policy` | `KotLanguagePolicy` | 1. |
-| `z_report_language_policy` | Z-report policy | 1. |
+| Setting key                | Policy type             | Languages |
+| -------------------------- | ----------------------- | --------- |
+| `bill_language_policy`     | `ReceiptLanguagePolicy` | 1 or 2.   |
+| `kot_language_policy`      | `KotLanguagePolicy`     | 1.        |
+| `z_report_language_policy` | Z-report policy         | 1.        |
 
 A receipt's two-language maximum is enforced at the type level: `ReceiptLanguagePolicy` is
 `PrintLanguagePolicy<readonly []> | PrintLanguagePolicy<readonly [PrintLanguageCode]>`, so a
@@ -148,19 +148,19 @@ four whitespace-separated tokens read as a sentence.
 
 ## Renderers
 
-| Renderer | Source | Consumes |
-| --- | --- | --- |
-| Classic | `main/printers/document-classic.ts` | `PrintDocument` |
-| Compact | `main/printers/document-compact.ts` | `PrintDocument` |
-| Kitchen ticket | `main/printers/document-kot.ts` | `KotDocument` |
-| Delivery slip | `main/printers/document-delivery-slip.ts` | `DeliverySlipDocument` |
-| Merchant | `main/printers/document-merchant.ts` | Wraps the classic renderer and applies a merchant template's block selection and order. |
-| Compliance line template | `escposLineTemplateV1Lines` in `main/printers/thermal.ts` | A pack-signed `escpos-line-template-v1` payload, as a plugin inside the thermal pipeline. |
-| Browser HTML | `frontend/src/lib/printer/web-print.ts` and `kot-web-print.ts` | A `PrintDocument` or `KotDocument`, rendered as HTML. |
-| WebUSB | `frontend/src/lib/printer/PrinterService.ts` | Encoder output, sent over the browser's WebUSB API. |
-| Delivery slip | `frontend/src/lib/printer/delivery-slip-encoder.ts` and `delivery-slip-web-print.ts` | A `DeliverySlipDocument`'s contact facts, rendered as bytes or HTML. |
-| Tax bill | `frontend/src/lib/printer/tax-bill-encoder.ts` | A raw `Bill` and `Tenant`, not a document. |
-| Payment ticket slip | `printPaymentTicket` in `main/printers/thermal.ts` | Order metadata, item lines, balance due, centered `FLOCAFE-TICKET:<order_number>` text, and (when `raster.enabled` is true) an ESC/POS QR code for multi-counter ordering. |
+| Renderer                 | Source                                                                               | Consumes                                                                                                                                                                   |
+| ------------------------ | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Classic                  | `main/printers/document-classic.ts`                                                  | `PrintDocument`                                                                                                                                                            |
+| Compact                  | `main/printers/document-compact.ts`                                                  | `PrintDocument`                                                                                                                                                            |
+| Kitchen ticket           | `main/printers/document-kot.ts`                                                      | `KotDocument`                                                                                                                                                              |
+| Delivery slip            | `main/printers/document-delivery-slip.ts`                                            | `DeliverySlipDocument`                                                                                                                                                     |
+| Merchant                 | `main/printers/document-merchant.ts`                                                 | Wraps the classic renderer and applies a merchant template's block selection and order.                                                                                    |
+| Compliance line template | `escposLineTemplateV1Lines` in `main/printers/thermal.ts`                            | A pack-signed `escpos-line-template-v1` payload, as a plugin inside the thermal pipeline.                                                                                  |
+| Browser HTML             | `frontend/src/lib/printer/web-print.ts` and `kot-web-print.ts`                       | A `PrintDocument` or `KotDocument`, rendered as HTML.                                                                                                                      |
+| WebUSB                   | `frontend/src/lib/printer/PrinterService.ts`                                         | Encoder output, sent over the browser's WebUSB API.                                                                                                                        |
+| Delivery slip            | `frontend/src/lib/printer/delivery-slip-encoder.ts` and `delivery-slip-web-print.ts` | A `DeliverySlipDocument`'s contact facts, rendered as bytes or HTML.                                                                                                       |
+| Tax bill                 | `frontend/src/lib/printer/tax-bill-encoder.ts`                                       | A raw `Bill` and `Tenant`, not a document.                                                                                                                                 |
+| Payment ticket slip      | `printPaymentTicket` in `main/printers/thermal.ts`                                   | Order metadata, item lines, balance due, centered `FLOCAFE-TICKET:<order_number>` text, and (when `raster.enabled` is true) an ESC/POS QR code for multi-counter ordering. |
 
 The tax bill encoder and payment ticket slip generator are exceptions to "renderers consume
 documents": the tax bill encoder reads `Bill` directly for per-component tax detail, while
@@ -213,13 +213,13 @@ the callout banner.
 
 ## Transports
 
-| Transport | Mechanism |
-| --- | --- |
-| Network | Raw socket (`printViaNetwork()` in `main/printers/thermal.ts`). Payloads over 4096 bytes (`NETWORK_PRINT_CHUNK_SIZE`) are sent in 4096-byte chunks with a 10 ms delay between chunks (`NETWORK_PRINT_CHUNK_DELAY_MS`), so a large receipt does not overrun the printer's buffer; smaller payloads are written in a single pass. After writing the payload, `printViaNetwork()` sends `DLE_EOT[1]` (`0x10 0x04 0x01`) and waits for a reply, peer close, or `NETWORK_PRINT_DRAIN_TIMEOUT_MS` (600 ms) before closing the socket so slower printer microcontrollers finish draining trailing commands without stalling silent printers. `validateNetworkPrinterTarget()` and `createValidatedPrinterLookup()` in `main/printers/network-target.ts` (enforced on `/api/printers` configuration, `/:id/status` and `openSocket()` probes in `main/printers/escpos-status.ts`, LAN discovery in `main/printers/lan-discovery.ts`, and `printViaNetwork()` dispatch, including DNS-resolved addresses at connect time) reject cloud metadata endpoints (`169.254.169.254`, `169.254.170.2`, `fd00:ec2::254`, and metadata hostnames), unspecified/broadcast addresses, and FloCafe's own local HTTP and HTTPS listening ports across canonical and non-canonical (shorthand, octal, hexadecimal, and integer) IPv4 forms while preserving hostnames, custom ports, LAN/Tailscale/IPv6 addresses, and link-local printers. |
-| CUPS | `lp -d <printer> -o raw -- <tmpfile>`, using an exclusive (`wx`, `0600`) temporary file with a per-job UUID suffix that is unlinked only if created. `isUnsafeCupsPrinterName()` in `main/printers/print-failure-facts.ts` rejects queue names starting with `-` (including after leading whitespace) or containing control characters before invoking `lp`, `lpstat`, or `lpoptions`. |
-| Windows | `OpenPrinterW` with `pDataType` set to `RAW`, reading an exclusive (`wx`, `0600`) temporary file with a per-job UUID suffix that is unlinked only if created. Before `StartDocPrinter`, the helper refuses a queue that reports out of paper, paper jam, cover open, Use Printer Offline, offline, not available, or needs attention. The generic error status flag alone does not block the job; `StartDocPrinter`, `StartPagePrinter`, and `WritePrinter` failures still fail it. For the Use Printer Offline, offline, and not-available refusals only, when the queue's port is a Standard TCP/IP port in RAW mode, `main/printers/windows-queue-bypass.ts` sends the same bytes once to that port with `printViaNetwork()`. No job exists in the spool at that point, so the bypass cannot print a ticket twice. When the port has SNMP status enabled, the failure detail says so and the POS shows how to turn it off. |
-| macOS Mac App Store | IPP over the local CUPS UNIX domain socket `/private/var/run/cupsd` (with loopback HTTP fallback on `127.0.0.1:631`) using `main/printers/ipp-client.ts` and `document-format` `application/vnd.cups-raw`, because the macOS App Sandbox blocks shelling out to `lp` and blocks outbound TCP to `localhost:631` while permitting `/private/var/run/cupsd` under `com.apple.security.print`. |
-| WebUSB | The browser WebUSB API through the frontend bridge. A browser terminal needs a secure origin, so it opens FloCafe over the [Secure Network](overview.md#secure-network-https-for-lan-devices) HTTPS address; the desktop app uses `localhost`, which is already secure. Permissions are per origin. |
+| Transport           | Mechanism                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Network             | Raw socket (`printViaNetwork()` in `main/printers/thermal.ts`). Payloads over 4096 bytes (`NETWORK_PRINT_CHUNK_SIZE`) are sent in 4096-byte chunks with a 10 ms delay between chunks (`NETWORK_PRINT_CHUNK_DELAY_MS`), so a large receipt does not overrun the printer's buffer; smaller payloads are written in a single pass. After writing the payload, `printViaNetwork()` sends `DLE_EOT[1]` (`0x10 0x04 0x01`) and waits for a reply, peer close, or `NETWORK_PRINT_DRAIN_TIMEOUT_MS` (600 ms) before closing the socket so slower printer microcontrollers finish draining trailing commands without stalling silent printers. `validateNetworkPrinterTarget()` and `createValidatedPrinterLookup()` in `main/printers/network-target.ts` (enforced on `/api/printers` configuration, `/:id/status` and `openSocket()` probes in `main/printers/escpos-status.ts`, LAN discovery in `main/printers/lan-discovery.ts`, and `printViaNetwork()` dispatch, including DNS-resolved addresses at connect time) reject cloud metadata endpoints (`169.254.169.254`, `169.254.170.2`, `fd00:ec2::254`, and metadata hostnames), unspecified/broadcast addresses, and FloCafe's own local HTTP and HTTPS listening ports across canonical and non-canonical (shorthand, octal, hexadecimal, and integer) IPv4 forms while preserving hostnames, custom ports, LAN/Tailscale/IPv6 addresses, and link-local printers. |
+| CUPS                | `lp -d <printer> -o raw -- <tmpfile>`, using an exclusive (`wx`, `0600`) temporary file with a per-job UUID suffix that is unlinked only if created. `isUnsafeCupsPrinterName()` in `main/printers/print-failure-facts.ts` rejects queue names starting with `-` (including after leading whitespace) or containing control characters before invoking `lp`, `lpstat`, or `lpoptions`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Windows             | `OpenPrinterW` with `pDataType` set to `RAW`, reading an exclusive (`wx`, `0600`) temporary file with a per-job UUID suffix that is unlinked only if created. Before `StartDocPrinter`, the helper refuses a queue that reports out of paper, paper jam, cover open, Use Printer Offline, offline, not available, or needs attention. The generic error status flag alone does not block the job; `StartDocPrinter`, `StartPagePrinter`, and `WritePrinter` failures still fail it. For the Use Printer Offline, offline, and not-available refusals only, when the queue's port is a Standard TCP/IP port in RAW mode, `main/printers/windows-queue-bypass.ts` sends the same bytes once to that port with `printViaNetwork()`. No job exists in the spool at that point, so the bypass cannot print a ticket twice. When the port has SNMP status enabled, the failure detail says so and the POS shows how to turn it off.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| macOS Mac App Store | IPP over the local CUPS UNIX domain socket `/private/var/run/cupsd` (with loopback HTTP fallback on `127.0.0.1:631`) using `main/printers/ipp-client.ts` and `document-format` `application/vnd.cups-raw`, because the macOS App Sandbox blocks shelling out to `lp` and blocks outbound TCP to `localhost:631` while permitting `/private/var/run/cupsd` under `com.apple.security.print`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| WebUSB              | The browser WebUSB API through the frontend bridge. A browser terminal needs a secure origin, so it opens FloCafe over the [Secure Network](overview.md#secure-network-https-for-lan-devices) HTTPS address; the desktop app uses `localhost`, which is already secure. Permissions are per origin.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 Dispatch failures are classified by `classifyPrintFailure()` into a stable, privacy-safe set:
 `not_configured`, `offline`, `needs_attention`, `queue_unavailable`, `spooler_error`, `driver_error`,
@@ -272,13 +272,13 @@ KDS and Server App servers have no virtual printer, so a browser print from them
 
 `main/printers/profiles.ts` ships five profiles:
 
-| Id | Make and model | Paper | Font A columns |
-| --- | --- | --- | --- |
-| `xprinter-xp-v320m-v330m` | Xprinter XP-V320M / XP-V330M | 72 mm, `cols-48` | 48 |
-| `escpos-impact-76` | Epson TM-U220 / 76mm Impact | 64 mm, `cols-32` | 32 |
-| `epson-tm-series` | Epson TM Series ESC/POS | `cols-48` | 48 |
-| `generic-escpos-80` | Generic ESC/POS 80 mm | `cols-42` | 42 |
-| `generic-escpos-58` | Generic ESC/POS 58 mm | `cols-32` | 32 |
+| Id                        | Make and model               | Paper            | Font A columns |
+| ------------------------- | ---------------------------- | ---------------- | -------------- |
+| `xprinter-xp-v320m-v330m` | Xprinter XP-V320M / XP-V330M | 72 mm, `cols-48` | 48             |
+| `escpos-impact-76`        | Epson TM-U220 / 76mm Impact  | 64 mm, `cols-32` | 32             |
+| `epson-tm-series`         | Epson TM Series ESC/POS      | `cols-48`        | 48             |
+| `generic-escpos-80`       | Generic ESC/POS 80 mm        | `cols-42`        | 42             |
+| `generic-escpos-58`       | Generic ESC/POS 58 mm        | `cols-32`        | 32             |
 
 The four thermal profiles declare `raster.enabled: true` with modes `mixed` and `whole-receipt`, at
 576 dots of width except the 58 mm profile, which declares 384. `escpos-impact-76` targets 76 mm
@@ -396,7 +396,9 @@ would put monetary data on the kitchen display.
 
 ## KOT item eligibility
 
-`isKotItemPending()` in `shared/print/document.ts` returns false for `served` and `ready`, and
+`isKotItemPending()`, exported by `shared/print/document.ts` from `item-status.ts`, returns false
+for cancelled, voided, void-adjustment, refunded, ready, served, and completed items. The terminal
+status definitions are also consumed by `shared/order-item-status.ts`, and
 `isKitchenItem()` in `shared/order-item-status.ts` excludes ready-made (`requires_kitchen = 0`)
 lines. Every KOT path applies these checks so an item that never goes to the kitchen or has already
 left it does not print on a ticket, and orders with no pending kitchen items skip KOT printing
@@ -409,6 +411,83 @@ without failing (`{ success: true, skipped: true, warnings: [] }` on `/api/print
 - `frontend/src/lib/printer/print-document.ts`, the browser KOT normalizer
 - `frontend/src/lib/printer/kot-web-print.ts`, the browser KOT HTML path
 - `frontend/src/lib/printer/kot-encoder.ts`, the browser KOT encoder
+
+### Kitchen destinations and automatic desktop printing
+
+`main/printers/kitchen-routing.ts` matches a product category, then its immediate parent category,
+then an explicitly configured active catch-all station. A station ID selects the destination;
+legacy station-name callers remain supported when the name uniquely identifies a configured,
+active station. A selected station receives only its matching items. Missing host printers,
+ambiguous assignments, and unmatched items produce structured configuration errors. Kitchen
+tickets never fall back to the receipt default. `kitchen-dispatch.ts` processes valid stations even
+when another destination fails and returns individual outcomes with the aggregate response.
+
+The frontend marks automatic receipt and KOT requests with `automatic: true`. In Electron these
+requests always use the host API, including when the cached printer is missing or browser mode is
+selected. A failed automatic request reports an error without opening browser print or device
+selection dialogs. Explicit manual browser printing and browser-terminal WebUSB paths remain
+available. Printer failures do not undo saved orders or payments, and a failed KOT attempt does not
+prevent the checkout receipt attempt.
+
+## Durable host printing and recovery
+
+Migration 152 adds a durable SQLite outbox rather than treating action history or aggregate booleans
+as delivery records. Existing print logs lack destination identity, immutable payloads, atomic
+idempotency, and restart state; historical records are not replayed. The additive migration preserves
+orders, payments, printers, and station configuration.
+
+- `print_business_scope` identifies the current store database across restarts and backups.
+- `print_jobs` stores store scope, operation/order/bill/document/station/printer identities, a unique
+  scoped idempotency key, frozen document/settings/printer snapshots, drawer-free rendered bytes,
+  parent reprint identity, attempt/failure details, spool job ID, and timestamps.
+- `print_job_items` uniquely associates original kitchen item identities with their original jobs,
+  so append operations can enqueue only new items even when frontend and backend both request KOTs.
+- `print_drawer_claims` uniquely claims an eligible original payment's drawer action before I/O.
+
+Backend domain-event hooks collect automatic printing intent inside the business transaction and
+persist snapshots before commit. Terminal-local receipt preferences travel with the authoritative
+request. Scheduled and prepaid release use the release transaction; the existing due sweep recovers
+paid orders awaiting release. Table staff retain their configured running-slip behavior. No printer
+I/O runs in financial or order transactions. Explicit host delivery slips and reprints enqueue jobs
+at their API boundary. Manual browser and WebUSB workflows remain separate.
+
+Jobs move from `pending` to `dispatching`, then `submitted`, `failed`, or `uncertain`.
+Submitted means transport/spooler acceptance, **not physical paper confirmation**.
+The legacy `kitchen.ticket_printed` notification is raised only after submission and carries
+`status: submitted`; its name does not establish paper delivery. Independent
+printers progress concurrently; jobs sharing a physical queue or TCP endpoint serialize. Snapshots
+are captured at enqueue; first-render bytes are retained for retry. Receipt originals are keyed by
+bill and captured-payment revision; kitchen originals by station and persisted item membership. New
+legitimate payments on the same bill therefore have distinct receipt identities, and drawer eligibility
+uses only payments added since the preceding original receipt. Explicit
+manual reprints use a separate operation identity. Business checkout/payment request idempotency
+continues to belong to the existing order and payment APIs.
+
+Only positively identified pre-submission failures can retry automatically, with a maximum of three
+attempts and bounded backoff. A timeout after possible acceptance is uncertain and is never retried
+automatically. Startup changes interrupted dispatches to uncertain; pending jobs resume. Database
+restore conservatively marks restored pending/failed work uncertain because backup history may
+predate actual paper output. Successful jobs are never automatically resubmitted.
+
+The permission-checked `/api/print-jobs` endpoints expose per-destination recovery records without
+customer snapshots. Non-blocking cashier cards support targeted safe retry. Uncertain jobs require
+an explicit check-paper confirmation and create a single child reprint; repeated confirmations of
+the same original return that child. Reassignment requires printer-management permission and is
+explicit and audited. Arabic labels and RTL layout are supported. No recovery action opens a
+browser print dialog.
+
+Kitchen tickets, delivery slips, and test pages do not pulse the drawer. Durable receipt bytes are
+drawer-free; only the original eligible paid receipt can acquire its payment claim. Retries and
+reprints cannot reacquire it. This is conservative at-most-once protection: a crash after claiming
+but before sending can omit the drawer pulse. Authorized manual opening remains available. There
+is also an upgrade guard: existing receipt history requires review before an automatic historical
+receipt reprint, and explicit historical reprints are drawer-free. An authoritative fresh payment
+can still produce its original receipt even when an earlier unpaid slip was recorded. There
+is no exactly-once physical-print guarantee, no cancellation/amendment-ticket protocol, and no
+post-spooler paper-delivery acknowledgement. Snapshots retain the document as it existed when the
+operation committed; subsequent edits do not rewrite queued documents. Ordinary kitchen jobs whose
+items are no longer pending are held for review before transport, without generating cancellation
+or amendment tickets; independently eligible destinations continue.
 
 ## Menu catalog printing
 

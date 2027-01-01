@@ -1409,7 +1409,7 @@ export default function POSPage() {
     if (!autoPrintKot) return;
 
     try {
-      const printWarnings = await printKot(order, order.items ? { items: order.items } : undefined);
+      const printWarnings = await printKot(order, { items: order.items, automatic: true });
       showPrintWarningsToast(printWarnings);
     } catch (err) {
       if (isPrintCancelledOnTenantChangeError(err)) return;
@@ -1530,12 +1530,12 @@ export default function POSPage() {
     }
 
     try {
-      const printWarnings = await printBill(bill, currentTenant, undefined, reservedWindow);
+      const intent = { automatic: !force };
+      const printWarnings = await printBill(bill, currentTenant, intent, reservedWindow);
       showPrintWarningsToast(printWarnings);
     } catch (err) {
       if (isPrintCancelledOnTenantChangeError(err)) return;
       if (!checkSessionCurrent(origin)) return;
-      // Non-fatal: print failure should not block the checkout flow.
       console.error('[POS] Receipt print failed:', err);
       const printFailure = buildPrinterOperationFailureSupportPayload(err, {
         kind: 'receipt',
@@ -4277,12 +4277,8 @@ export default function POSPage() {
     }
   };
 
-  const handleScheduledOrderReleased = async (releasedOrder: Order, kotAutoPrinted: boolean) => {
+  const handleScheduledOrderReleased = async (_releasedOrder: Order, _jobs?: unknown[]) => {
     await refreshScheduledOrders();
-    if (!kotAutoPrinted) {
-      const originContext = readLiveSupportContext();
-      await printKotIfEnabled({ ...releasedOrder, release_status: 'released' }, originContext);
-    }
   };
 
   const totalActiveScheduled = Math.max(

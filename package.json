@@ -187,7 +187,7 @@
     "test:cloud-account-status": "node tests/run-electron-node-test.cjs tests/cloud-account-status.test.ts",
     "test:cloud-live-orders-batching": "node tests/run-electron-node-test.cjs tests/cloud-live-orders-batching.test.ts",
     "test:cloud-live-reports": "node tests/run-electron-node-test.cjs tests/cloud-live-reports-v1.test.ts",
-    "test:printer": "tsx --tsconfig tests/tsconfig.json -r ./tests/register-tsx.cjs tests/printer.test.ts && tsx --tsconfig tests/tsconfig.json -r ./tests/register-tsx.cjs tests/ipp-client.test.ts && npm run test:printer-api && npm run test:printer-zero-setup-api && npm run test:print-menu-printer-selection && npm run test:printer-ipc && npm run test:escpos-status && npm run test:network-escpos-drain && npm run test:lan-discovery && npm run test:capability-db && npm run test:print-failure-help && npm run test:windows-queue-bypass && npm run test:print-failure-facts",
+    "test:printer": "tsx --tsconfig tests/tsconfig.json -r ./tests/register-tsx.cjs tests/printer.test.ts && tsx --tsconfig tests/tsconfig.json -r ./tests/register-tsx.cjs tests/ipp-client.test.ts && npm run test:printer-api && npm run test:printer-zero-setup-api && npm run test:print-menu-printer-selection && npm run test:printer-ipc && npm run test:escpos-status && npm run test:network-escpos-drain && npm run test:lan-discovery && npm run test:capability-db && npm run test:print-failure-help && npm run test:windows-queue-bypass && npm run test:print-failure-facts && npm run test:kitchen-print-routing && npm run test:automatic-desktop-printing && npm run test:durable-print-jobs",
     "test:print-failure-help": "tsx --tsconfig tests/tsconfig.json -r ./tests/register-tsx.cjs tests/print-failure-help.test.ts",
     "test:escpos-status": "tsx --tsconfig tests/tsconfig.json -r ./tests/register-tsx.cjs tests/escpos-status.test.ts",
     "test:network-escpos-drain": "tsx --tsconfig tests/tsconfig.json -r ./tests/register-tsx.cjs tests/network-escpos-drain.test.ts",
@@ -446,7 +446,10 @@
     "test:channel-orders": "node tests/run-electron-node-test.cjs tests/channel-orders.test.ts && tsx --tsconfig tests/tsconfig.json -r ./tests/register-tsx.cjs tests/channel-orders-ui.test.ts && tsx --tsconfig tests/tsconfig.json -r ./tests/register-tsx.cjs tests/table-qr-frontend.test.ts",
     "test:tour-coverage": "tsx --tsconfig tests/tsconfig.json -r ./tests/register-tsx.cjs tests/tour-coverage.test.ts",
     "test:command-palette": "tsx --tsconfig tests/tsconfig.json -r ./tests/register-tsx.cjs tests/command-palette.test.ts",
-    "test:feature-tips": "tsx --tsconfig tests/tsconfig.json -r ./tests/register-tsx.cjs tests/feature-tips.test.ts"
+    "test:feature-tips": "tsx --tsconfig tests/tsconfig.json -r ./tests/register-tsx.cjs tests/feature-tips.test.ts",
+    "test:kitchen-print-routing": "node tests/run-electron-node-test.cjs tests/kitchen-print-routing.test.ts",
+    "test:automatic-desktop-printing": "tsx --tsconfig tests/tsconfig.json -r ./tests/register-tsx.cjs tests/automatic-desktop-printing.test.ts",
+    "test:durable-print-jobs": "node tests/run-electron-node-test.cjs tests/durable-print-jobs.test.ts && node tests/run-electron-node-test.cjs tests/migration-v152-print-jobs.test.ts"
   },
   "author": {
     "name": "Flo",

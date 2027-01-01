@@ -104,6 +104,11 @@ async function main() {
   await startServer();
   base = `http://127.0.0.1:${getServerPort()}`;
   const owner = seedOwnerUser(db());
+  db()
+    .prepare(
+      "INSERT INTO cash_sessions(opened_by,opened_by_name,opened_at,opening_float_cents,status) VALUES(?,?,datetime('now'),0,'open')",
+    )
+    .run(owner.userId, 'Owner');
   const manager = seedManagerUser(db());
   const chefId = 'chef-test-001';
   run(

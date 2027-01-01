@@ -129,9 +129,10 @@ export function KitchenStationsSettingsTab({
   const defaultStationCategories = stationCategories.filter(
     (category) => !stationsByCategoryId.has(category.id),
   );
-  const defaultKitchenPrinter = [...hwPrinters]
-    .filter((printer) => printer.connection_type !== 'webusb')
-    .sort((a, b) => b.is_default - a.is_default || a.name.localeCompare(b.name))[0];
+  const catchAll = stations.find(
+    (s) => s.is_active === 1 && stationCategoryIdsByStation.get(s.id)?.length === 0,
+  );
+  const defaultKitchenPrinter = hwPrinters.find((p) => p.id === catchAll?.printer_id);
   const selectedStationCategories = stationCategories.filter((category) =>
     stationForm.category_ids.includes(category.id),
   );
@@ -310,7 +311,7 @@ export function KitchenStationsSettingsTab({
                           ? categoryNames.join(', ')
                           : t('stationNoCategories')}
                         {' · '}
-                        {printer ? printer.name : t('stationNoPrinter')}
+                        {printer ? printer.name : t('stationNoPrinterConfigured')}
                         {' · '}
                         {chefs.length > 0
                           ? chefs.map((chef) => chef.name).join(', ')
@@ -493,12 +494,14 @@ export function KitchenStationsSettingsTab({
                     onChange={(e) => setStationForm((f) => ({ ...f, printer_id: e.target.value }))}
                     className="w-full px-3 py-2 border border-border rounded-lg text-sm bg-card"
                   >
-                    <option value="">{t('stationUseDefaultPrinter')}</option>
-                    {hwPrinters.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
+                    <option value="">{t('stationNoPrinterConfigured')}</option>
+                    {hwPrinters
+                      .filter((p) => p.connection_type !== 'webusb')
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
                   </select>
                 </div>
 

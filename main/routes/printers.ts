@@ -1,6 +1,17 @@
 import { Router, Request, Response } from 'express';
-import { callOutNameFor } from '../services/drive-through';
-import { partnerReceiptLines } from '../services/partners/ticket';
+import { enqueueReceipt, hasReceiptHistory } from '../printers/job-intents';
+import { publicJob, insertJob, businessScope } from '../printers/job-store';
+import { frozenPrinter } from '../printers/job-intents';
+import { snapshotSettings } from '../printers/job-snapshots';
+import {
+  receiptSnapshot,
+  hasOrderBeenEdited,
+  tenantSettingValue,
+  resolveTenantKotLanguage,
+  tenantLanguage,
+  resolveTenantReceiptLanguages,
+} from '../printers/job-snapshots';
+export { tenantLanguage } from '../printers/job-snapshots';
 import {
   getDatabase,
   now,
@@ -10,16 +21,12 @@ import {
   parseItemJson,
 } from '../db';
 import { getOrderWithItems } from './bills';
-import { resolveOrderDeliveryContact } from '../lib/delivery-contact';
 import { loadProductRelationsBatch } from './products';
 import { randomUUID } from 'node:crypto';
 import {
   printViaNetwork,
   printViaUSB,
   renderTestPage,
-  printReceiptDetailed,
-  printKOTDetailed,
-  printDeliverySlipDetailed,
   printPaymentTicketDetailed,
   detectConnectedPrinters,
   prepareReceipt,
@@ -27,6 +34,9 @@ import {
   printMenuDocument,
   validateNetworkPrinterTarget,
 } from '../printers/thermal';
+import { dispatchKitchenTickets } from '../printers/kitchen-dispatch';
+import { KitchenRoutingError } from '../printers/kitchen-routing';
+export { routeItemsToStations } from '../printers/kitchen-routing';
 import { isUnsafeCupsPrinterName } from '../printers/print-failure-facts';
 import {
   discoverHandler,
@@ -45,19 +55,7 @@ import { detectPrintLanguageDirection } from '../printers/document-classic';
 import type { DeliverySlipPaymentBill } from '../../shared/print';
 import { PRINTER_TEXT_SIZES, normalizePrinterTextSize } from '../../shared/print/text-size';
 import { isKitchenItem, isTerminalItemStatus } from '../../shared/order-item-status';
-import {
-  BILL_LANGUAGE_POLICY_KEY,
-  KOT_LANGUAGE_POLICY_KEY,
-  parseStoredLanguagePolicy,
-} from '../lib/print-language-settings';
-import {
-  resolveKotLanguage,
-  resolveReceiptLanguages,
-  shouldShowCustomerNumber,
-  type KotLanguagePolicy,
-  type ReceiptLanguagePolicy,
-  isKotItemPending,
-} from '../../shared/print';
+import { isKotItemPending } from '../../shared/print';
 import {
   getSupportedPrinterProfiles,
   resolvePrinterProfile,
@@ -70,10 +68,7 @@ import { getOpenSession, listOpenSessions } from '../services/shift-session-gate
 import {
   formatCurrencyForTenant,
   formatDateForTenant,
-  getCountryByCode,
-  getCurrencySymbol,
   resolveRegionalSnapshot,
-  resolveTenantCurrency,
   RegionalNotConfiguredError,
 } from '../countries';
 import { asyncHandler } from '../middleware/async-handler';
@@ -93,23 +88,18 @@ const PRINT_DOCUMENT_ROUTES: Readonly<Record<string, string>> = {
   '/kick-drawer': 'drawer',
 };
 
-// One observation point for every print outcome, so a new print route only needs
-// an entry above to raise printer alerts.
+// Queued documents report submission outcomes from the worker, not HTTP acceptance.
 router.use((req: Request, res: Response, next) => {
   const document =
     PRINT_DOCUMENT_ROUTES[req.path] ?? (req.path.endsWith('/test') ? 'test' : undefined);
   if (req.method !== 'POST' || !document) return next();
   res.once('finish', () => {
-    const printed = document === 'kot' && res.statusCode === 200;
-    if (res.statusCode !== 502 && !printed) return;
+    if (res.statusCode !== 502 && !(document === 'kot' && res.statusCode === 422)) return;
     const user = (req as Request & { user?: { userId?: string; role?: string } }).user;
     try {
       emitDomainEvent(
-        printed ? 'kitchen.ticket_printed' : 'printer.failed',
-        {
-          document,
-          ...(printed && req.body?.orderId ? { order_id: String(req.body.orderId) } : {}),
-        },
+        'printer.failed',
+        { document },
         {
           actor: user?.userId
             ? { type: 'staff', id: user.userId, role: user.role ?? null }
@@ -294,22 +284,6 @@ function getDefaultPrinter(db: ReturnType<typeof getDatabase>): DefaultPrinter |
   return db.prepare('SELECT * FROM printers WHERE is_default = 1').get() as
     | DefaultPrinter
     | undefined;
-}
-
-function hasOrderBeenEdited(db: ReturnType<typeof getDatabase>, orderId: unknown): boolean {
-  if (orderId === undefined || orderId === null || String(orderId).trim() === '') return false;
-  try {
-    const row = db
-      .prepare(
-        `SELECT 1 AS edited FROM order_audit_log
-         WHERE order_id = ? AND action IN ('order_edited', 'item_edited')
-         LIMIT 1`,
-      )
-      .get(orderId) as { edited?: number } | undefined;
-    return row?.edited === 1;
-  } catch {
-    return false;
-  }
 }
 
 // Hydrates order items with add-ons from normalized order_item_addons.
@@ -1188,13 +1162,6 @@ router.post(
         printer = { id: 0, name: 'Default 80mm Preview', paper_width: '80mm' };
       }
 
-      if (!printer) {
-        console.log('[Print Bill] Error: No default printer');
-        return res
-          .status(400)
-          .json({ error: 'No default printer configured. Add a printer in Settings.' });
-      }
-
       // If only orderId is given and no bill exists yet, synthesize an unpaid running bill from the order.
       let bill: any;
       if (billId) {
@@ -1246,122 +1213,14 @@ router.post(
         };
       }
 
-      const orderEdited = isEdited === true || hasOrderBeenEdited(db, order.id);
-      order.is_edited = orderEdited;
-      bill.is_edited = orderEdited;
-
-      // Fetch table info
-      if (order.table_id && !order.table) {
-        const table: any = db.prepare('SELECT * FROM tables WHERE id = ?').get(order.table_id);
-        if (table) {
-          order.table = { name: table.number };
-        }
-      }
-
-      // Fetch business settings for bill template
-      const settingsRows = db.prepare('SELECT key, value FROM settings').all() as {
-        key: string;
-        value: string;
-      }[];
-      const settings: Record<string, string> = Object.fromEntries(
-        settingsRows.map((r) => [r.key, r.value]),
-      );
-
-      // Customer + loyalty context, only relevant when the bill or order is tied to a customer
-      let customer: any = null;
-      let pointsEarned = 0;
-      let pointsRedeemed = 0;
-      let pointsBalance: number | null = null;
-      const effectiveCustomerId = bill.customer_id || order.customer_id;
-      if (effectiveCustomerId) {
-        customer = db
-          .prepare('SELECT name, phone, country_code, address FROM customers WHERE id = ?')
-          .get(effectiveCustomerId);
-      }
-      if (bill.customer_id) {
-        const earned = db
-          .prepare(
-            `SELECT COALESCE(SUM(amount), 0) as total FROM loyalty_ledger WHERE bill_id = ? AND type = 'credit'`,
-          )
-          .get(bill.id) as { total: number };
-        pointsEarned = earned.total;
-
-        const redeemed = db
-          .prepare(
-            `SELECT COALESCE(SUM(amount), 0) as total FROM loyalty_ledger WHERE bill_id = ? AND type = 'debit'`,
-          )
-          .get(bill.id) as { total: number };
-        pointsRedeemed = redeemed.total;
-
-        if (['true', '1'].includes(settings.loyalty_enabled || '')) {
-          const credits = db
-            .prepare(
-              `SELECT COALESCE(SUM(amount), 0) as total FROM loyalty_ledger WHERE customer_id = ? AND type = 'credit'`,
-            )
-            .get(bill.customer_id) as { total: number };
-          const debits = db
-            .prepare(
-              `SELECT COALESCE(SUM(amount), 0) as total FROM loyalty_ledger WHERE customer_id = ? AND type = 'debit'`,
-            )
-            .get(bill.customer_id) as { total: number };
-          pointsBalance = Math.max(0, credits.total - debits.total);
-        }
-      }
-
-      const resolvedContact = resolveOrderDeliveryContact(order, customer);
-      if (order.type === 'delivery') {
-        order = {
-          ...order,
-          delivery_address: resolvedContact.address || null,
-          delivery_phone: resolvedContact.phone || null,
-        };
-      }
-
-      const country = settings.country || '';
-      const currency = resolveTenantCurrency(settings.currency, country);
-      const business = {
-        name: settings.business_name || '',
-        address: settings.business_address || '',
-        phone: settings.business_phone || '',
-        taxRegistrationNumber: settings.tax_registration_number || '',
-        currency,
-        // CLDR-derived only — a stored currency_symbol setting is not an input
-        // (docs/reference/product-invariants.md: no per-store override of a snapshot value).
-        currency_symbol: getCurrencySymbol(currency, getCountryByCode(country)?.locale) || currency,
-        country,
-        instagram_handle: settings.instagram_handle || '',
-        customer_name: customer?.name || callOutNameFor(db, bill.order_id),
-        customer_phone: resolvedContact.phone,
-        // One shared rule, so the receipt and the slip cannot disagree.
-        show_customer_phone: shouldShowCustomerNumber({
-          showOnReceipts: settings.bill_show_customer_phone !== 'false',
-          alwaysForDeliveryOrders: settings.bill_delivery_show_customer_phone_always !== 'false',
-          orderType: String(order?.type ?? ''),
-        }),
-        points_earned: pointsEarned,
-        points_redeemed: pointsRedeemed,
-        points_balance: pointsBalance,
-        trim_decimals: settings.printer_trim_decimals === 'true',
-        timezone: settings.timezone || getCountryByCode(country)?.timezone || '',
-        show_name: settings.bill_show_name !== 'false',
-        show_address: settings.bill_show_address !== 'false',
-        show_phone: settings.bill_show_phone !== 'false',
-        show_tax_id: settings.bill_show_tax_id === 'true',
-        show_tax_breakdown: settings.bill_show_tax_breakdown !== 'false',
-        show_customer_name: settings.bill_show_customer_name !== 'false',
-        show_table_number: settings.bill_show_table_number !== 'false',
-        show_large_order_number: settings.bill_show_large_order_number !== 'false',
-        show_logo: settings.bill_show_logo === 'true',
-        receipt_logo: settings.receipt_logo || '',
-        receipt_logo_raster: settings.receipt_logo_raster || '',
-        footer_note: settings.bill_footer_message || '',
+      const snapshot = receiptSnapshot(db, order, bill, { isEdited, isReprint });
+      ({ order, bill } = snapshot);
+      const business = snapshot.business,
+        billTemplate = snapshot.template;
+      const receiptLanguages = {
+        primary: snapshot.language!,
+        additional: snapshot.additionalLanguage,
       };
-      const billTemplate = settings.bill_template;
-      // Resolves primary and optional secondary receipt languages from tenant policy.
-      const receiptLanguages = resolveTenantReceiptLanguages(db);
-      console.log('[Print Bill] Preparing receipt', { template: billTemplate || 'classic' });
-      order.partner_lines = partnerReceiptLines(db, order, receiptLanguages.primary);
-
       if (preview === true) {
         // Previews and prints share the same document formatting pipeline.
         const prepared = prepareReceipt(
@@ -1386,49 +1245,25 @@ router.post(
         });
       }
 
-      const result = await printReceiptDetailed(
-        order,
-        bill,
-        business,
-        billTemplate || 'classic',
-        useUnicode,
-        isReprint,
-        getHttpRequestSignal(req),
-        arabicShapingOverride,
-        receiptLanguages.primary,
-        receiptLanguages.additional,
-      );
-      console.log('[Print Bill] Print completed', {
-        ok: result.ok,
-        code: result.code,
-        correlation_id: result.correlationId,
-        stage: result.stage,
-        failure_class: result.failureClass,
-        warning_count: result.warnings?.length || 0,
+      const prior = db
+        .prepare(
+          "SELECT 1 FROM print_jobs WHERE tenant_id=? AND order_id=? AND document_type='receipt' AND (bill_id=? OR (bill_id IS NULL AND ?=0)) LIMIT 1",
+        )
+        .get(businessScope(db), order.id, bill.id, bill.id);
+      const reprint =
+        req.body.automatic !== true &&
+        (isReprint === true ||
+          (req.body.automatic === false && (!!prior || hasReceiptHistory(db, bill))));
+      snapshot.isReprint = reprint;
+      const key = req.get('Idempotency-Key');
+      if (reprint && !key)
+        return res.status(400).json({ error: 'A reprint operation key is required' });
+      const job = enqueueReceipt(db, snapshot, {
+        manualKey: reprint ? key : undefined,
+        operationId: key,
+        actorId: authUser?.userId,
       });
-
-      if (result.ok) {
-        res.json({ success: true, warnings: result.warnings || [] });
-      } else {
-        const rawConnectionType = (printer as { connection_type?: unknown } | null | undefined)
-          ?.connection_type;
-        const connectionType =
-          rawConnectionType === 'network' ||
-          rawConnectionType === 'usb' ||
-          rawConnectionType === 'webusb'
-            ? rawConnectionType
-            : 'unknown';
-        res.status(502).json({
-          error: result.detail || 'Print failed. Check printer connection and settings.',
-          detail: result.detail,
-          failure_class: result.failureClass,
-          connection_type: connectionType,
-          code: result.code,
-          correlation_id: result.correlationId,
-          stage: result.stage,
-          warnings: result.warnings || [],
-        });
-      }
+      return res.json({ success: true, queued: true, jobs: [publicJob(job)], warnings: [] });
     } catch (error: any) {
       res.locals.postHogError = error;
       console.error('[Print Bill] Error:', error);
@@ -1437,84 +1272,6 @@ router.post(
     }
   }),
 );
-
-// Routes items to kitchen stations by category, falling back to default kitchen.
-export function routeItemsToStations(
-  db: any,
-  orderItems: any[],
-): { stationName: string; printer: any; items: any[] }[] {
-  const rawStations = db
-    .prepare(`SELECT * FROM kitchen_stations WHERE is_active = 1 AND printer_id IS NOT NULL`)
-    .all() as any[];
-
-  const stations = rawStations
-    .map((s) => {
-      let categoryIds: string[] = [];
-      let validCategories = true;
-      if (s.category_ids != null && String(s.category_ids).trim() !== '') {
-        try {
-          const parsed = JSON.parse(s.category_ids);
-          if (Array.isArray(parsed)) {
-            categoryIds = parsed.filter((id) => id != null && String(id).trim() !== '').map(String);
-          } else {
-            validCategories = false;
-          }
-        } catch {
-          validCategories = false;
-        }
-      }
-      const printer = db
-        .prepare(
-          `SELECT * FROM printers
-         WHERE id = ? AND connection_type != 'webusb'`,
-        )
-        .get(s.printer_id);
-      return { ...s, categoryIds, validCategories, printer };
-    })
-    .filter((s) => s.validCategories && s.printer);
-
-  if (stations.length === 0) {
-    return [{ stationName: 'Kitchen', printer: null, items: orderItems }];
-  }
-
-  const restrictedStations = stations.filter((s) => s.categoryIds.length > 0);
-  const unrestrictedStation = stations.find((s) => s.categoryIds.length === 0);
-
-  const groups = new Map<string, { stationName: string; printer: any; items: any[] }>();
-  const unrouted: any[] = [];
-
-  for (const item of orderItems) {
-    const product: any = item.product_id
-      ? db
-          .prepare(
-            'SELECT p.category_id, c.parent_id FROM products p LEFT JOIN categories c ON c.id = p.category_id WHERE p.id = ?',
-          )
-          .get(item.product_id)
-      : null;
-    const categoryId = product?.category_id != null ? String(product.category_id) : null;
-    const parentId = product?.parent_id != null ? String(product.parent_id) : null;
-    const matched =
-      (categoryId
-        ? restrictedStations.find((s) => s.categoryIds.includes(categoryId))
-        : undefined) ??
-      (parentId ? restrictedStations.find((s) => s.categoryIds.includes(parentId)) : undefined) ??
-      unrestrictedStation;
-    if (matched) {
-      if (!groups.has(matched.id)) {
-        groups.set(matched.id, { stationName: matched.name, printer: matched.printer, items: [] });
-      }
-      groups.get(matched.id)!.items.push(item);
-    } else {
-      unrouted.push(item);
-    }
-  }
-
-  const result = Array.from(groups.values());
-  if (unrouted.length > 0) {
-    result.push({ stationName: 'Kitchen', printer: null, items: unrouted });
-  }
-  return result;
-}
 
 // POST /api/printers/print-kot — print KOT via backend (desktop app).
 // Uses `sales` so the waiter terminal's "server" role can print its own orders.
@@ -1530,7 +1287,14 @@ router.post(
       });
     }
     try {
-      const { orderId, stationName, items, useUnicode = false, isEdited = false } = req.body;
+      const {
+        orderId,
+        stationId,
+        stationName,
+        items,
+        useUnicode = false,
+        isEdited = false,
+      } = req.body;
       // Global text shaping setting; explicit boolean overrides printer profile capability.
       const arabicShapingOverride =
         typeof req.body?.arabicShaping === 'boolean' ? req.body.arabicShaping : undefined;
@@ -1541,6 +1305,7 @@ router.post(
 
       const db = getDatabase();
       const order: any = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
+      if (!order) return res.status(404).json({ error: 'Order not found' });
       if (order?.release_status && order.release_status !== 'released') {
         return res.status(409).json({
           error: 'Cannot print KOT for a scheduled order before it is released to the kitchen',
@@ -1553,36 +1318,15 @@ router.post(
           .filter((row) => row?.id !== undefined && row?.id !== null)
           .map((row) => [String(row.id), row]),
       );
-      const kotSourceItems = (Array.isArray(items) ? items : orderItems).filter((item: any) => {
-        const stored =
-          item?.id !== undefined && item?.id !== null
-            ? storedItemsById.get(String(item.id))
-            : undefined;
-        return isKitchenItem(stored ?? item) && isKotItemPending(item?.status);
-      });
-      if (order && kotSourceItems.length === 0) {
-        return res.json({ success: true, skipped: true, warnings: [] });
-      }
-
-      const printer = db
-        .prepare(
-          `SELECT * FROM printers
-       WHERE connection_type != 'webusb'
-       ORDER BY is_default DESC, name
-       LIMIT 1`,
-        )
-        .get();
-
-      if (!printer) {
-        return res
-          .status(400)
-          .json({ error: 'No default printer configured. Add a printer in Settings.' });
-      }
-
-      if (!order) {
-        return res.status(404).json({ error: 'Order not found' });
-      }
-
+      const kotSourceItems = (Array.isArray(items) ? items : orderItems)
+        .map((item: any) => {
+          const stored =
+            item?.id !== undefined && item?.id !== null
+              ? storedItemsById.get(String(item.id))
+              : undefined;
+          return stored ?? item;
+        })
+        .filter((item: any) => isKitchenItem(item) && isKotItemPending(item?.status));
       const kotLanguage = resolveTenantKotLanguage(db);
 
       // Fetch table/customer info if available so backend KOT metadata matches
@@ -1603,71 +1347,49 @@ router.post(
         tenantSettingValue(db, 'bill_show_large_order_number') !== 'false';
       order.is_edited = isEdited === true || hasOrderBeenEdited(db, order.id);
 
-      // Specific station prints one ticket; unassigned item overrides route by station.
-      let success = true;
-      const warnings: NonNullable<Awaited<ReturnType<typeof printKOTDetailed>>['warnings']> = [];
-      let failure: Awaited<ReturnType<typeof printKOTDetailed>> | null = null;
-      let failedPrinter: any = printer;
-
-      if (stationName) {
-        const station = stationName || 'Kitchen';
-        if (kotSourceItems.length > 0) {
-          const result = await printKOTDetailed(
-            order,
-            kotSourceItems,
-            station,
-            useUnicode,
-            undefined,
-            getHttpRequestSignal(req),
-            arabicShapingOverride,
-            kotLanguage,
-          );
-          success = result.ok;
-          failure = result.ok ? null : result;
-          warnings.push(...(result.warnings || []));
-        }
-      } else {
-        const groups = routeItemsToStations(db, kotSourceItems).filter((g) => g.items.length > 0);
-        for (const group of groups) {
-          const result = await printKOTDetailed(
-            order,
-            group.items,
-            group.stationName,
-            useUnicode,
-            group.printer || undefined,
-            getHttpRequestSignal(req),
-            arabicShapingOverride,
-            kotLanguage,
-          );
-          success = success && result.ok;
-          warnings.push(...(result.warnings || []));
-          if (!result.ok && !failure) {
-            failure = result;
-            failedPrinter = group.printer || printer;
-          }
-        }
-      }
-
-      if (success) {
-        res.json({ success: true, warnings });
-      } else {
-        const connectionType =
-          failedPrinter?.connection_type === 'network' ||
-          failedPrinter?.connection_type === 'usb' ||
-          failedPrinter?.connection_type === 'webusb'
-            ? failedPrinter.connection_type
-            : 'unknown';
-        res.status(502).json({
-          error: failure?.detail || 'KOT print failed. Check printer connection.',
-          detail: failure?.detail,
-          failure_class: failure?.failureClass,
-          connection_type: connectionType,
-          code: failure?.code,
-          correlation_id: failure?.correlationId,
-          stage: failure?.stage,
+      if (req.body.isReprint === true && !req.get('Idempotency-Key'))
+        return res.status(400).json({ error: 'A reprint operation key is required' });
+      const outcome = await dispatchKitchenTickets(db, order, kotSourceItems, {
+        stationId,
+        stationName,
+        useUnicode,
+        signal: getHttpRequestSignal(req),
+        arabicShaping: arabicShapingOverride,
+        language: kotLanguage,
+        actorId: (req as any).user?.userId,
+        manualKey: req.body.isReprint === true ? req.get('Idempotency-Key') : undefined,
+      });
+      if (outcome.ok)
+        return res.json({
+          success: true,
+          skipped: outcome.results.length === 0,
+          warnings: outcome.warnings,
+          results: outcome.results,
+          queued: true,
+        });
+      const failure = outcome.failure!;
+      return res.status(failure.stage === 'prepare' ? 422 : 502).json({
+        error: failure.detail || 'KOT print failed. Check printer connection.',
+        detail: failure.detail,
+        code: failure.code,
+        failure_class: failure.failureClass,
+        correlation_id: failure.correlationId,
+        stage: failure.stage,
+        partial: outcome.anyQueued,
+        connection_type: failure.connection_type,
+        results: outcome.results,
+        warnings: outcome.warnings,
+      });
+    } catch (error: any) {
+      if (error instanceof KitchenRoutingError) {
+        return res.status(error.status).json({
+          error: error.message,
+          detail: error.message,
+          code: error.code,
+          stage: 'prepare',
+          failure_class: 'not_configured',
         });
       }
-    } catch (error: any) {
       res.locals.postHogError = error;
       console.error('[Print KOT] Error:', error);
       console.error('[API] Internal error:', error);
@@ -1735,16 +1457,11 @@ router.post(
       const printer = db
         .prepare(
           `SELECT * FROM printers
-       WHERE connection_type != 'webusb'
-       ORDER BY is_default DESC, name
+       WHERE connection_type IN ('usb','network') AND is_default=1
+       ORDER BY name
        LIMIT 1`,
         )
         .get();
-      if (!printer) {
-        return res
-          .status(400)
-          .json({ error: 'No default printer configured. Add a printer in Settings.' });
-      }
 
       const order = getOrderWithItems(db, Number(orderId));
       if (!order) {
@@ -1809,42 +1526,27 @@ router.post(
             | { value?: string }
             | undefined
         )?.value !== 'false';
-      const result = await printDeliverySlipDetailed(
-        deliverySlipOrder,
-        items,
-        {
-          name: customer?.name || '',
-          phone,
-          // The address confirmed for this delivery wins over the customer's
-          // standing record; the slip records which one it printed.
-          address: resolvedAddress,
+      const key = req.get('Idempotency-Key');
+      if (!key) return res.status(400).json({ error: 'A delivery-slip operation key is required' });
+      const job = insertJob(db, {
+        operationId: key,
+        key: 'delivery-slip:' + order.id + ':' + key,
+        printer: frozenPrinter(printer, snapshotSettings(db)),
+        actorId: (req as any).user?.userId,
+        error: printer
+          ? undefined
+          : 'No default host printer configured. Check Settings > Printers.',
+        snapshot: {
+          kind: 'delivery_slip',
+          showCustomerPhone,
+          order: deliverySlipOrder,
+          items,
+          contact: { name: customer?.name || '', phone, address: resolvedAddress },
+          settings: snapshotSettings(db),
+          language,
         },
-        useUnicode,
-        undefined,
-        getHttpRequestSignal(req),
-        arabicShapingOverride,
-        language,
-        order.type === 'delivery' ? true : showCustomerPhone,
-      );
-
-      if (result.ok) {
-        return res.json({ success: true, warnings: result.warnings || [] });
-      }
-      const connectionType =
-        (printer as any)?.connection_type === 'network' ||
-        (printer as any)?.connection_type === 'usb' ||
-        (printer as any)?.connection_type === 'webusb'
-          ? (printer as any).connection_type
-          : 'unknown';
-      return res.status(502).json({
-        error: result.detail || 'Delivery slip print failed. Check printer connection.',
-        detail: result.detail,
-        failure_class: result.failureClass,
-        connection_type: connectionType,
-        code: result.code,
-        correlation_id: result.correlationId,
-        stage: result.stage,
       });
+      return res.json({ success: true, queued: true, jobs: [publicJob(job)], warnings: [] });
     } catch (error: unknown) {
       res.locals.postHogError = error;
       console.error('[Print Delivery Slip] Error:', error);
@@ -2006,53 +1708,6 @@ router.post(
 
 export const printerRoutes = router;
 
-/** Tenant-configured language for print labels, defaulting to 'en'. */
-export function tenantLanguage(db: ReturnType<typeof getDatabase>): string {
-  try {
-    const row = db.prepare("SELECT value FROM settings WHERE key = 'language'").get() as
-      | { value?: string }
-      | undefined;
-    return row?.value || 'en';
-  } catch {
-    return 'en';
-  }
-}
-
-function tenantSettingValue(db: ReturnType<typeof getDatabase>, key: string): string | undefined {
-  try {
-    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as
-      | { value?: string }
-      | undefined;
-    return row?.value;
-  } catch {
-    return undefined;
-  }
-}
-
-/** Resolves primary and optional secondary receipt languages from tenant policy. */
-function resolveTenantReceiptLanguages(db: ReturnType<typeof getDatabase>): {
-  primary: string;
-  additional?: string;
-} {
-  const policy = parseStoredLanguagePolicy(
-    BILL_LANGUAGE_POLICY_KEY,
-    tenantSettingValue(db, BILL_LANGUAGE_POLICY_KEY),
-  ) as ReceiptLanguagePolicy;
-  const languages = resolveReceiptLanguages(policy, tenantLanguage(db));
-  return languages.length > 1
-    ? { primary: languages[0], additional: languages[1] }
-    : { primary: languages[0] };
-}
-
-/** Resolves kitchen ticket label language from tenant policy. */
-function resolveTenantKotLanguage(db: ReturnType<typeof getDatabase>): string {
-  const policy = parseStoredLanguagePolicy(
-    KOT_LANGUAGE_POLICY_KEY,
-    tenantSettingValue(db, KOT_LANGUAGE_POLICY_KEY),
-  ) as KotLanguagePolicy;
-  return resolveKotLanguage(policy, tenantLanguage(db));
-}
-
 /**
  * Automatically prints KOT tickets via configured backend printers when a
  * scheduled order is released to the kitchen and `auto_print_kot` is enabled.
@@ -2061,81 +1716,18 @@ export async function autoPrintReleasedOrderKot(
   db: ReturnType<typeof getDatabase>,
   orderId: string | number,
   itemIds?: ReadonlySet<number>,
-): Promise<boolean> {
-  try {
-    if (!isKotPrintingEnabled()) return false;
-    if (tenantSettingValue(db, 'auto_print_kot') !== 'true') return false;
-
-    const printer = db
-      .prepare(
-        `SELECT * FROM printers
-         WHERE connection_type != 'webusb'
-         ORDER BY is_default DESC, name
-         LIMIT 1`,
-      )
-      .get();
-    if (!printer) return false;
-
-    const order = db
-      .prepare("SELECT * FROM orders WHERE id = ? AND release_status = 'released'")
-      .get(orderId) as
-      | (Record<string, unknown> & {
-          table_id?: string | number | null;
-          customer_id?: string | number | null;
-        })
-      | undefined;
-    if (!order) return false;
-
-    if (order.table_id) {
-      const table = db.prepare('SELECT number FROM tables WHERE id = ?').get(order.table_id) as
-        | { number: string }
-        | undefined;
-      if (table) order.table = { name: table.number };
-    }
-    if (order.customer_id) {
-      const customer = db
-        .prepare('SELECT name FROM customers WHERE id = ?')
-        .get(order.customer_id) as { name: string } | undefined;
-      if (customer) order.customer = { name: customer.name };
-    }
-    order.show_large_order_number =
-      tenantSettingValue(db, 'bill_show_large_order_number') !== 'false';
-
-    const kotLanguage = resolveTenantKotLanguage(db);
-    const useUnicode = tenantSettingValue(db, 'printer_use_unicode') === 'true';
-    const arabicShapingSetting = tenantSettingValue(db, 'printer_arabic_shaping');
-    const arabicShapingOverride =
-      arabicShapingSetting !== undefined ? arabicShapingSetting === 'true' : undefined;
-
-    const kotSourceItems = getEffectiveOrderItems(db, String(orderId)).filter(
-      (item) =>
-        (!itemIds || itemIds.has(Number(item.id))) &&
-        !isTerminalItemStatus(item?.status) &&
-        isKitchenItem(item) &&
-        isKotItemPending(item?.status),
-    );
-    if (kotSourceItems.length === 0) return false;
-
-    const groups = routeItemsToStations(db, kotSourceItems).filter((g) => g.items.length > 0);
-    let anyPrinted = false;
-    for (const group of groups) {
-      const result = await printKOTDetailed(
-        order as Parameters<typeof printKOTDetailed>[0],
-        group.items,
-        group.stationName,
-        useUnicode,
-        group.printer || undefined,
-        undefined,
-        arabicShapingOverride,
-        kotLanguage,
-      );
-      if (result.ok) anyPrinted = true;
-      else emitDomainEvent('printer.failed', { document: 'kot', order_id: String(orderId) });
-    }
-    if (anyPrinted) emitDomainEvent('kitchen.ticket_printed', { order_id: String(orderId) });
-    return anyPrinted;
-  } catch (error) {
-    console.error('[Scheduled Release KOT] Automatic KOT print failed:', error);
-    return false;
-  }
+) {
+  const empty = { jobs: [] as Record<string, unknown>[], managed: true };
+  if (!isKotPrintingEnabled() || tenantSettingValue(db, 'auto_print_kot') !== 'true') return empty;
+  const order = db
+    .prepare("SELECT * FROM orders WHERE id=? AND release_status='released'")
+    .get(orderId) as any;
+  if (!order) return empty;
+  const items = getEffectiveOrderItems(db, String(orderId)).filter(
+    (i) => !itemIds || itemIds.has(Number(i.id)),
+  );
+  const result = await dispatchKitchenTickets(db, order, items, {
+    language: resolveTenantKotLanguage(db),
+  });
+  return { jobs: result.results, managed: true };
 }

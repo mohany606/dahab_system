@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, applyPrintingFixtureDiscount } from './helpers/printing-test';
 import { E2E_BASE_URL as BASE } from './helpers/urls';
 import {
   E2E_PASSWORD,
@@ -14,15 +14,14 @@ import {
 let ordersLayoutBefore: E2EOrdersLayout = 'split';
 // Restricted roles in this spec cannot write settings, so pin and restore with
 // the E2E owner token instead of whatever token the page happens to hold.
-const ordersLayoutOwnerToken = getE2eToken();
 
 test.beforeEach(async ({ page }) => {
-  ordersLayoutBefore = await readOrdersLayout(page, BASE, ordersLayoutOwnerToken);
-  await setOrdersLayout(page, 'cards', BASE, ordersLayoutOwnerToken);
+  ordersLayoutBefore = await readOrdersLayout(page, BASE, getE2eToken());
+  await setOrdersLayout(page, 'cards', BASE, getE2eToken());
 });
 
 test.afterEach(async ({ page }) => {
-  await setOrdersLayout(page, ordersLayoutBefore, BASE, ordersLayoutOwnerToken);
+  await setOrdersLayout(page, ordersLayoutBefore, BASE, getE2eToken());
 });
 
 /**
@@ -434,11 +433,7 @@ test('dine-in bill print reserves its popup before refreshing the order and prin
       },
     });
     expect(appendRes.ok()).toBeTruthy();
-    const discountRes = await page.request.patch(`${BASE}/api/orders/${order.id}/discount`, {
-      headers: authHeaders,
-      data: { discount_type: 'percentage', discount_value: 10 },
-    });
-    expect(discountRes.ok()).toBeTruthy();
+    await applyPrintingFixtureDiscount(page, order.id);
 
     const freshOrderRes = await page.request.get(`${BASE}/api/orders/${order.id}`, {
       headers: authHeaders,

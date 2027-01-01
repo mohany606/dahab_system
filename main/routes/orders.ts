@@ -3380,7 +3380,7 @@ router.post(
       return res.json({
         order: hydrated,
         already_released: result.outcome === 'already_released',
-        kot_auto_printed: result.kotAutoPrinted,
+        kot_print_jobs: result.kotPrintJobs,
       });
     } catch (error: unknown) {
       res.locals.postHogError = error;

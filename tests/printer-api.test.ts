@@ -504,11 +504,11 @@ async function runTests() {
       .post('/api/printers/print-bill')
       .send({ billId, preview: false });
     assert(
-      realPrintRes.status === 400,
-      `direct hardware print with 0 printers fails with 400 (got ${realPrintRes.status})`,
+      realPrintRes.status === 200,
+      `missing printer persists a failed job (got ${realPrintRes.status})`,
     );
     assert(
-      realPrintRes.body.error === 'No default printer configured. Add a printer in Settings.',
+      realPrintRes.body.jobs[0].failure_class === 'not_configured',
       'proper error message returned',
     );
 
@@ -556,8 +556,8 @@ async function runTests() {
       .post('/api/printers/print-bill')
       .send({ orderId, preview: false });
     assert(
-      realPrintRes.status === 400,
-      `direct print for an unbilled order still requires a configured printer (got ${realPrintRes.status})`,
+      realPrintRes.status === 200,
+      `unbilled order persists routing failure (got ${realPrintRes.status})`,
     );
 
     const missingOrderRes = await request(app)
@@ -608,8 +608,8 @@ async function runTests() {
 
     const deliveryOrderRes = db
       .prepare(
-        `INSERT INTO orders (order_number, status, type, subtotal, total, created_at, updated_at)
-       VALUES ('ORD-UNSUPPORTED-SLIP', 'completed', 'delivery', 11, 11, datetime('now'), datetime('now'))`,
+        `INSERT INTO orders (order_number, status, type, subtotal, total, delivery_address, delivery_phone, created_at, updated_at)
+       VALUES ('ORD-UNSUPPORTED-SLIP', 'completed', 'delivery', 11, 11, '10 Test Street', '+201000000001', datetime('now'), datetime('now'))`,
       )
       .run();
     const deliveryOrderId = Number(deliveryOrderRes.lastInsertRowid);
@@ -624,17 +624,23 @@ async function runTests() {
 
     const deliverySlipRes = await request(app)
       .post('/api/printers/print-delivery-slip')
+      .set('Idempotency-Key', 'unsupported-slip')
       .send({ orderId: deliveryOrderId });
+    await require('../main/printers/job-worker').processPrintJobs(db);
+    const slipJob = require('../main/printers/job-store').jobById(
+      db,
+      deliverySlipRes.body.jobs[0].id,
+    );
     assert(
-      deliverySlipRes.status === 502,
+      deliverySlipRes.status === 200 && slipJob.status === 'failed',
       `unsupported delivery-slip financial text is refused (got ${deliverySlipRes.status})`,
     );
     assert(
-      deliverySlipRes.body.failure_class === 'unsupported',
+      slipJob.failure_class === 'unsupported',
       'delivery-slip refusal is classified as unsupported',
     );
     assert(
-      deliverySlipRes.body.detail?.startsWith('Receipt not printed: a financial row'),
+      slipJob.failure_detail?.startsWith('Receipt not printed: a financial row'),
       'delivery-slip refusal includes the operator warning',
     );
     await new Promise<void>((resolve) => setImmediate(resolve));

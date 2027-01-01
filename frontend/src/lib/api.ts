@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { printIntentHeaders } from './printer/intent-headers';
 import type { NetworkFailureClass } from './transport-failure';
 
 declare module 'axios' {
@@ -103,6 +104,10 @@ const api = axios.create({
 
 // Attach JWT token to every request
 api.interceptors.request.use((config) => {
+  Object.assign(config.headers, printIntentHeaders());
+  if (config.url?.startsWith('/printers/print-') && !config.headers['Idempotency-Key']) {
+    config.headers['Idempotency-Key'] = createOperationReference() || undefined;
+  }
   if (typeof window !== 'undefined') {
     const token = localStorage.getItem('token');
     const headers = config.headers;

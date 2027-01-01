@@ -103,21 +103,27 @@ export async function withWindowsQueueBypass(
     return { ...original, detail: `${original.detail}${SNMP_DETAIL_SUFFIX}` };
   };
 
-  if (!tcpPort || !canBypassWindowsQueue(failure.detail, tcpPort)) return withSnmpNote(failure);
+  if (
+    failure.submission !== 'not_submitted' ||
+    !tcpPort ||
+    !canBypassWindowsQueue(failure.detail, tcpPort)
+  )
+    return withSnmpNote(failure);
 
   const direct = await options
     .printViaNetwork(tcpPort.host, tcpPort.port, data, options.signal)
     .catch(() => ({ ok: false }) as DispatchResult);
   if (direct.ok) {
     console.log(
-      `[Printer] Windows queue "${options.printerName || 'printer'}" refused (${failure.detail}); printed directly to its TCP/IP port`,
+      `[Printer] Windows queue "${options.printerName || 'printer'}" refused (${failure.detail}); submitted directly to its TCP/IP port`,
     );
     return {
       ok: true,
+      submission: 'submitted',
       transport: 'direct_tcp_fallback',
       detail: failure.detail,
       queuePort: failure.queuePort,
     };
   }
-  return withSnmpNote(failure);
+  return withSnmpNote({ ...failure, submission: direct.submission ?? 'unknown' });
 }

@@ -114,7 +114,7 @@ async function settle(): Promise<void> {
   }
 }
 
-const failure = { ok: false, detail: 'printer is offline' } as const;
+const failure = { ok: false, detail: 'printer is offline', submission: 'not_submitted' } as const;
 const options = { printerName: 'Rec', printViaNetwork };
 let fake: FakeEscposPrinter | null = null;
 
@@ -141,6 +141,14 @@ async function main(): Promise<void> {
     );
     await new Promise((resolve) => setTimeout(resolve, 150));
     assertEqualOrThrow(fake.connections, 1, 'paper out opens no connection');
+    for (const submission of ['unknown', undefined] as const) {
+      await withWindowsQueueBypass({ ...failure, submission }, localPort, PAYLOAD, options);
+    }
+    assertEqualOrThrow(
+      fake.connections,
+      1,
+      'ambiguous or unclassified Windows failure never opens a fallback connection',
+    );
   } finally {
     await fake.close();
   }

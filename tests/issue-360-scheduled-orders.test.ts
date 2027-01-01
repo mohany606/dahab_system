@@ -15,8 +15,6 @@ const os = require('os');
 const path = require('path');
 const testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flo-scheduled-orders-360-'));
 
-let kotPrintCalls: Array<{ orderId: unknown; stationName: string; itemCount: number }> = [];
-
 Module._load = function (request: string, parent: unknown, isMain: boolean) {
   if (request === 'electron') {
     return {
@@ -24,32 +22,7 @@ Module._load = function (request: string, parent: unknown, isMain: boolean) {
       powerMonitor: { on: () => {} },
     };
   }
-  const loaded = originalLoad.apply(this, arguments as any);
-  if (
-    typeof request === 'string' &&
-    (request.endsWith('/printers/thermal') || request.endsWith('\\printers\\thermal')) &&
-    loaded &&
-    typeof loaded.printKOTDetailed === 'function' &&
-    !(loaded as any).__scheduledKotWrapped
-  ) {
-    const origPrintKot = loaded.printKOTDetailed;
-    loaded.printKOTDetailed = async function (
-      order: any,
-      items: any[],
-      stationName: string,
-      ...rest: any[]
-    ) {
-      kotPrintCalls.push({
-        orderId: order?.id,
-        stationName,
-        itemCount: Array.isArray(items) ? items.length : 0,
-      });
-      return { ok: true, warnings: [] };
-    };
-    (loaded as any).__scheduledKotWrapped = true;
-    void origPrintKot;
-  }
-  return loaded;
+  return originalLoad.apply(this, arguments as any);
 };
 
 process.env.JWT_SECRET = 'test-secret-scheduled-orders-360';
@@ -196,6 +169,9 @@ async function main() {
   const db = initTestDb();
   const owner = seedOwnerUser(db);
   const manager = seedManagerUser(db);
+  db.prepare(
+    "INSERT INTO cash_sessions(opened_by,opened_by_name,opened_at,opening_float_cents,status) VALUES(?,?,datetime('now'),0,'open')",
+  ).run(owner.userId, 'Owner');
   db.prepare('UPDATE users SET pin_hash = ? WHERE id = ?').run(
     bcrypt.hashSync('9999', 10),
     owner.userId,
@@ -224,6 +200,7 @@ async function main() {
     `INSERT INTO kitchen_stations (id, name, category_ids, is_active, sort_order, created_at, updated_at)
      VALUES ('stn-sched-1', 'Main Line', ?, 1, 1, ?, ?)`,
   ).run(JSON.stringify(['cat-sched']), now(), now());
+  db.prepare("UPDATE kitchen_stations SET printer_id='prn-kot-1' WHERE id='stn-sched-1'").run();
   seedTable(db, 'tbl-sched-1', 1, 4);
   seedCustomer(db, 'cust-sched-1', 'Alex Customer', '+15550101234');
   seedCustomer(db, 'cust-sched-2', 'Sam Customer', '+15550105678');
@@ -528,7 +505,6 @@ async function main() {
     let scheduledOrder1ItemId = 0;
     let scheduledOrder1SavedUtc = '';
     {
-      kotPrintCalls = [];
       const futureWall = futureWallClockInZone('America/New_York', 120);
       const createRes = await api(baseUrl, '/api/orders', {
         method: 'POST',
@@ -580,7 +556,11 @@ async function main() {
       assertEqualOrThrow(addonStock(db, 'addon-syrup'), 10, 'add-on stock untouched pre-release');
       assertEqualOrThrow(supplyStock(db, beans.id), 500, 'beans supply untouched pre-release');
       assertEqualOrThrow(supplyStock(db, oatSupply.id), 100, 'milk supply untouched pre-release');
-      assertEqualOrThrow(kotPrintCalls.length, 0, 'no automatic KOT printed at scheduled creation');
+      assertEqualOrThrow(
+        Number(db.prepare("SELECT count(*) n FROM print_jobs WHERE document_type='kot'").get().n),
+        0,
+        'no automatic KOT printed at scheduled creation',
+      );
       assertLedgerReconciles(db, 'after scheduled order creation');
 
       // Changing store timezone setting preserves exact saved UTC instant
@@ -905,9 +885,9 @@ async function main() {
         'negative recipe-supply stock remains allowed at release (100 - 240 = -140)',
       );
       assertEqualOrThrow(
-        kotPrintCalls.length,
+        Number(db.prepare("SELECT count(*) n FROM print_jobs WHERE document_type='kot'").get().n),
         1,
-        'automatic KOT printed once when scheduled order released',
+        'automatic KOT queued once when scheduled order released',
       );
       assertLedgerReconciles(db, 'after concurrent scheduled release');
 
@@ -1309,10 +1289,34 @@ async function main() {
       });
       assertEqualOrThrow(custRes.status, 200, 'customer update allowed before payment');
 
+      const discountLogin = await api(baseUrl, '/api/auth/login', {
+        method: 'POST',
+        body: { email: 'owner@test.local', password: 'testpass123' },
+      });
+      assertEqualOrThrow(
+        discountLogin.status,
+        200,
+        'Owner signs in for session-bound discount approval',
+      );
+      const discountHeaders = { Authorization: `Bearer ${discountLogin.data.access_token}` };
+      const discountGrant = await api(baseUrl, '/api/owner-pin/authorize', {
+        method: 'POST',
+        headers: discountHeaders,
+        body: { pin: '9999', operation: 'order.discount.apply', orderId: paidScheduledOrderId },
+      });
+      assertEqualOrThrow(
+        discountGrant.status,
+        200,
+        'Owner authorizes this scheduled order discount',
+      );
       const discRes = await api(baseUrl, `/api/orders/${paidScheduledOrderId}/discount`, {
         method: 'PATCH',
-        headers: owner.authHeader,
-        body: { discount_type: 'percentage', discount_value: 10 },
+        headers: discountHeaders,
+        body: {
+          discount_type: 'percentage',
+          discount_value: 10,
+          authorization: discountGrant.data.authorization,
+        },
       });
       assertEqualOrThrow(discRes.status, 200, 'order discount allowed before payment');
 
@@ -1649,7 +1653,9 @@ async function main() {
       const supplyBeforeRefundHold = supplyStock(db, beans.id);
       const variantBeforeRefundHold = variantStock(db, 'var-tea-large');
       const addonBeforeRefundHold = addonStock(db, 'addon-syrup');
-      const printsBeforeRefundHold = kotPrintCalls.length;
+      const printsBeforeRefundHold = Number(
+        db.prepare("SELECT count(*) n FROM print_jobs WHERE document_type='kot'").get().n,
+      );
       db.prepare("UPDATE orders SET scheduled_for = '2000-01-01T00:00:00.000Z' WHERE id = ?").run(
         paidScheduledOrderId,
       );
@@ -1746,7 +1752,7 @@ async function main() {
         'refund hold does not deduct add-on stock',
       );
       assertEqualOrThrow(
-        kotPrintCalls.length,
+        Number(db.prepare("SELECT count(*) n FROM print_jobs WHERE document_type='kot'").get().n),
         printsBeforeRefundHold,
         'refund hold does not print a KOT',
       );

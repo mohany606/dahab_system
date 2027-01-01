@@ -5233,5 +5233,16 @@
     "queueFailed": "Не вдалося доставити оновлень: {count}",
     "retryNow": "Повторити зараз",
     "clearFailed": "Очистити невдалі"
+  },
+  "printJobs": {
+    "title": "Printing needs attention",
+    "failed": "Confirmed failure before submission",
+    "uncertain": "Uncertain submission outcome",
+    "checkPaper": "This ticket may already have printed. I checked the paper and confirm a reprint.",
+    "reprint": "Confirmed reprint without drawer pulse",
+    "target": "Explicitly select a replacement printer",
+    "askManager": "Ask a manager to assign a printer for this job.",
+    "retryFailed": "Retry failed. The saved order and payment are unchanged.",
+    "retry": "Retry"
   }
 }

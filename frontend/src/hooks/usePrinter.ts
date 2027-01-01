@@ -171,6 +171,7 @@ export type { PrintWarning } from '@/lib/printer/warnings';
 
 type PrintModeType = 'receipt' | 'tax' | 'kot';
 type PaperWidth = 58 | 80;
+type PrintIntent = { automatic?: boolean };
 
 /** Tenant fields a browser/thermal receipt needs for locale-correct rendering. */
 type ReceiptTenant = Pick<
@@ -184,10 +185,7 @@ type ReceiptTenant = Pick<
   | 'calendar'
 >;
 
-/**
- * A LAN terminal browser with its own USB printer prints there instead of on the host's printer.
- * The desktop app keeps the host route, which owns station routing and the cash drawer pulse.
- */
+/** LAN browsers may prefer local WebUSB; desktop receipts use the host. */
 function isTerminalBrowserRuntime(): boolean {
   return typeof window !== 'undefined' && !window.electronAPI;
 }
@@ -263,7 +261,7 @@ interface PrinterState {
   printBill: (
     bill: Bill,
     tenant: ReceiptTenant,
-    opts?: ReceiptOptions,
+    opts?: ReceiptOptions & PrintIntent,
     reservedWindow?: Window | null,
   ) => Promise<PrintWarning[]>;
   printTaxBill: (
@@ -271,7 +269,10 @@ interface PrinterState {
     tenant: ReceiptTenant,
     opts?: TaxBillOptions,
   ) => Promise<PrintWarning[]>;
-  printKot: (order: Order, opts?: KotOptions & { items?: OrderItem[] }) => Promise<PrintWarning[]>;
+  printKot: (
+    order: Order,
+    opts?: KotOptions & PrintIntent & { items?: OrderItem[]; stationId?: string },
+  ) => Promise<PrintWarning[]>;
   printDeliverySlip: (
     order: Order,
     contact: DeliverySlipContact,
@@ -349,6 +350,8 @@ export const usePrinterStore = create<PrinterState>()(
 
       printBill: async (bill, tenant, opts, reservedWindow) => {
         set({ lastError: null });
+        const automaticDesktop =
+          opts?.automatic === true && typeof window !== 'undefined' && !!window.electronAPI;
         let windowTransferred = false;
         let activeConnectionType = 'unknown';
         const authTenantIdAtStart = useAuthStore.getState().currentTenant?.id ?? null;
@@ -397,9 +400,6 @@ export const usePrinterStore = create<PrinterState>()(
           } = usePosSettingsStore.getState();
 
           const configuredPaperWidth: PaperWidth = printerPaperSize === 'thermal80' ? 80 : 58;
-          // One width for every path this bill can take. The byte encoders, the
-          // raster document, and the browser page all render the same bill, so
-          // they resolve the configured printer once rather than each guessing.
           const resolveBillColumns = () =>
             columnsForConfiguredPrinter(
               (get().webusbPrinter ?? (prefersTerminalUsbPrinter() ? null : get().hardwarePrinter))
@@ -471,12 +471,13 @@ export const usePrinterStore = create<PrinterState>()(
           const isEditedBill =
             opts?.isEdited === true || Boolean(bill.is_edited || bill.order?.is_edited);
 
-          const dispatchBillToHost = async (hostPrinter: HardwarePrinter) => {
+          const dispatchBillToHost = async (hostPrinter: HardwarePrinter | null) => {
             try {
               const response = await api.post<{ warnings?: PrintWarning[] }>(
                 '/printers/print-bill',
                 {
                   billId: bill.id,
+                  automatic: opts?.automatic === true,
                   useUnicode: printerUseUnicode,
                   arabicShaping: printerArabicShaping,
                   isReprint,
@@ -495,25 +496,26 @@ export const usePrinterStore = create<PrinterState>()(
               };
               const errorMsg =
                 e.response?.data?.detail || e.response?.data?.error || e.message || 'Print failed';
-              if (errorMsg.includes('No default printer configured')) {
+              if (!automaticDesktop && errorMsg.includes('No default printer configured')) {
                 toast('No thermal printer configured — printing via system print', { icon: 'ℹ️' });
                 return await executeBrowserPrint();
               }
               throw toPrinterOperationError(err, {
                 kind: 'receipt',
-                connectionType: hostPrinter.connection_type,
+                connectionType: hostPrinter?.connection_type,
                 stage: 'dispatch',
                 fallbackDetail: 'Print failed',
               });
             }
           };
           const initialHw = get().hardwarePrinter;
-          if (initialHw && get().printMethod === 'escpos' && !isTerminalBrowserRuntime()) {
+          if (
+            automaticDesktop ||
+            (initialHw && get().printMethod === 'escpos' && !isTerminalBrowserRuntime())
+          ) {
             return await dispatchBillToHost(initialHw);
           }
 
-          // Await startup silent reconnect before choosing host vs local WebUSB
-          // or falling back to browser print.
           await printerService.awaitPendingReconnect();
           throwIfTenantChanged();
           const hw = get().hardwarePrinter;
@@ -539,12 +541,10 @@ export const usePrinterStore = create<PrinterState>()(
           windowTransferred = true;
           activeConnectionType = 'webusb';
 
-          // ESC/POS thermal path: load requested language bundles before resolving labels.
           const languages = opts?.languages ?? (await resolveReadyBillPrintLanguages());
           throwIfTenantChanged();
           const failedLanguages = await ensurePrintLanguagesLoaded(languages);
           throwIfTenantChanged();
-          // Surface failed locale loads as warnings when labels fall back to English.
           const warnings: PrintWarning[] = failedLanguages.map((language) => ({
             field: 'receipt language',
             text: language,
@@ -899,13 +899,18 @@ export const usePrinterStore = create<PrinterState>()(
         }
         try {
           const hw = get().hardwarePrinter;
-          if (hw && get().printMethod === 'escpos') {
+          if (
+            (opts?.automatic === true && typeof window !== 'undefined' && !!window.electronAPI) ||
+            (hw && get().printMethod === 'escpos')
+          ) {
             try {
               const response = await api.post<{ warnings?: PrintWarning[] }>(
                 '/printers/print-kot',
                 {
                   orderId: order.id,
+                  automatic: opts?.automatic === true,
                   items: eligibleKotItems,
+                  stationId: opts?.stationId,
                   stationName: opts?.stationName,
                   useUnicode: printerUseUnicode,
                   arabicShaping: printerArabicShaping,
@@ -922,7 +927,7 @@ export const usePrinterStore = create<PrinterState>()(
               throwIfTenantChanged();
               throw toPrinterOperationError(err, {
                 kind: 'kot',
-                connectionType: hw.connection_type,
+                connectionType: hw?.connection_type,
                 stage: 'dispatch',
                 fallbackDetail: 'KOT print failed',
               });
@@ -947,8 +952,6 @@ export const usePrinterStore = create<PrinterState>()(
           const failedLanguages = await ensurePrintLanguagesLoaded([kotLanguage]);
           throwIfTenantChanged();
 
-          // Await startup silent reconnect before checking isConnected
-          // to avoid premature browser print fallbacks.
           await printerService.awaitPendingReconnect();
           throwIfTenantChanged();
           if (get().printMethod === 'escpos' && printerService.isConnected) {
@@ -1093,8 +1096,6 @@ export const usePrinterStore = create<PrinterState>()(
             ] as PrintWarning[];
           }
 
-          // Browser fallback: render semantic KOT HTML when hardware or WebUSB is unavailable.
-          // Ensure target KOT language bundle is loaded to avoid fallback to English labels.
           const paperWidth = (get().paperWidth || 80) === 80 ? 80 : 58;
           const { generateKotHtml } = await import('@/lib/printer/kot-web-print');
           throwIfTenantChanged();
@@ -1109,7 +1110,6 @@ export const usePrinterStore = create<PrinterState>()(
           });
           await printerService.printViaBrowser(html, paperWidth);
           throwIfTenantChanged();
-          // Surface failed locale loads as warnings when falling back to English labels.
           return failedLanguages.map((language) => ({
             field: 'kot language',
             text: language,

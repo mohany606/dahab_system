@@ -555,17 +555,25 @@ async function runTests() {
 
       const orderInfo = db
         .prepare(
-          `INSERT INTO orders (order_number, status, type, subtotal, total, delivery_address, created_at, updated_at)
-           VALUES ('ORD-DEL-502', 'pending', 'delivery', 10, 10, '10 Main St', ?, ?)`,
+          `INSERT INTO orders (order_number, status, type, subtotal, total, delivery_address, delivery_phone, created_at, updated_at)
+           VALUES ('ORD-DEL-502', 'pending', 'delivery', 10, 10, '10 Main St', '+201000000001', ?, ?)`,
         )
         .run(now(), now());
 
       const slipRes = await request(app)
         .post('/api/printers/print-delivery-slip')
+        .set('Idempotency-Key', 'closed-port-slip')
         .send({ orderId: Number(orderInfo.lastInsertRowid) });
-      assertEqualOrThrow(slipRes.status, 502, 'delivery slip to closed port returns 502');
+      assertEqualOrThrow(slipRes.status, 200, 'delivery slip is durably queued');
+      await require('../main/printers/job-worker').processPrintJobs(db);
+      const slipJob = require('../main/printers/job-store').jobById(db, slipRes.body.jobs[0].id);
       assertEqualOrThrow(
-        slipRes.body.connection_type,
+        slipJob.status,
+        'failed',
+        'closed port is a confirmed pre-submission failure',
+      );
+      assertEqualOrThrow(
+        JSON.parse(slipJob.printer_json).connection_type,
         'network',
         'delivery slip 502 payload includes connection_type',
       );

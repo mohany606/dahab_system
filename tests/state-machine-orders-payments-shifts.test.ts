@@ -11,7 +11,6 @@ const path = require('path');
 const { createHmac } = require('crypto');
 
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'flo-sm-orders-payments-shifts-'));
-const kotPrintCalls: Array<{ orderId: unknown; productIds: string[] }> = [];
 const electronApp = { isPackaged: false, getPath: () => userData, getVersion: () => 'test' };
 Module._load = function (request: string, parent: unknown, isMain: boolean) {
   if (request === 'electron') {
@@ -24,24 +23,7 @@ Module._load = function (request: string, parent: unknown, isMain: boolean) {
       },
     };
   }
-  const loaded = originalLoad.apply(this, [request, parent, isMain]);
-  if (
-    typeof request === 'string' &&
-    (request.endsWith('/printers/thermal') || request.endsWith('\\printers\\thermal')) &&
-    loaded &&
-    typeof loaded.printKOTDetailed === 'function' &&
-    !(loaded as any).__smKotWrapped
-  ) {
-    loaded.printKOTDetailed = async function (order: any, items: any[]) {
-      kotPrintCalls.push({
-        orderId: order?.id,
-        productIds: Array.isArray(items) ? items.map((i) => String(i.product_id)) : [],
-      });
-      return { ok: true, warnings: [] };
-    };
-    (loaded as any).__smKotWrapped = true;
-  }
-  return loaded;
+  return originalLoad.apply(this, [request, parent, isMain]);
 };
 
 process.env.NODE_ENV = 'test';
@@ -59,6 +41,10 @@ const {
 } = require('./helpers/test-setup');
 const db_ = require('../main/db');
 const { startServer, stopServer } = require('../main/server');
+require('../main/printers/job-worker').setPrintJobDriver({
+  render: async () => Buffer.from('mock'),
+  send: async () => ({ ok: true, submission: 'submitted' }),
+});
 const { getServerPort } = require('../main/server-state');
 const { runAsChannel } = require('../main/services/change-context');
 const { releaseScheduledOrder } = require('../main/services/scheduled-orders');
@@ -147,6 +133,24 @@ async function main() {
     return { status: response.status, body: await response.json().catch(() => ({})) };
   };
 
+  db()
+    .prepare('UPDATE users SET pin_hash=? WHERE id=?')
+    .run(require('bcryptjs').hashSync('9999', 10), owner.userId);
+  const ownerLogin = await call('POST', '/api/auth/login', {
+    email: 'owner@test.local',
+    password: 'testpass123',
+  });
+  assertEqualOrThrow(ownerLogin.status, 200, 'Owner signs in with a real session');
+  owner.token = ownerLogin.body.access_token;
+  const discountAuthorization = async (operation: string, orderId: unknown) => {
+    const grant = await call('POST', '/api/owner-pin/authorize', {
+      pin: '9999',
+      operation,
+      orderId,
+    });
+    assertEqualOrThrow(grant.status, 200, 'Owner authorizes ' + operation);
+    return grant.body.authorization;
+  };
   db_.upsertSettings({
     country: 'US',
     currency: 'USD',
@@ -240,18 +244,27 @@ async function main() {
       `INSERT INTO printers (id, name, connection_type, ip_address, port, paper_width, text_size, is_default, cash_drawer_pulse_enabled, created_at, updated_at)
        VALUES ('prt-sm-1', 'Kitchen Thermal', 'network', '127.0.0.1', 9100, 'cols-42', 'normal', 1, 0, datetime('now'), datetime('now'))`,
     );
-    kotPrintCalls.length = 0;
 
+    run(
+      "INSERT INTO kitchen_stations(id,name,printer_id,is_active) VALUES('sm-printer-station','Kitchen','prt-sm-1',1)",
+    );
     const release = await releaseScheduledOrder(db(), orderId, {
       trigger: 'manual',
       actorUserId: owner.userId,
       autoPrintKot: true,
     });
     assertEqualOrThrow(release.outcome, 'released', 'SM-1: scheduled order releases');
-    assertEqualOrThrow(release.kotAutoPrinted, true, 'SM-1: active kitchen item auto-printed KOT');
-    const printedProducts = kotPrintCalls
-      .filter((callEntry) => Number(callEntry.orderId) === Number(orderId))
-      .flatMap((callEntry) => callEntry.productIds);
+    assertEqualOrThrow(
+      release.kotPrintJobs.length,
+      1,
+      'SM-1: active kitchen item has one durable KOT',
+    );
+    const printedProducts = db()
+      .prepare("SELECT snapshot_json FROM print_jobs WHERE order_id=? AND document_type='kot'")
+      .all(orderId)
+      .flatMap((job: any) =>
+        JSON.parse(job.snapshot_json).items.map((item: any) => item.product_id),
+      );
     assertEqualOrThrow(
       printedProducts.join(','),
       'prod-sm-1',
@@ -438,6 +451,7 @@ async function main() {
       type: 'amount',
       value: 40,
       reason: 'SM-4 test',
+      authorization: await discountAuthorization('bill.discount.apply', o1.body.order.id),
     });
     assertEqualOrThrow(d1.status, 200, 'SM-4 (bill discount): exact-balance settles');
     assertEqualOrThrow(
@@ -464,6 +478,7 @@ async function main() {
     const d2 = await call('POST', `/api/orders/${o2.body.order.id}/discount`, {
       discount_type: 'amount',
       discount_value: 30,
+      authorization: await discountAuthorization('order.discount.apply', o2.body.order.id),
     });
     assertEqualOrThrow(d2.status, 200, 'SM-4 (order discount): exact-balance settles');
     assertEqualOrThrow(
@@ -491,6 +506,7 @@ async function main() {
     const d3 = await call('POST', `/api/orders/${o3.body.order.id}/items/${item3Id}/discount`, {
       discount_type: 'amount',
       discount_value: 20,
+      authorization: await discountAuthorization('order.item.discount.apply', o3.body.order.id),
     });
     assertEqualOrThrow(d3.status, 200, 'SM-4 (item discount): exact-balance settles');
     assertEqualOrThrow(

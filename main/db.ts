@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import { withPrintIntents } from './services/print-intent-hooks';
 import type { Request, Response, NextFunction } from 'express';
 import * as path from 'path';
 import * as os from 'os';
@@ -2653,11 +2654,9 @@ export function upsertTelemetryLastPing(): void {
   upsertSetting('telemetry_last_ping_at', now());
 }
 
-/** Atomic multi-statement mutation. Use for anything touching >1 row or >1 table. */
 export function withTxn<T>(fn: () => T): T {
-  return db.transaction(fn)();
+  return db.transaction(() => withPrintIntents(db, fn))();
 }
-
 /** Safely append an object to a JSON-array column. Creates the array if missing/invalid. */
 export function appendJsonArray(
   table: string,
@@ -10817,6 +10816,7 @@ export const MIGRATIONS: { version: number; name: string; up: () => void }[] = [
   ...extra.migration149(() => db),
   ...extra.migration150(() => db),
   ...extra.migration151(() => db),
+  ...extra.migration152(() => db),
 ];
 
 /** Hosted-checkout attempts, deduped provider events, and owner-configured Manual-confirm methods. */

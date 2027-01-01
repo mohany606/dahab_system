@@ -496,7 +496,7 @@ export default function OrdersPage() {
     try {
       const printWarnings = await printKot(
         { ...data.order, items: kotItems },
-        kotItems ? { items: kotItems } : undefined,
+        { items: kotItems, automatic: true },
       );
       showPrintWarningsToast(printWarnings);
     } catch (printErr) {
@@ -1555,7 +1555,7 @@ export default function OrdersPage() {
             number_digits: currentTenant?.number_digits,
             calendar: currentTenant?.calendar,
           },
-          { isReprint: false },
+          { isReprint: false, automatic: true },
         );
         showPrintWarningsToast(printWarnings);
         try {

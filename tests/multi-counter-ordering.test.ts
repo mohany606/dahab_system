@@ -225,6 +225,9 @@ async function main() {
 
   const db = initTestDb();
   const owner = seedOwnerUser(db);
+  db.prepare(
+    "INSERT INTO cash_sessions(opened_by,opened_by_name,opened_at,opening_float_cents,status) VALUES(?,?,datetime('now'),0,'open')",
+  ).run(owner.userId, 'Owner');
   const manager = seedManagerUser(db);
   const cashier = seedStaffUser(db, 'cashier-mc', 'cashier');
   const serverUser = seedStaffUser(db, 'server-mc', 'server');
