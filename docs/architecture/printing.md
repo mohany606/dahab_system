@@ -431,6 +431,26 @@ prevent the checkout receipt attempt.
 
 ## Durable host printing and recovery
 
+### Owner configuration and visibility
+
+`/api/printer-assignments` reads and atomically updates the existing default-printer and active
+kitchen-station printer fields. It requires an owner/manager role plus the existing printer and
+kitchen-station management permissions. Store-scoped submissions reject stale tenant drafts; no
+additional configuration table or migration is introduced. Registered destinations and detected
+Windows queues use the existing profiles and Windows RAW transport. Read-only Windows port metadata
+allows known physical aliases to participate in customer/kitchen separation validation. Missing
+customer/station assignments, unrouted kitchen categories, and known customer/kitchen overlap block
+the save; intentional kitchen sharing is a warning. An enumeration failure yields unknown
+availability rather than a false missing-queue diagnosis.
+
+The owner activity request `/api/print-jobs?view=activity` requires printer administration permission
+and returns up to 50 scoped records across all submission states, without document snapshots or
+customer contents. The default cashier feed remains failure/review-only. Both views reuse the same
+recovery controls and authorization; reviewed parent jobs point to their existing child rather than
+offering another automatic reprint. Configuration saves never rewrite queued printer snapshots.
+
+### Durable job storage and dispatch
+
 Migration 152 adds a durable SQLite outbox rather than treating action history or aggregate booleans
 as delivery records. Existing print logs lack destination identity, immutable payloads, atomic
 idempotency, and restart state; historical records are not replayed. The additive migration preserves

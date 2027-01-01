@@ -9,21 +9,62 @@ FloCafe prints receipts and kitchen order tickets from the desktop app. Configur
 > receipt templates that ship inside a signed tax pack, see
 > [the compliance template contract](reference/print-templates-compliance.md).
 
+## Assign receipt and kitchen destinations
+
+An owner or manager with printer and kitchen-station management permission can use **Printer
+assignments** at the top of **Settings > Printers**:
+
+1. Select the **Customer receipt** printer and a printer for each active kitchen station. Choose
+   an existing registered printer or a detected Windows queue. No station names are fixed.
+2. Use **Refresh printers and status** to read the installed queues and diagnostics again.
+3. Choose **Save and verify assignments**. All assignments save together, using the existing
+   application default printer and kitchen-station printer fields. A newly selected Windows queue
+   is registered once. New queues must be saved before their individual test button is available.
+4. Use the individual **Test print** button deliberately and check the paper. Test pages do not
+   pulse the drawer; a successful submission is not proof of physical output.
+
+The customer destination cannot share a known physical destination with a kitchen station.
+Intentional sharing between kitchen stations is reported as a warning. Where Windows supplies
+port metadata, validation also detects differently named queues on one port and Windows TCP queues
+that alias a registered direct TCP destination. Unassigned kitchen categories must be corrected in
+the existing **Kitchen Stations** settings; immediate-parent assignments and explicit catch-all
+stations remain supported. Ready-made products do not need kitchen routing.
+
+Availability labels distinguish **Configured** (not checked), **Queue available**, **Offline /
+needs attention**, **Queue missing or unreachable**, and **Availability unknown**. An inventory
+failure is unknown, not evidence that every queue disappeared. Queue availability does not establish
+printer paper output, and unavailable metadata can prevent identification of physical aliases.
+
+Assignments affect future jobs only. Existing jobs retain their immutable printer snapshots.
+Changing a failed job's destination requires an explicit, authorized recovery action.
+
+## Printing activity and recovery
+
+The owner printing activity card lists the latest 50 durable jobs with order/invoice number,
+document, original destination, status, and failure reason. **Submitted** means transport or spooler
+acceptance, not confirmed paper output. A reviewed reprint has its own record and recovery action.
+
+Successful automatic printing does not display a cashier notification. Failures and uncertain
+outcomes appear in the existing non-blocking recovery cards. A cashier can retry an eligible failed
+job using its saved destination without selecting a printer or recreating the order. Uncertain
+outcomes require checking the paper and explicitly confirming a drawer-free reprint. Ordinary
+recovery never opens a browser print dialog.
+
 ## Connection types
 
-| Type | Use it for | What you need |
-| --- | --- | --- |
-| Network | Receipt or kitchen printers on the local network | Printer IP address and port; most ESC/POS printers use port `9100` |
-| USB / OS Queue | Direct USB printers and OS-managed print queues | A configured OS print queue (Windows Spooler, or CUPS via **System Settings > Printers & Scanners** on macOS including Mac App Store builds) |
-| WebUSB | A browser-connected printer | A compatible browser and a user-selected device; the browser sends the print bytes |
+| Type           | Use it for                                       | What you need                                                                                                                                |
+| -------------- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Network        | Receipt or kitchen printers on the local network | Printer IP address and port; most ESC/POS printers use port `9100`                                                                           |
+| USB / OS Queue | Direct USB printers and OS-managed print queues  | A configured OS print queue (Windows Spooler, or CUPS via **System Settings > Printers & Scanners** on macOS including Mac App Store builds) |
+| WebUSB         | A browser-connected printer                      | A compatible browser and a user-selected device; the browser sends the print bytes                                                           |
 
 Set the printer profile and printable columns to match the hardware (see
 [printer profiles and paper width](#printer-profiles-and-paper-width)). The first configured printer
 becomes the default; choose a different default in Settings when another printer should receive
-ordinary receipts. Keep **Print Method** set to **ESCPOS (USB / Network Thermal Printer)** for
-USB, Network, and WebUSB receipt printers; **Browser Print (any printer)** opens the browser print
-dialog instead. If no hardware printer is configured, FloCafe falls back to system print when
-printing bills.
+ordinary receipts independently of the Windows default. **Print Method** retains explicit manual
+ESC/POS, browser, and WebUSB workflows. Automatic desktop receipts and KOTs always use the configured
+host transport and never fall back to system printing. Missing configuration or transport failure
+does not roll back the saved order or payment; use the recovery card to resolve it.
 
 Set **Text size** per printer to Normal, Large, or Extra large when printed text is hard to read.
 It applies to the kitchen tickets, delivery slips, and bills sent to that printer across ESC/POS
@@ -35,7 +76,9 @@ Normal, which prints as before.
 
 Enable **Open cash drawer on checkout** on a receipt printer only when a till is connected to that
 printer's drawer-kick port. When enabled, FloCafe appends the standard ESC/POS drawer pulse to
-printed receipt jobs for that printer, and only for payment methods on the drawer's allowlist.
+the eligible original paid-receipt payment revision, and only for newly captured payment methods on
+the drawer's allowlist. Receipt retries and manual reprints do not repeat the drawer action. The
+authorized manual drawer-opening command remains available.
 
 ## Receipt logos
 
