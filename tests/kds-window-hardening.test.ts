@@ -2,6 +2,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { EventEmitter } from 'node:events';
 import type { BrowserWindow } from 'electron';
 
 const Module = require('module');
@@ -37,7 +38,7 @@ class FakeWebContents {
   }
 }
 
-class FakeBrowserWindow {
+class FakeBrowserWindow extends EventEmitter {
   webPreferences: any;
   webContents: FakeWebContents;
   loadedUrl = '';
@@ -47,6 +48,7 @@ class FakeBrowserWindow {
   }
 
   constructor(opts: any) {
+    super();
     this.webPreferences = opts.webPreferences;
     this.webContents = new FakeWebContents(this);
     windows.push(this);
@@ -62,13 +64,16 @@ class FakeBrowserWindow {
     } else if (event === 'page-title-updated') {
       this.pageTitleHandlers.push(cb);
     }
+    return super.on(event, cb as (...args: any[]) => void);
   }
   setTitle(title: string) {
     this.title = title;
   }
   loadURL(url: string) {
     this.loadedUrl = url;
+    this.emit('ready-to-show');
   }
+  showInactive() {}
   focus() {}
   isDestroyed() {
     return this.destroyed;
