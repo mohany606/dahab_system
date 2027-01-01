@@ -1,3 +1,4 @@
+import { DETECT_WINDOWS_PRINTERS_SCRIPT } from './windows-detection';
 import * as net from 'net';
 import { printCapture, readPrintSetting } from './job-context';
 import { shouldPulseForPayment } from './drawer-rules';
@@ -375,6 +376,7 @@ export interface PrinterInfo {
   status: 'idle' | 'printing' | 'offline';
   isDefault: boolean;
   ipAddress?: string;
+  portName?: string;
   port?: number;
   paperWidth?: string;
   profileId?: string;
@@ -765,18 +767,7 @@ function windowsPowerShellCommandArgs(script: string): string[] {
 }
 
 // Enumerate printers via Get-CimInstance (Win32_Printer) using -EncodedCommand.
-export const DETECT_WINDOWS_PRINTERS_SCRIPT = `
-$ErrorActionPreference = 'Stop'
-try {
-  Get-CimInstance -ClassName Win32_Printer -Property Name,Default,PrinterStatus,WorkOffline,DriverName |
-    Select-Object Name,Default,PrinterStatus,WorkOffline,DriverName |
-    ConvertTo-Json -Compress
-} catch {
-  [Console]::Error.WriteLine($_.Exception.Message)
-  [Console]::Error.Flush()
-  exit 1
-}
-`;
+export { DETECT_WINDOWS_PRINTERS_SCRIPT } from './windows-detection';
 
 // Win32_Printer.PrinterStatus: 1=Other, 2=Unknown, 3=Idle, 4=Printing, 5=Warming Up, 6=Stopped Printing, 7=Offline.
 // USB queues often report Other or Unknown while ready, so only explicit offline signals count.
@@ -825,6 +816,12 @@ async function detectWindowsPrinters(signal?: AbortSignal): Promise<PrinterInfo[
             connectionType: 'usb',
             deviceUri: name,
             driver,
+            portName: typeof entry.PortName === 'string' ? entry.PortName : undefined,
+            ipAddress: typeof entry.HostAddress === 'string' ? entry.HostAddress : undefined,
+            port:
+              Number.isInteger(Number(entry.PortNumber)) && Number(entry.PortNumber) > 0
+                ? Number(entry.PortNumber)
+                : undefined,
             status: mapWindowsPrinterStatus(entry),
             isDefault: entry.Default === true,
             paperWidth: guessPaperWidth(name, makeModel.model),

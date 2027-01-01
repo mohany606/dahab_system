@@ -85,6 +85,7 @@ for (const id of ['juice', 'dessert']) {
   ).run(id, id, JSON.stringify([id]), id);
 }
 const body = () => ({
+  tenant_id: require('../main/printers/job-store').businessScope(db),
   customer: { printerId: 'receipt' },
   stations: ['juice', 'dessert'].map((id) => ({ stationId: id, destination: { printerId: id } })),
 });
@@ -124,6 +125,11 @@ async function run() {
       assert.equal(getCurrentSchemaVersion(), 152);
     },
   );
+  await check('a stale store scope cannot change assignments', async () => {
+    const b = body();
+    b.tenant_id = 'different-store';
+    assert.equal((await request(app).put('/assignments').send(b)).status, 409);
+  });
   await check('missing customer is rejected without partial changes', async () => {
     const b: any = body();
     b.customer = { printerId: '' };
@@ -162,6 +168,31 @@ async function run() {
     assert(r.body.issues.some((i: any) => i.code === 'sharedKitchen'));
     await request(app).put('/assignments').send(body());
   });
+  await check('different Windows queue names on one physical port are detected', async () => {
+    detected[0].portName = 'USB001';
+    detected[1].portName = 'USB001';
+    const r = await request(app).put('/assignments').send(body());
+    assert.equal(r.status, 422);
+    assert(r.body.issues.some((i: any) => i.code === 'receiptKitchenOverlap'));
+    delete detected[0].portName;
+    delete detected[1].portName;
+  });
+  await check(
+    'Windows TCP queue aliases are compared with registered direct TCP destinations',
+    async () => {
+      detected[1].ipAddress = '192.168.50.40';
+      detected[1].port = 9100;
+      db.prepare(
+        "INSERT INTO printers(id,name,connection_type,ip_address,port) VALUES('tcp-alias','Direct TCP','network','192.168.50.40',9100)",
+      ).run();
+      const b = body();
+      b.customer.printerId = 'tcp-alias';
+      assert.equal((await request(app).put('/assignments').send(b)).status, 422);
+      delete detected[1].ipAddress;
+      delete detected[1].port;
+      db.prepare("DELETE FROM printers WHERE id='tcp-alias'").run();
+    },
+  );
   await check(
     'unassigned category rejects the whole save and retains immediate-parent/catch-all behavior',
     async () => {

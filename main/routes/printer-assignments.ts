@@ -91,7 +91,7 @@ printerAssignmentRoutes.get(
       getHttpRequestSignal(req),
       req.query.refresh === '1',
     );
-    res.json({ ...config, ...diagnostics });
+    res.json({ ...assignmentConfig(getDatabase(), diagnostics.detected), ...diagnostics });
   }),
 );
 printerAssignmentRoutes.put(
@@ -104,6 +104,10 @@ printerAssignmentRoutes.put(
       const db = getDatabase();
       const result = db.transaction(() => {
         const current = assignmentConfig(db);
+        if (req.body.tenant_id !== current.tenant_id)
+          throw Object.assign(new Error('The store changed. Refresh the printer assignments.'), {
+            status: 409,
+          });
         const ids = req.body.stations.map((s: { stationId?: unknown }) => s?.stationId);
         if (
           ids.length !== current.stations.length ||
@@ -182,7 +186,7 @@ printerAssignmentRoutes.put(
             details: { printer_id: p.id },
           });
         }
-        const saved = assignmentConfig(db);
+        const saved = assignmentConfig(db, detected ?? []);
         if (saved.issues.some((i) => i.severity === 'error'))
           throw Object.assign(invalid('Resolve the printer routing errors before saving'), {
             issues: saved.issues,
@@ -202,12 +206,10 @@ printerAssignmentRoutes.put(
       });
     } catch (error) {
       const e = error as { status?: number; message?: string; issues?: AssignmentIssue[] };
-      res
-        .status(e.status ?? 500)
-        .json({
-          error: e.status ? e.message : 'Printer assignments could not be saved',
-          issues: e.issues ?? [],
-        });
+      res.status(e.status ?? 500).json({
+        error: e.status ? e.message : 'Printer assignments could not be saved',
+        issues: e.issues ?? [],
+      });
     }
   }),
 );

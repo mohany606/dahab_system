@@ -25,7 +25,23 @@ printJobRoutes.get('/', (req, res) => {
     ${activity ? '' : `AND NOT EXISTS(SELECT 1 FROM print_jobs child WHERE child.parent_job_id=print_jobs.id AND child.tenant_id=print_jobs.tenant_id)`}
     ORDER BY updated_at DESC,rowid DESC LIMIT ${activity ? 50 : 20}`)
     .all(businessScope(db), canRead(req, { document_type: 'receipt' }) ? 1 : 0) as any[];
-  res.json({ jobs: rows.map(publicJob) });
+  res.json({
+    jobs: rows.map((job) => ({
+      ...publicJob(job),
+      ...(activity
+        ? {
+            review_job_id:
+              (
+                db
+                  .prepare(
+                    'SELECT id FROM print_jobs WHERE tenant_id=? AND parent_job_id=? LIMIT 1',
+                  )
+                  .get(businessScope(db), job.id) as { id: string } | undefined
+              )?.id ?? null,
+          }
+        : {}),
+    })),
+  });
 });
 printJobRoutes.get('/:id', (req, res) => {
   const job = jobById(getDatabase(), String(req.params.id));

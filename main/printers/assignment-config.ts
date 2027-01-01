@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import { routeItemsToStations } from './kitchen-routing';
+import { businessScope } from './job-store';
 
 export type AssignmentPrinter = {
   id: string;
@@ -22,12 +23,21 @@ export type AssignmentIssue = {
   station_id?: string;
   printer_id?: string;
 };
-export const physicalPrinterKey = (p: AssignmentPrinter): string =>
-  p.connection_type === 'usb'
-    ? `queue:${p.name.trim().toLocaleLowerCase()}`
-    : `tcp:${p.ip_address?.trim().toLowerCase()}:${p.port || 9100}`;
+type QueueIdentity = { name: string; portName?: string; ipAddress?: string; port?: number };
+export function physicalPrinterKey(
+  p: AssignmentPrinter,
+  queues: readonly QueueIdentity[] = [],
+): string {
+  if (p.connection_type !== 'usb')
+    return `tcp:${p.ip_address?.trim().toLowerCase()}:${p.port || 9100}`;
+  const q = queues.find((q) => q.name.toLowerCase() === p.name.toLowerCase());
+  if (q?.ipAddress) return `tcp:${q.ipAddress.trim().toLowerCase()}:${q.port || 9100}`;
+  return q?.portName
+    ? `windows-port:${q.portName.toLowerCase()}`
+    : `queue:${p.name.trim().toLowerCase()}`;
+}
 
-export function assignmentConfig(db: Database.Database) {
+export function assignmentConfig(db: Database.Database, queues: readonly QueueIdentity[] = []) {
   const printers = db
     .prepare("SELECT * FROM printers WHERE connection_type IN ('usb','network') ORDER BY name")
     .all() as AssignmentPrinter[];
@@ -51,8 +61,8 @@ export function assignmentConfig(db: Database.Database) {
       });
       continue;
     }
-    const key = physicalPrinterKey(printer);
-    if (customer && key === physicalPrinterKey(customer))
+    const key = physicalPrinterKey(printer, queues);
+    if (customer && key === physicalPrinterKey(customer, queues))
       issues.push({
         code: 'receiptKitchenOverlap',
         severity: 'error',
@@ -92,5 +102,11 @@ export function assignmentConfig(db: Database.Database) {
         seen.add(key);
       }
     }
-  return { printers, stations, customerPrinterId: customer?.id ?? '', issues };
+  return {
+    tenant_id: businessScope(db),
+    printers,
+    stations,
+    customerPrinterId: customer?.id ?? '',
+    issues,
+  };
 }
