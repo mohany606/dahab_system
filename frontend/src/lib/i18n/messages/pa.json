@@ -1401,7 +1401,9 @@
     "bdListTitle": "ਇਸ ਹਫ਼ਤੇ ਦੇ ਜਨਮ ਦਿਨ",
     "bdPerkLabel": "ਜਨਮ ਦਿਨ ਪੁਆਇੰਟ ਗੁਣਕ",
     "bdPerkHelp": "ਗਾਹਕ ਦੇ ਜਨਮ ਦਿਨ ਤੇ ਮਿਲਣ ਵਾਲੇ ਲੌਇਲਟੀ ਪੁਆਇੰਟ ਇਸ ਨਾਲ ਗੁਣਾ ਹੁੰਦੇ ਹਨ। 1 ਦਾ ਮਤਲਬ ਬੰਦ ਹੈ।",
-    "orderTypesTitle": "ਕਿਸਮ ਅਨੁਸਾਰ ਆਰਡਰ"
+    "orderTypesTitle": "ਕਿਸਮ ਅਨੁਸਾਰ ਆਰਡਰ",
+    "orderTypeTable": "Table",
+    "tableStaff": "Table Staff"
   },
   "printTest": {
     "amt": "ਰਕਮ",

@@ -1401,7 +1401,9 @@
     "bdListTitle": "Compleanni di questa settimana",
     "bdPerkLabel": "Moltiplicatore punti compleanno",
     "bdPerkHelp": "I punti fedeltà guadagnati nel giorno del compleanno del cliente sono moltiplicati per questo valore. 1 significa disattivato.",
-    "orderTypesTitle": "Ordini per tipo"
+    "orderTypesTitle": "Ordini per tipo",
+    "orderTypeTable": "Table",
+    "tableStaff": "Table Staff"
   },
   "printTest": {
     "amt": "Importo",

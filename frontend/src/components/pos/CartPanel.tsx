@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import {
   ShoppingCart,
   Globe,
@@ -35,7 +36,7 @@ import { useAuthStore } from '@/store/auth';
 import { isPrepaidBilling, usePosSettingsStore } from '@/store/pos-settings';
 import { useTranslations } from 'use-intl';
 import toast from 'react-hot-toast';
-import type { Table, Order, OrderItem, CartItem } from '@/lib/types';
+import type { Table, Order, OrderItem, CartItem, TableStaffMember } from '@/lib/types';
 import { useFormatCurrency } from '@/hooks/useFormatCurrency';
 import { cn, fractionalQuantityStep, roundToQuantityPrecision } from '@/lib/utils';
 import { cartLineUnitPrice, cartVariantUnitPrice } from '@/lib/cart-price';
@@ -243,7 +244,39 @@ export default function CartPanel({
     delivery: t('orderTypeDelivery'),
     online: t('orderTypeOnline'),
     drive_through: t('orderTypeDriveThrough'),
+    table: t('orderTypeTable'),
   };
+  const canManageTableStaff =
+    tenantCan(currentTenant, 'staff.operational.manage') ||
+    tenantCan(currentTenant, 'staff.privileged.manage');
+  const [tableStaffList, setTableStaffList] = useState<TableStaffMember[] | null>(null);
+  const isTableOrder = cart.orderType === 'table';
+  useEffect(() => {
+    if (!isTableOrder || existingOrder) return;
+    let alive = true;
+    api
+      .get('/table-staff', { params: { active: 'true' } })
+      .then((res) => {
+        if (!alive) return;
+        const list = (res.data?.tableStaff || []) as TableStaffMember[];
+        setTableStaffList(list);
+        const currentSelectedId = useCartStore.getState().tableStaffId;
+        if (currentSelectedId) {
+          const matched = list.find((m) => m.id === currentSelectedId);
+          if (!matched) {
+            useCartStore.getState().setTableStaff(null, null);
+          } else if (matched.name !== useCartStore.getState().tableStaffName) {
+            useCartStore.getState().setTableStaff(matched.id, matched.name);
+          }
+        }
+      })
+      .catch(() => {
+        if (alive) setTableStaffList([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [isTableOrder, existingOrder]);
 
   const addonMinusBlocked = (
     item: CartItem,
@@ -296,7 +329,7 @@ export default function CartPanel({
       item.variant,
     );
   };
-  const visibleOrderTypes = ['dine_in', 'delivery'] as const;
+  const visibleOrderTypes = ['dine_in', 'delivery', 'table'] as const;
   const fmt = useFormatCurrency();
   const effectiveTimezone = storeTimezone || currentTenant?.timezone || 'UTC';
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -485,7 +518,7 @@ export default function CartPanel({
             aria-label={tPrintKot('type')}
             data-testid="pos-order-type-tabs"
             data-tour="pos-order-types"
-            className="grid w-full min-w-0 grid-cols-2 gap-2 rounded-lg bg-muted dark:bg-background/60 p-1"
+            className="grid w-full min-w-0 grid-cols-3 gap-1.5 rounded-lg bg-muted dark:bg-background/60 p-1"
           >
             {visibleOrderTypes.map((type) => {
               const Icon = orderTypeIcons[type];
@@ -511,6 +544,72 @@ export default function CartPanel({
                 </button>
               );
             })}
+          </div>
+        )}
+
+        {!existingOrder && cart.orderType === 'table' && (
+          <div
+            data-testid="pos-table-staff-selector"
+            className="rounded-lg border border-border/70 bg-muted/40 p-2 space-y-1.5"
+          >
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                <Users size={13} className="shrink-0 text-brand" />
+                {t('tableStaff')}
+              </span>
+              {cart.tableStaffName ? (
+                <span className="truncate rounded-full bg-brand/10 px-2 py-0.5 text-[11px] font-semibold text-brand">
+                  {cart.tableStaffName}
+                </span>
+              ) : (
+                <span className="truncate text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                  {t('selectTableStaff')}
+                </span>
+              )}
+            </div>
+            {tableStaffList === null ? (
+              <p className="text-xs text-muted-foreground py-1">{tCommon('loading')}</p>
+            ) : tableStaffList.length === 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-dashed border-border bg-card px-2.5 py-2 text-xs">
+                <span className="text-muted-foreground">{t('noActiveTableStaff')}</span>
+                {canManageTableStaff && (
+                  <Link href="/staff" className="font-semibold text-brand hover:underline">
+                    {t('manageTableStaffLink')}
+                  </Link>
+                )}
+              </div>
+            ) : (
+              <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('tableStaff')}>
+                {tableStaffList.map((member) => {
+                  const selected = cart.tableStaffId === member.id;
+                  return (
+                    <button
+                      key={member.id}
+                      type="button"
+                      data-testid={`pos-table-staff-option-${member.id}`}
+                      aria-pressed={selected}
+                      onClick={() => cart.setTableStaff(member.id, member.name)}
+                      className={cn(
+                        'touch-target min-h-9 rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                        selected
+                          ? 'border-brand bg-brand text-brand-foreground shadow-sm'
+                          : 'border-border bg-card text-foreground hover:border-brand/50 hover:bg-muted',
+                      )}
+                    >
+                      {member.name}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {existingOrder && existingOrder.type === 'table' && existingOrder.table_staff_name && (
+          <div className="flex items-center gap-1.5 rounded-lg border border-border/60 bg-muted/50 px-2.5 py-1 text-xs text-foreground">
+            <Users size={13} className="shrink-0 text-brand" />
+            <span className="text-muted-foreground">{t('tableStaff')}:</span>
+            <span className="font-semibold truncate">{existingOrder.table_staff_name}</span>
           </div>
         )}
 

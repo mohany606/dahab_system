@@ -213,6 +213,7 @@ const ORDER_TYPE_KEYS = {
   delivery: 'orderTypeDelivery',
   online: 'orderTypeOnline',
   drive_through: 'orderTypeDriveThrough',
+  table: 'orderTypeTable',
 } as const satisfies Record<Order['type'], PosKey>;
 
 export default function PaymentModal({
@@ -2583,6 +2584,15 @@ export default function PaymentModal({
           {
             key: 'table',
             label: t('tableLabel', { name: headerTableName }),
+            variant: 'neutral' as const,
+          },
+        ]
+      : []),
+    ...(contextOrder?.table_staff_name?.trim()
+      ? [
+          {
+            key: 'table_staff',
+            label: `${t('tableStaff')}: ${contextOrder.table_staff_name.trim()}`,
             variant: 'neutral' as const,
           },
         ]

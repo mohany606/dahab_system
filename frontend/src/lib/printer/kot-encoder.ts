@@ -243,6 +243,14 @@ export function buildKotBytes(
     writeKotHeaderText(localizedOrderType, fallbackOrderType);
   }
 
+  if (typeof order.table_staff_name === 'string' && order.table_staff_name.trim().length > 0) {
+    const staffName = order.table_staff_name.trim();
+    writeKotHeaderText(
+      `${label('pos.tableStaff')}: ${staffName}`,
+      `Table Staff: ${thermalSafeMetadataValue(staffName, language, arabicShaping, opts.capabilities)}`,
+    );
+  }
+
   if (order.customer) {
     const customerName = String(order.customer.name);
     writeKotHeaderText(
@@ -514,6 +522,8 @@ function resolveOrderType(type: string, language: string): string {
     delivery: 'pos.orderTypeDelivery',
     online: 'pos.orderTypeOnline',
     takeaway: 'pos.orderTypeTakeaway',
+    drive_through: 'pos.orderTypeDriveThrough',
+    table: 'pos.orderTypeTable',
   };
   const key = keys[type];
   if (!key) return String(type).replace(/_/g, ' ').toUpperCase();

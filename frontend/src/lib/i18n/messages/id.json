@@ -1401,7 +1401,9 @@
     "bdListTitle": "Ulang tahun minggu ini",
     "bdPerkLabel": "Pengali poin ulang tahun",
     "bdPerkHelp": "Poin loyalitas yang diperoleh pada ulang tahun pelanggan dikalikan dengan nilai ini. 1 berarti mati.",
-    "orderTypesTitle": "Pesanan menurut jenis"
+    "orderTypesTitle": "Pesanan menurut jenis",
+    "orderTypeTable": "Table",
+    "tableStaff": "Table Staff"
   },
   "printTest": {
     "amt": "Jml",

@@ -46,6 +46,7 @@ const orderTypeIcons = {
   delivery: Truck,
   online: Globe,
   drive_through: Car,
+  table: Users,
 };
 
 export function OrderDetailsDrawer({
@@ -74,7 +75,9 @@ export function OrderDetailsDrawer({
           ? t('orderTypeDelivery')
           : cart.orderType === 'drive_through'
             ? t('orderTypeDriveThrough')
-            : t('orderTypeOnline');
+            : cart.orderType === 'table'
+              ? t('orderTypeTable')
+              : t('orderTypeOnline');
 
   const canSchedule =
     Boolean(scheduledOrdersEnabled) &&

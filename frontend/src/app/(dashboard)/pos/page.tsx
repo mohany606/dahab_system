@@ -1982,7 +1982,7 @@ export default function POSPage() {
       orderItems,
     );
     const unscheduledPostpaidOrderFingerprint = JSON.stringify({
-      table_id: cartState.tableId,
+      table_id: cartState.orderType === 'table' ? null : cartState.tableId,
       customer_id: cartState.customerId,
       ...orderTypeFields(cartState),
       guest_count: cartState.guestCount,
@@ -2355,6 +2355,10 @@ export default function POSPage() {
         return false;
       }
     }
+    if (!pendingOrder && cart.orderType === 'table' && !cart.tableStaffId) {
+      toast.error(t('selectTableStaffRequired'));
+      return false;
+    }
     if (
       !pendingOrder &&
       isRestaurant &&
@@ -2559,7 +2563,7 @@ export default function POSPage() {
           ? parseStoredAttemptScheduledFor(priorOrderAttempt.fingerprint)
           : undefined;
         const orderPayload = {
-          table_id: cart.tableId,
+          table_id: cart.orderType === 'table' ? null : cart.tableId,
           customer_id: cart.customerId,
           ...orderTypeFields(cart),
           guest_count: cart.guestCount,
@@ -3328,7 +3332,7 @@ export default function POSPage() {
         const { data } = await api.post(
           '/orders',
           {
-            table_id: cart.tableId,
+            table_id: cart.orderType === 'table' ? null : cart.tableId,
             customer_id: cart.customerId,
             ...orderTypeFields(cart),
             guest_count: cart.guestCount,

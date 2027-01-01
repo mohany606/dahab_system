@@ -341,6 +341,21 @@ export function renderBillDocumentToCompactLines(
       );
       metaSourceLines.push(meta.table.label.primary.replace('{name}', meta.table.name.text));
     }
+    if (meta.tableStaff) {
+      const staffLine = `${labelOf(meta.tableStaff.label)}: ${meta.tableStaff.name.text}`;
+      lines.push(
+        '{BOLD}' +
+          truncateShapedLine(
+            staffLine,
+            cols,
+            options.arabicShaping,
+            options.language,
+            options.capabilities,
+          ) +
+          '{/BOLD}',
+      );
+      metaSourceLines.push(staffLine);
+    }
   }
   markGroup('document-meta', metaStart, metaSourceLines);
   const customerStart = lines.length;

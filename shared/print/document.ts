@@ -117,6 +117,8 @@ export interface OrderSnapshot {
   /** Canonical stored timestamp; renderers localize for presentation. */
   readonly createdAt: string;
   readonly tableName: string;
+  /** Assigned table staff member name for table-delivered orders. */
+  readonly tableStaffName?: string;
   /** Aggregator/web-order platform name (#284), e.g. "Swiggy". Empty when not an online order. */
   readonly onlinePlatform: string;
   /** The platform's own order id (#284), printed alongside the online-order banner. */
@@ -292,6 +294,8 @@ export interface DocumentMetaBlock {
   readonly timestamp: DirectionalText;
   /** Table reference with its (uninterpolated) label concept. */
   readonly table: { readonly label: SemanticLabel; readonly name: DirectionalText } | null;
+  /** Table staff member assigned to deliver a table order, when present. */
+  readonly tableStaff?: { readonly label: SemanticLabel; readonly name: DirectionalText } | null;
 }
 
 /** Customer identity lines (name / number / delivery address), when present and shown. */
@@ -490,6 +494,7 @@ const KOT_ORDER_TYPE_CONCEPTS: Readonly<Record<string, LabelConceptId>> = Object
   online: 'pos.orderTypeOnline',
   takeaway: 'pos.orderTypeTakeaway',
   drive_through: 'pos.orderTypeDriveThrough',
+  table: 'pos.orderTypeTable',
 });
 function resolveSemanticLabel(labels: LabelContext, conceptId: LabelConceptId): SemanticLabel {
   return Object.freeze({
@@ -624,6 +629,8 @@ export function buildBillDocument(printData: PrintData, printContext: PrintConte
   });
 
   const rawOrderNumber = order.orderNumber.trim();
+  const rawTableStaffName =
+    typeof order.tableStaffName === 'string' ? order.tableStaffName.trim() : '';
   const meta: DocumentMetaBlock = Object.freeze({
     kind: 'document-meta',
     direction: base,
@@ -643,6 +650,13 @@ export function buildBillDocument(printData: PrintData, printContext: PrintConte
         ? Object.freeze({
             label: resolveSemanticLabel(labels, 'pos.tableLabel'),
             name: directionalText(order.tableName, base),
+          })
+        : null,
+    tableStaff:
+      rawTableStaffName.length > 0
+        ? Object.freeze({
+            label: resolveSemanticLabel(labels, 'pos.tableStaff'),
+            name: directionalText(rawTableStaffName, base),
           })
         : null,
   });
@@ -883,6 +897,8 @@ export interface KotOrderSnapshot {
   readonly createdAt: string;
   readonly tableName: string;
   readonly orderType: string;
+  /** Assigned table staff member name for table-delivered orders. */
+  readonly tableStaffName?: string;
   /** Customer display name, when the order carries one. */
   readonly customerName?: string;
   /** Order-level notes (allergy alerts, packing instructions), when present. */
@@ -922,6 +938,7 @@ export interface KotHeaderBlock {
     readonly value: DirectionalText;
     readonly code: string;
   } | null;
+  readonly tableStaff?: { readonly label: SemanticLabel; readonly name: DirectionalText } | null;
   readonly customer: { readonly label: SemanticLabel; readonly name: DirectionalText } | null;
   readonly timeLabel: SemanticLabel;
   /** Canonical stored timestamp; presentation formatting is a renderer duty. */
@@ -1430,7 +1447,12 @@ function isPrintDocumentBlock(value: unknown): value is PrintDocumentBlock {
         (value.table === null ||
           (isRecord(value.table) &&
             isSemanticLabel(value.table.label) &&
-            isDirectionalText(value.table.name)))
+            isDirectionalText(value.table.name))) &&
+        (value.tableStaff === undefined ||
+          value.tableStaff === null ||
+          (isRecord(value.tableStaff) &&
+            isSemanticLabel(value.tableStaff.label) &&
+            isDirectionalText(value.tableStaff.name)))
       );
     case 'customer':
       return (
@@ -1590,6 +1612,11 @@ function isKotDocumentBlock(value: unknown): value is KotDocumentBlock {
           isSemanticLabel(value.orderType.label) &&
           isDirectionalText(value.orderType.value) &&
           typeof value.orderType.code === 'string')) &&
+      (value.tableStaff === undefined ||
+        value.tableStaff === null ||
+        (isRecord(value.tableStaff) &&
+          isSemanticLabel(value.tableStaff.label) &&
+          isDirectionalText(value.tableStaff.name))) &&
       (value.customer === null ||
         (isRecord(value.customer) &&
           isSemanticLabel(value.customer.label) &&
@@ -1676,6 +1703,14 @@ export function buildKotDocument(printData: KotPrintData, printContext: PrintCon
             label: resolveSemanticLabel(labels, 'print.kot.type'),
             value: directionalText(kotOrderTypeValue(labels, printData.order.orderType), base),
             code: printData.order.orderType,
+          })
+        : null,
+    tableStaff:
+      typeof printData.order?.tableStaffName === 'string' &&
+      printData.order.tableStaffName.trim().length > 0
+        ? Object.freeze({
+            label: resolveSemanticLabel(labels, 'pos.tableStaff'),
+            name: directionalText(printData.order.tableStaffName.trim(), base),
           })
         : null,
     customer:

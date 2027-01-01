@@ -162,6 +162,10 @@ export const AUDIT_ACTIONS = {
   'staff.archived': action('staff', 'critical', 'staff.archived'),
   'staff.restored': action('staff', 'notable', 'staff.restored'),
   'staff.deleted': action('staff', 'critical', 'staff.deleted'),
+  'table_staff.created': action('staff', 'notable'),
+  'table_staff.updated': action('staff'),
+  'table_staff.archived': action('staff', 'notable'),
+  'table_staff.restored': action('staff', 'notable'),
 
   // Tables and floor plan
   'table.created': action('tables', 'info', 'table.created'),

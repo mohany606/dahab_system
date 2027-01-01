@@ -1549,6 +1549,7 @@ export interface PaymentTicketOrder {
   readonly type: string;
   readonly table_id?: number | string | null;
   readonly table_name?: string | null;
+  readonly table_staff_name?: string | null;
   readonly customer_name?: string | null;
   readonly total: number;
   readonly created_at?: string;
@@ -1638,12 +1639,17 @@ export async function printPaymentTicket(
         '{CENTER}{BOLD}PAYMENT TICKET{/BOLD}{/CENTER}',
         `{CENTER}Ticket #: ${normalizeThermalText(safePrinterText(String(order.order_number)), caps)}{/CENTER}`,
         '-'.repeat(cols),
-        `Type: ${{ dine_in: 'Dine In', drive_through: 'Drive-Through' }[order.type as string] ?? 'Takeaway'}`,
+        `Type: ${{ dine_in: 'Dine In', drive_through: 'Drive-Through', table: 'Table', delivery: 'Delivery', online: 'Online' }[order.type as string] ?? 'Takeaway'}`,
       ];
       const rasterGroups: RasterSemanticLineGroup[] = [];
 
       if (order.table_name) {
         lines.push(`Table: ${normalizeThermalText(safePrinterText(order.table_name), caps)}`);
+      }
+      if (order.table_staff_name) {
+        lines.push(
+          `{BOLD}Table Staff: ${normalizeThermalText(safePrinterText(order.table_staff_name), caps)}{/BOLD}`,
+        );
       }
       if (order.created_at) {
         lines.push(
@@ -3411,6 +3417,20 @@ function escposLineTemplateV1Lines(
         lang,
         capabilities,
       ),
+    );
+  if (typeof order?.table_staff_name === 'string' && order.table_staff_name.trim().length > 0)
+    lines.push(
+      '{BOLD}' +
+        truncateShapedLine(
+          printLabel(lang, 'pos.tableStaff') +
+            ': ' +
+            safePrinterText(order.table_staff_name.trim()),
+          cols,
+          arabicShaping,
+          lang,
+          capabilities,
+        ) +
+        '{/BOLD}',
     );
   // The heading marks these as the customer's details, so a receipt that also
   // prints the store address cannot read as carrying a second business address.

@@ -1,11 +1,18 @@
 import { useEffect, useState } from 'react';
-import { Car, Globe, Package, Truck, UtensilsCrossed } from 'lucide-react';
+import { Car, Globe, Package, Truck, Users, UtensilsCrossed } from 'lucide-react';
 import api from '@/lib/api';
 import type { DriveThroughConfig } from '@/lib/drive-through';
 
 export { orderTypeFields } from '@/lib/drive-through';
 
-export const ORDER_TYPES = ['dine_in', 'takeaway', 'delivery', 'online', 'drive_through'] as const;
+export const ORDER_TYPES = [
+  'dine_in',
+  'takeaway',
+  'delivery',
+  'online',
+  'drive_through',
+  'table',
+] as const;
 export type OrderType = (typeof ORDER_TYPES)[number];
 
 export const orderTypeIcons: Record<OrderType, typeof UtensilsCrossed> = {
@@ -14,6 +21,7 @@ export const orderTypeIcons: Record<OrderType, typeof UtensilsCrossed> = {
   delivery: Truck,
   online: Globe,
   drive_through: Car,
+  table: Users,
 };
 
 /** Dine-in needs a restaurant tenant; drive-through needs the owner to switch it on. */
@@ -23,7 +31,7 @@ export const makeTypeFilter =
 
 /** Order types that can use the create-here, pay-there flow. */
 export const supportsSendToPayment = (type: string) =>
-  type === 'takeaway' || type === 'dine_in' || type === 'drive_through';
+  type === 'takeaway' || type === 'dine_in' || type === 'drive_through' || type === 'table';
 
 const OFF: DriveThroughConfig = { enabled: false, show_plate: false, print_plate: false };
 

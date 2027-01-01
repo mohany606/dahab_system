@@ -1401,7 +1401,9 @@
     "bdListTitle": "Verjaardagen deze week",
     "bdPerkLabel": "Verjaardagspuntenvermenigvuldiger",
     "bdPerkHelp": "Spaarpunten op de verjaardag van een klant worden hiermee vermenigvuldigd. 1 betekent uit.",
-    "orderTypesTitle": "Bestellingen per type"
+    "orderTypesTitle": "Bestellingen per type",
+    "orderTypeTable": "Table",
+    "tableStaff": "Table Staff"
   },
   "printTest": {
     "amt": "Bedrag",

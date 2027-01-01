@@ -1401,7 +1401,9 @@
     "bdListTitle": "本週生日",
     "bdPerkLabel": "生日點數倍率",
     "bdPerkHelp": "顧客生日當天獲得的點數會乘以此倍率。1 表示關閉。",
-    "orderTypesTitle": "依類型統計訂單"
+    "orderTypesTitle": "依類型統計訂單",
+    "orderTypeTable": "Table",
+    "tableStaff": "Table Staff"
   },
   "printTest": {
     "amt": "金額",

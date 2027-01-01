@@ -103,6 +103,8 @@ export const ORDER_TYPE_BADGE_STYLES: Record<string, string> = {
     'bg-purple-50 text-purple-800 border-purple-300 dark:bg-purple-950/80 dark:text-purple-200 dark:border-purple-700',
   online:
     'bg-teal-50 text-teal-800 border-teal-300 dark:bg-teal-950/80 dark:text-teal-200 dark:border-teal-700',
+  table:
+    'bg-emerald-50 text-emerald-800 border-emerald-300 dark:bg-emerald-950/80 dark:text-emerald-200 dark:border-emerald-700',
 };
 
 export interface KdsOrderItemAddon {
@@ -136,6 +138,8 @@ export interface KdsOrder {
   order_number: string;
   type: string;
   table_id?: string | number | null;
+  table_staff_id?: string | null;
+  table_staff_name?: string | null;
   customer_id?: string | null;
   status?: string;
   subtotal?: number;

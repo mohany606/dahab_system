@@ -3,6 +3,7 @@ export const VALID_ORDER_TYPES = [
   'dine_in',
   'takeaway',
   'delivery',
+  'table',
   'online',
   'drive_through',
 ] as const;
@@ -12,6 +13,7 @@ export type OrderTypeId = (typeof VALID_ORDER_TYPES)[number];
 export const ON_PAYMENT_ORDER_TYPES: readonly OrderTypeId[] = [
   'takeaway',
   'dine_in',
+  'table',
   'drive_through',
 ];
 

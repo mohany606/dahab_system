@@ -195,6 +195,8 @@ const BORROWED_KEYS = [
   'pos.orderTypeDelivery',
   'pos.orderTypeOnline',
   'pos.orderTypeTakeaway',
+  'pos.orderTypeTable',
+  'pos.tableStaff',
   // Payment-method names, ported from web-print.ts's method mapping (#440).
   'pos.methodCash',
   'pos.methodCard',

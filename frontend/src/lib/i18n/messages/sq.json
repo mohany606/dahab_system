@@ -1401,7 +1401,9 @@
     "bdListTitle": "Ditëlindjet e kësaj jave",
     "bdPerkLabel": "Shumëzuesi i pikëve të ditëlindjes",
     "bdPerkHelp": "Pikët e besnikërisë të fituara në ditëlindjen e klientit shumëzohen me këtë vlerë. 1 do të thotë i çaktivizuar.",
-    "orderTypesTitle": "Porositë sipas llojit"
+    "orderTypesTitle": "Porositë sipas llojit",
+    "orderTypeTable": "Table",
+    "tableStaff": "Table Staff"
   },
   "printTest": {
     "amt": "Shuma",

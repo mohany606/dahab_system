@@ -15,6 +15,7 @@ export const VALID_CHARGE_ORDER_TYPES = [
   'dine_in',
   'takeaway',
   'delivery',
+  'table',
   'online',
   'drive_through',
 ] as const;

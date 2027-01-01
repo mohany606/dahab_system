@@ -1,7 +1,13 @@
 export type PosHomeView = 'tables' | 'menu';
 export type PosViewMode = 'floor' | 'menu';
 export type PosTerminalHomeOverride = PosHomeView | 'default';
-export type FloorOrderType = 'dine_in' | 'takeaway' | 'delivery' | 'online' | 'drive_through';
+export type FloorOrderType =
+  | 'dine_in'
+  | 'takeaway'
+  | 'delivery'
+  | 'online'
+  | 'drive_through'
+  | 'table';
 export type PosTableStatus = 'available' | 'occupied' | 'reserved' | 'cleaning' | 'held';
 
 export type PosHomeViewReason =

@@ -23,6 +23,8 @@ const ERROR_CODE_TO_DISPLAY_CODE: Readonly<Record<string, OrderCreateDisplayCode
   DELIVERY_ADDRESS_TOO_LONG: 'delivery_address_too_long',
   DELIVERY_NOTE_TOO_LONG: 'delivery_note_too_long',
   EXPECTED_PAYMENT_METHOD_INVALID: 'expected_payment_method_invalid',
+  table_staff_required: 'table_staff_required',
+  invalid_table_staff: 'invalid_table_staff',
   cash_session_required: 'cash_session_required',
 };
 

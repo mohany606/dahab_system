@@ -26,7 +26,14 @@ import AddonModal from '@/components/pos/AddonModal';
 import RefundModal from '@/components/orders/RefundModal';
 import { sendBillViaFlo } from '@/lib/whatsapp-share';
 import { useConfirm } from '@/hooks/use-confirm';
-import type { Table, Product, ProductVariant, Customer, Addon } from '@/lib/types';
+import type {
+  Table,
+  Product,
+  ProductVariant,
+  Customer,
+  Addon,
+  TableStaffMember,
+} from '@/lib/types';
 import { cartItemToOrderItem } from '@/lib/cart-order-item';
 import type { Order, OrderItem, Bill } from '@/lib/types';
 import { getCurrencySymbol, getCountryByCode } from '@/lib/countries';
@@ -150,6 +157,7 @@ interface Filters {
   search: string;
   table: string;
   type: string;
+  tableStaff: string;
 }
 
 interface CancelModal {
@@ -261,6 +269,7 @@ export default function OrdersPage() {
     bills: Bill[];
   } | null>(null);
   const [tables, setTables] = useState<Table[]>([]);
+  const [tableStaffOptions, setTableStaffOptions] = useState<TableStaffMember[]>([]);
   // null until /settings/kds_enabled resolves; the WebSocket stays closed
   // until the feature is confirmed on, because a disabled KDS refuses the
   // upgrade with 404.
@@ -269,10 +278,21 @@ export default function OrdersPage() {
   const isWhatsAppReady = useWhatsAppReady();
 
   // Consolidated filter state
-  const [filters, setFilters] = useState<Filters>({ search: '', table: '', type: '' });
+  const [filters, setFilters] = useState<Filters>({
+    search: '',
+    table: '',
+    type: '',
+    tableStaff: '',
+  });
   const ordersFiltersRef = useRef(filters);
   const tabFilterRef = useRef(tabFilter);
-  const ordersFilterKey = JSON.stringify([tabFilter, filters.search, filters.table, filters.type]);
+  const ordersFilterKey = JSON.stringify([
+    tabFilter,
+    filters.search,
+    filters.table,
+    filters.type,
+    filters.tableStaff,
+  ]);
   const ordersFilterKeyRef = useRef(ordersFilterKey);
   useEffect(() => {
     ordersFiltersRef.current = filters;
@@ -287,6 +307,7 @@ export default function OrdersPage() {
       currentFilters.search,
       currentFilters.table,
       currentFilters.type,
+      currentFilters.tableStaff,
     ]);
     setTabFilter(next);
   }, []);
@@ -298,6 +319,7 @@ export default function OrdersPage() {
       next.search,
       next.table,
       next.type,
+      next.tableStaff,
     ]);
     setFilters(next);
   }, []);
@@ -768,6 +790,7 @@ export default function OrdersPage() {
         ...(search ? { search } : {}),
         ...(currentFilters.table ? { table_id: currentFilters.table } : {}),
         ...(currentFilters.type ? { type: currentFilters.type } : {}),
+        ...(currentFilters.tableStaff ? { table_staff_id: currentFilters.tableStaff } : {}),
       };
       const orders: Order[] = [];
       let nextCursor: number | null = null;
@@ -1244,6 +1267,21 @@ export default function OrdersPage() {
       .catch(() => {});
   }, [filters.table, tables.length]);
 
+  useEffect(() => {
+    let alive = true;
+    api
+      .get('/table-staff')
+      .then((res) => {
+        if (alive) setTableStaffOptions(res.data.tableStaff || []);
+      })
+      .catch(() => {
+        if (alive) setTableStaffOptions([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   const handleCreateNewOrderForCustomer = async (order: Order) => {
     if (!order.customer) return;
 
@@ -1257,10 +1295,17 @@ export default function OrdersPage() {
     cartStore.setCustomer(order.customer);
 
     const posOrderType =
-      order.type === 'dine_in' || order.type === 'takeaway' || order.type === 'delivery'
+      order.type === 'dine_in' ||
+      order.type === 'takeaway' ||
+      order.type === 'delivery' ||
+      order.type === 'table'
         ? order.type
         : 'takeaway';
     cartStore.setOrderType(posOrderType);
+
+    if (posOrderType === 'table' && order.table_staff_id) {
+      cartStore.setTableStaff(order.table_staff_id, order.table_staff_name ?? null);
+    }
 
     if (posOrderType === 'dine_in' && order.table_id) {
       cartStore.setTableId(order.table_id);
@@ -2226,7 +2271,11 @@ export default function OrdersPage() {
   );
 
   const heldCount = Object.keys(heldOrdersStore.orders).length;
-  const hasActiveFilters = filters.search !== '' || filters.type !== '' || filters.table !== '';
+  const hasActiveFilters =
+    filters.search !== '' ||
+    filters.type !== '' ||
+    filters.table !== '' ||
+    filters.tableStaff !== '';
 
   const renderEmptyOrdersState = () => {
     if (
@@ -2348,6 +2397,7 @@ export default function OrdersPage() {
                 ...prev,
                 type: nextType,
                 table: nextType === '' || nextType === 'dine_in' ? prev.table : '',
+                tableStaff: nextType === '' || nextType === 'table' ? prev.tableStaff : '',
               }));
             }}
             className="min-h-[40px] px-3 py-2 border border-border bg-card rounded-lg text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-brand/30 focus:border-brand"
@@ -2356,6 +2406,7 @@ export default function OrdersPage() {
             <option value="dine_in">{tOrders('dineIn')}</option>
             <option value="takeaway">{tOrders('takeaway')}</option>
             <option value="delivery">{tOrders('delivery')}</option>
+            <option value="table">{tOrders('table')}</option>
             <option value="online">{tOrders('online')}</option>
           </select>
 
@@ -2376,11 +2427,30 @@ export default function OrdersPage() {
               </select>
             )}
 
+          {/* Table Staff filter (shown when All or Table type is selected) */}
+          {(tableStaffOptions.length > 0 || filters.tableStaff !== '') &&
+            (filters.type === '' || filters.type === 'table') && (
+              <select
+                data-testid="orders-table-staff-filter"
+                value={filters.tableStaff}
+                onChange={(e) => updateFilters((prev) => ({ ...prev, tableStaff: e.target.value }))}
+                className="min-h-[40px] px-3 py-2 border border-border bg-card rounded-lg text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-brand/30 focus:border-brand"
+              >
+                <option value="">{tOrders('allTableStaff')}</option>
+                {tableStaffOptions.map((member) => (
+                  <option key={member.id} value={member.id}>
+                    {member.name}
+                    {!member.is_active ? ` (${tCommon('inactive')})` : ''}
+                  </option>
+                ))}
+              </select>
+            )}
+
           {hasActiveFilters && (
             <button
               type="button"
               data-testid="orders-clear-filters"
-              onClick={() => updateFilters({ search: '', table: '', type: '' })}
+              onClick={() => updateFilters({ search: '', table: '', type: '', tableStaff: '' })}
               className="min-h-[40px] px-3 py-2 rounded-lg border border-border bg-card hover:bg-muted text-sm font-medium text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 transition-colors"
             >
               <X size={14} className="me-0.5" />
