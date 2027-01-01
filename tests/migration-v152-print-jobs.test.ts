@@ -10,7 +10,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const activeTestDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flo-migration-v152-'));
+let activeTestDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flo-migration-v152-'));
 Module._load = function (request: string, parent: unknown, isMain: boolean) {
   if (request === 'electron')
     return {
@@ -30,7 +30,15 @@ const {
   MIGRATIONS,
   closeDatabase,
 } = require('../main/db');
-const { assertOrThrow, assertEqualOrThrow, seedOwnerUser } = require('./helpers/test-setup');
+const {
+  assertOrThrow,
+  assertEqualOrThrow,
+  seedOwnerUser,
+  seedManagerUser,
+  seedCategory,
+  seedProduct,
+  seedCustomer,
+} = require('./helpers/test-setup');
 
 const tableExists = (db: any, name: string) =>
   !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
@@ -46,10 +54,23 @@ function main() {
   MIGRATIONS.length = 0;
   MIGRATIONS.push(...original.filter((m: any) => m.version <= 151));
   initDatabase();
-  const db = getDatabase();
+  let db = getDatabase();
   assertEqualOrThrow(getCurrentSchemaVersion(), 151, 'store starts at v151');
   assertOrThrow(!tableExists(db, 'print_jobs'), 'table absent before');
   const owner = seedOwnerUser(db);
+  seedManagerUser(db);
+  seedCategory(db, 'legacy-category', 'Legacy category');
+  seedProduct(db, 'legacy-product', 'legacy-category', 'Legacy product', 10, {
+    track_inventory: true,
+    stock_quantity: 7,
+  });
+  seedCustomer(db, 'legacy-customer', 'Legacy customer', '01000000000');
+  db.prepare(
+    'INSERT INTO cash_sessions(opened_by,opened_at,opening_float_cents) VALUES(?,CURRENT_TIMESTAMP,5000)',
+  ).run(owner.userId);
+  db.prepare(
+    "INSERT INTO inventory_movements(product_id,quantity_delta,movement_type,actor_user_id,stock_after) VALUES('legacy-product',7,'adjustment',?,7)",
+  ).run(owner.userId);
   db.prepare(
     `INSERT INTO orders (order_number, user_id, type, status, subtotal, tax_amount, total, created_at, updated_at)
      VALUES ('LEGACY-1', ?, 'takeaway', 'completed', 10, 0, 10, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
@@ -66,16 +87,27 @@ function main() {
 
   MIGRATIONS.length = 0;
   MIGRATIONS.push(...original);
-  const tables = ['orders', 'bills', 'printers', 'kitchen_stations'];
+  const tables = [
+    'orders',
+    'bills',
+    'printers',
+    'kitchen_stations',
+    'users',
+    'customers',
+    'products',
+    'categories',
+    'cash_sessions',
+    'inventory_movements',
+    'payment_methods',
+  ];
   const snapshot = () => tables.map((table) => db.prepare('SELECT * FROM ' + table).all());
   const before = snapshot();
-  for (const migration of MIGRATIONS) {
-    if (migration.version <= getCurrentSchemaVersion()) continue;
-    db.transaction(() => {
-      migration.up();
-      db.pragma('user_version = ' + migration.version);
-    })();
-  }
+  const originalFile = db.name;
+  closeDatabase();
+  activeTestDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flo-migration-v152-copy-'));
+  fs.copyFileSync(originalFile, path.join(activeTestDir, path.basename(originalFile)));
+  initDatabase();
+  db = getDatabase();
   assertEqualOrThrow(getCurrentSchemaVersion(), latest, 'upgrade reaches latest schema');
   assertOrThrow(tableExists(db, 'print_jobs'), 'durable queue exists after upgrade');
   assertEqualOrThrow(
@@ -100,8 +132,27 @@ function main() {
     'ok',
     'upgraded database passes integrity check',
   );
+  assertEqualOrThrow(db.pragma('foreign_key_check').length, 0, 'upgraded foreign keys are valid');
   closeDatabase();
-  console.log('Print job migration: 9/9 passed, 0 failed');
+  initDatabase();
+  db = getDatabase();
+  assertEqualOrThrow(getCurrentSchemaVersion(), 152, 'already migrated store reopens');
+  assertEqualOrThrow(
+    JSON.stringify(snapshot()),
+    JSON.stringify(before),
+    'reopen preserves business rows',
+  );
+  assertEqualOrThrow(
+    db.prepare('SELECT count(*) n FROM print_jobs').get().n,
+    0,
+    'reopen does not backfill history',
+  );
+  closeDatabase();
+  activeTestDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flo-migration-v152-fresh-'));
+  initDatabase();
+  assertEqualOrThrow(getCurrentSchemaVersion(), 152, 'fresh database reaches schema 152');
+  closeDatabase();
+  console.log('Print job migration: 14/14 passed, 0 failed');
 }
 try {
   main();
