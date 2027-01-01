@@ -1,10 +1,14 @@
 import { Router, Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { getDatabase, now } from '../db';
+import { requireRole } from '../middleware/security';
 import { requirePermission } from '../services/authorization';
 import { recordAudit } from '../services/audit-log';
 
 const router = Router();
+router.use((req, res, next) =>
+  req.method === 'GET' ? next() : requireRole('owner', 'manager')(req, res, next),
+);
 
 type StationCategoryRow = { id: string; name: string; category_ids: string | null };
 

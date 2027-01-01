@@ -71,6 +71,7 @@ import {
   resolveRegionalSnapshot,
   RegionalNotConfiguredError,
 } from '../countries';
+import { requireRole } from '../middleware/security';
 import { asyncHandler } from '../middleware/async-handler';
 import { getHttpRequestSignal } from '../shutdown';
 import { recordAudit, recordStandaloneAudit } from '../services/audit-log';
@@ -78,6 +79,7 @@ import { emitDomainEvent } from '../services/domain-events';
 import { isDemoMode } from '../demo/runtime';
 
 const router = Router();
+const printerAdmin = [requireRole('owner', 'manager'), requirePermission('printers.manage')];
 const PRINT_DOCUMENT_ROUTES: Readonly<Record<string, string>> = {
   '/print-kot': 'kot',
   '/print-bill': 'bill',
@@ -324,7 +326,7 @@ router.get(
 // GET /api/printers/detect — detect connected USB/network printers
 router.get(
   '/detect',
-  requirePermission('printers.manage'),
+  ...printerAdmin,
   asyncHandler(async (req: Request, res: Response) => {
     try {
       if (isDemoMode()) {
@@ -350,18 +352,18 @@ router.get(
 );
 
 // GET /api/printers/supported — list known printer profiles
-router.get('/supported', requirePermission('printers.manage'), (_req: Request, res: Response) => {
+router.get('/supported', ...printerAdmin, (_req: Request, res: Response) => {
   res.json({ printers: getSupportedPrinterProfiles() });
 });
 
 // GET /api/printers/discover — LAN scan; must stay above /:id
-router.get('/discover', requirePermission('printers.manage'), asyncHandler(discoverHandler));
+router.get('/discover', ...printerAdmin, asyncHandler(discoverHandler));
 
 // GET /api/printers/:id/status
-router.get('/:id/status', requirePermission('printers.manage'), asyncHandler(printerStatusHandler));
+router.get('/:id/status', ...printerAdmin, asyncHandler(printerStatusHandler));
 
 // GET /api/printers/:id
-router.get('/:id', requirePermission('printers.manage'), (req: Request, res: Response) => {
+router.get('/:id', ...printerAdmin, (req: Request, res: Response) => {
   try {
     const db = getDatabase();
     const printer = db.prepare('SELECT * FROM printers WHERE id = ?').get(req.params.id) as any;
@@ -375,7 +377,7 @@ router.get('/:id', requirePermission('printers.manage'), (req: Request, res: Res
 });
 
 // POST /api/printers — create
-router.post('/', requirePermission('printers.manage'), (req: Request, res: Response) => {
+router.post('/', ...printerAdmin, (req: Request, res: Response) => {
   try {
     const {
       connection_type,
@@ -469,7 +471,7 @@ router.post('/', requirePermission('printers.manage'), (req: Request, res: Respo
 });
 
 // PUT /api/printers/:id — update
-router.put('/:id', requirePermission('printers.manage'), (req: Request, res: Response) => {
+router.put('/:id', ...printerAdmin, (req: Request, res: Response) => {
   try {
     const db = getDatabase();
     const existing = db.prepare('SELECT * FROM printers WHERE id = ?').get(req.params.id) as any;
@@ -570,7 +572,7 @@ router.put('/:id', requirePermission('printers.manage'), (req: Request, res: Res
 });
 
 // DELETE /api/printers/:id
-router.delete('/:id', requirePermission('printers.manage'), (req: Request, res: Response) => {
+router.delete('/:id', ...printerAdmin, (req: Request, res: Response) => {
   try {
     const db = getDatabase();
     const printer = db.prepare('SELECT * FROM printers WHERE id = ?').get(req.params.id) as any;
@@ -614,41 +616,37 @@ router.delete('/:id', requirePermission('printers.manage'), (req: Request, res: 
 });
 
 // POST /api/printers/:id/set-default
-router.post(
-  '/:id/set-default',
-  requirePermission('printers.manage'),
-  (req: Request, res: Response) => {
-    try {
-      const db = getDatabase();
-      const printer = db.prepare('SELECT * FROM printers WHERE id = ?').get(req.params.id);
-      if (!printer) return res.status(404).json({ error: 'Printer not found' });
+router.post('/:id/set-default', ...printerAdmin, (req: Request, res: Response) => {
+  try {
+    const db = getDatabase();
+    const printer = db.prepare('SELECT * FROM printers WHERE id = ?').get(req.params.id);
+    if (!printer) return res.status(404).json({ error: 'Printer not found' });
 
-      db.transaction(() => {
-        db.prepare('UPDATE printers SET is_default = 0').run();
-        db.prepare('UPDATE printers SET is_default = 1, updated_at = ? WHERE id = ?').run(
-          now(),
-          req.params.id,
-        );
-        recordAudit({
-          action: 'printer.default_changed',
-          entityId: String(req.params.id),
-          entityName: (printer as { name: string }).name,
-        });
-      })();
+    db.transaction(() => {
+      db.prepare('UPDATE printers SET is_default = 0').run();
+      db.prepare('UPDATE printers SET is_default = 1, updated_at = ? WHERE id = ?').run(
+        now(),
+        req.params.id,
+      );
+      recordAudit({
+        action: 'printer.default_changed',
+        entityId: String(req.params.id),
+        entityName: (printer as { name: string }).name,
+      });
+    })();
 
-      res.json({ message: 'Default printer set' });
-    } catch (error: any) {
-      res.locals.postHogError = error;
-      console.error('[API] Internal error:', error);
-      res.status(500).json({ error: 'Internal server error' });
-    }
-  },
-);
+    res.json({ message: 'Default printer set' });
+  } catch (error: any) {
+    res.locals.postHogError = error;
+    console.error('[API] Internal error:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
 
 // POST /api/printers/:id/test — send a test print job
 router.post(
   '/:id/test',
-  requirePermission('printers.manage'),
+  ...printerAdmin,
   asyncHandler(async (req: Request, res: Response) => {
     try {
       const db = getDatabase();

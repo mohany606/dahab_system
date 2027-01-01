@@ -833,14 +833,13 @@ async function detectWindowsPrinters(signal?: AbortSignal): Promise<PrinterInfo[
       }
     }
   } catch (err) {
-    // The detection script is also passed as -EncodedCommand, and the app log
-    // tail is attached to support tickets, so the raw error (whose message
-    // embeds the command line) must never be logged.
+    // The raw error embeds an encoded command; log only its sanitized detail.
     const rawDetail =
       sanitizePowerShellStderr(String((err as { stderr?: unknown })?.stderr || '').trim()) ||
       describeWindowsPrintProcessFailure(err);
     const detail = capWindowsPrintDetail(rawDetail);
     console.log(`[Printer] Could not detect Windows printers via Get-CimInstance: ${detail}`);
+    throw new Error('Windows printer queue availability could not be determined');
   }
 
   return printers;

@@ -11,12 +11,19 @@ const canRead = (req: any, job: { document_type: string }) =>
   job.document_type !== 'receipt' || req.user?.role !== 'server' || isServerBillPrintingEnabled();
 
 printJobRoutes.get('/', (req, res) => {
+  const activity = req.query.view === 'activity';
+  if (
+    activity &&
+    (!['owner', 'manager'].includes((req as any).user?.role) ||
+      !hasPermission((req as any).user?.userId, 'printers.manage'))
+  )
+    return res.status(403).json({ error: 'Printer administration permission is required' });
   const db = getDatabase();
   const rows = db
-    .prepare(`SELECT * FROM print_jobs WHERE tenant_id=? AND status IN ('failed','uncertain')
+    .prepare(`SELECT * FROM print_jobs WHERE tenant_id=? ${activity ? '' : "AND status IN ('failed','uncertain')"}
     AND (?=1 OR document_type!='receipt')
-    AND NOT EXISTS(SELECT 1 FROM print_jobs child WHERE child.parent_job_id=print_jobs.id
-      AND child.tenant_id=print_jobs.tenant_id) ORDER BY updated_at DESC LIMIT 20`)
+    ${activity ? '' : `AND NOT EXISTS(SELECT 1 FROM print_jobs child WHERE child.parent_job_id=print_jobs.id AND child.tenant_id=print_jobs.tenant_id)`}
+    ORDER BY updated_at DESC,rowid DESC LIMIT ${activity ? 50 : 20}`)
     .all(businessScope(db), canRead(req, { document_type: 'receipt' }) ? 1 : 0) as any[];
   res.json({ jobs: rows.map(publicJob) });
 });
@@ -38,7 +45,10 @@ printJobRoutes.post('/:id/retry', (req, res) => {
       const snapshot = JSON.parse(job.snapshot_json);
       let printer = job.printer_json ? JSON.parse(job.printer_json) : null;
       if (req.body?.printerId !== undefined) {
-        if (!hasPermission((req as any).user.userId, 'printers.manage'))
+        if (
+          !['owner', 'manager'].includes((req as any).user?.role) ||
+          !hasPermission((req as any).user.userId, 'printers.manage')
+        )
           throw Object.assign(
             new Error('Printer reassignment requires printer management permission'),
             { status: 403 },
