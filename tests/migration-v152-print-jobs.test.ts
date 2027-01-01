@@ -76,6 +76,10 @@ function main() {
      VALUES ('LEGACY-1', ?, 'takeaway', 'completed', 10, 0, 10, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
   ).run(owner.userId);
   db.prepare(
+    `INSERT INTO order_items(order_id,product_id,product_name,unit_price,quantity,subtotal,total,status)
+     VALUES(?,'legacy-product','Legacy product',10,1,10,10,'served')`,
+  ).run(db.prepare("SELECT id FROM orders WHERE order_number='LEGACY-1'").get().id);
+  db.prepare(
     'INSERT INTO bills(bill_number,order_id,subtotal,total,paid_amount,balance,payment_status,payment_details) VALUES(\'LEGACY-BILL\',?,10,10,10,0,\'paid\',\'[{"method":"cash","amount":10}]\')',
   ).run(db.prepare("SELECT id FROM orders WHERE order_number='LEGACY-1'").get().id);
   db.prepare(
@@ -89,6 +93,7 @@ function main() {
   MIGRATIONS.push(...original);
   const tables = [
     'orders',
+    'order_items',
     'bills',
     'printers',
     'kitchen_stations',
