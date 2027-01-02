@@ -1,7 +1,32 @@
 import path from 'node:path';
-import { test } from 'node:test';
+import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchLoadedOrderPages, matchesOrderSearch } from '../frontend/src/lib/orders-search';
+
+const unrelatedOrderDialogs: Record<string, unknown> = {
+  '@/components/orders/CorrectPaymentMethodModal': { __esModule: true, default: () => null },
+  '@/components/orders/EditOrderItemModal': { __esModule: true, default: () => null },
+  '@/components/pos/OwnerOrderCancellation': { __esModule: true, default: () => null },
+  '@/components/auth/OwnerPinAuthorizationModal': { OwnerPinAuthorizationModal: () => null },
+};
+
+const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+before(() => {
+  const values = new Map<string, string>();
+  const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); }, removeItem: (key: string) => { values.delete(key); } };
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: { addEventListener() {}, removeEventListener() {}, open: () => null, localStorage: storage, sessionStorage: storage, location: { protocol: 'http:', host: 'localhost' } },
+  });
+});
+after(() => {
+  if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
+  else delete (globalThis as any).window;
+  if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage);
+  else delete (globalThis as any).localStorage;
+});
 
 const order = (overrides = {}) => ({
   order_number: 'A-1024',
@@ -363,6 +388,7 @@ test('OrdersPage renders Load More and fetches the next page when search is empt
   };
 
   moduleApi._load = function (request: string, parent: any, isMain: boolean) {
+    if (request in unrelatedOrderDialogs) return unrelatedOrderDialogs[request];
     if (request in mocks) return mocks[request];
     return originalLoad.call(this, request, parent, isMain);
   };
@@ -799,6 +825,7 @@ test('FloorplanEditor View order navigates to /orders?table=<id> and OrdersPage 
   };
 
   moduleApi._load = function (request: string, parent: any, isMain: boolean) {
+    if (request in unrelatedOrderDialogs) return unrelatedOrderDialogs[request];
     if (request in mocks) return mocks[request];
     return originalLoad.call(this, request, parent, isMain);
   };
@@ -1631,6 +1658,7 @@ test('OrdersPage unified tabs, conditional table filter, clear filters, cross-ta
   };
 
   moduleApi._load = function (request: string, parent: any, isMain: boolean) {
+    if (request in unrelatedOrderDialogs) return unrelatedOrderDialogs[request];
     if (request in mocks) return mocks[request];
     return originalLoad.call(this, request, parent, isMain);
   };
@@ -2615,6 +2643,7 @@ test('OrdersPage.handlePrint fetches GET /bills/:id when order is absent from ac
   };
 
   moduleApi._load = function (request: string, parent: any, isMain: boolean) {
+    if (request in unrelatedOrderDialogs) return unrelatedOrderDialogs[request];
     if (request in mocks) return mocks[request];
     return originalLoad.call(this, request, parent, isMain);
   };
