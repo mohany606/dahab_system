@@ -12,7 +12,7 @@ import {
 
 const cases: Array<[string, () => void]> = [
   [
-    'a printed network job logs outcome, transport, target and duration without detail',
+    'a submitted network job logs acceptance without claiming paper output',
     () => {
       const line = formatPrintJobLogLine({
         kind: 'receipt',
@@ -25,9 +25,10 @@ const cases: Array<[string, () => void]> = [
       });
       assert.equal(
         line,
-        '[Print] job=receipt outcome=printed stage=dispatch transport=network ' +
+        '[Print] job=receipt outcome=submitted stage=dispatch transport=network ' +
           'printer="Kitchen Epson" target=192.168.1.50:9100 duration_ms=43 correlation_id=c-1',
       );
+      assert.doesNotMatch(line, /outcome=printed/);
     },
   ],
   [
