@@ -1,3 +1,4 @@
+const { openTestShift } = require('./helpers/open-test-shift');
 /**
  * Inventory movement ledger and history API coverage.
  *
@@ -235,6 +236,7 @@ async function main() {
     `INSERT INTO settings (key, value, updated_at) VALUES ('timezone', 'Asia/Kolkata', ?) ON CONFLICT(key) DO UPDATE SET value='Asia/Kolkata', updated_at=excluded.updated_at`,
   ).run(now());
   const owner = seedOwnerUser(db);
+  await openTestShift(owner.authHeader);
   const manager = seedManagerUser(db);
   seedCategory(db, 'cat-ledger', 'Ledger Category');
   const cashierHeaders = signedToken('cashier-ledger', 'cashier');

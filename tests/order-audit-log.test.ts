@@ -34,7 +34,7 @@ function seedUser(db: any, id: string, role: string, pin?: string) {
     VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
   `).run(id, id, email, bcrypt.hashSync('testpass123', 10), role, pin ? bcrypt.hashSync(pin, 10) : null, now(), now());
   return {
-    Authorization: `Bearer ${jwt.sign({ userId: id, email, role }, getJWTSecret(), { expiresIn: '1h' })}`,
+    Authorization: `Bearer ${jwt.sign({ userId: id, email, role, jti: `${id}-session` }, getJWTSecret(), { expiresIn: '1h' })}`,
   };
 }
 
@@ -58,6 +58,8 @@ async function main() {
   const db = initTestDb();
   const managerAuth = seedUser(db, 'manager-audit', 'manager', '1234');
   const ownerAuth = seedUser(db, 'owner-audit', 'owner', '5678');
+  const { openTestShift } = require('./helpers/open-test-shift');
+  await openTestShift(ownerAuth);
   const waiterAuth = seedUser(db, 'server-audit', 'server');
   const cashierAuth = seedUser(db, 'cashier-audit', 'cashier', '9876');
   db.prepare(`INSERT INTO categories (id, name, sort_order) VALUES ('audit-category', 'Audit', 1)`).run();
@@ -76,6 +78,15 @@ async function main() {
   registerRoutes(app);
   const { baseUrl, server } = await startServer(app);
 
+  async function authorizeDiscount(headers: Record<string, string>, orderId: number, operation = 'order.discount.apply') {
+    const response = await api(baseUrl, '/api/owner-pin/authorize', {
+      method: 'POST', headers,
+      body: { pin: '5678', operation, orderId: String(orderId) },
+    });
+    require('node:assert/strict').equal(response.status, 200, JSON.stringify(response.data));
+    return response.data.authorization;
+  }
+
   try {
     // items_added — a server appends items to an order created by the manager.
     const addItemsOrder = seedOrderWithItem(db, 'ADD-ITEMS', 'manager-audit');
@@ -88,35 +99,33 @@ async function main() {
     const addedIds = JSON.parse(addItemsAudit?.details_json || '{}').item_ids || [];
     assertEqual(addedIds.length, 1, 'items_added audit details list the newly created item ids');
 
-    // order_discount_applied — no approval required by default; owner applies
-    // a discount to an order created by someone else.
+    // Owner authorization remains required even when the actor is the Owner.
     const discountOrder = seedOrderWithItem(db, 'ORDER-DISCOUNT', 'server-audit');
     const orderDiscountRes = await api(baseUrl, `/api/orders/${discountOrder.orderId}/discount`, {
-      method: 'PATCH', body: { discount_type: 'percentage', discount_value: 10 }, headers: ownerAuth,
+      method: 'PATCH', body: { discount_type: 'percentage', discount_value: 10, authorization: await authorizeDiscount(ownerAuth, discountOrder.orderId) }, headers: ownerAuth,
     });
     assertEqual(orderDiscountRes.status, 200, 'owner can apply a discount to another user\'s order');
     const orderDiscountAudit = latestAudit(db, discountOrder.orderId, 'order_discount_applied');
     assertEqual(orderDiscountAudit?.actor_user_id, 'owner-audit', 'order_discount_applied audit row records the actor');
     assertEqual(JSON.parse(orderDiscountAudit?.details_json || '{}').discount_value, 10, 'order_discount_applied audit details record the discount value');
 
-    // order_discount_applied with manager-PIN approval — the approving
-    // manager (whose PIN was used) is distinct from the API caller.
+    // The approving Owner is distinct from the cashier performing the action.
     db.prepare(`INSERT INTO settings (key, value) VALUES ('discount_requires_approval', 'true')
       ON CONFLICT(key) DO UPDATE SET value = 'true'`).run();
     const approvedDiscountOrder = seedOrderWithItem(db, 'ORDER-DISCOUNT-APPROVED', 'manager-audit');
     const approvedDiscountRes = await api(baseUrl, `/api/orders/${approvedDiscountOrder.orderId}/discount`, {
-      method: 'PATCH', body: { discount_type: 'percentage', discount_value: 15, override_pin: '1234' }, headers: cashierAuth,
+      method: 'PATCH', body: { discount_type: 'percentage', discount_value: 15, authorization: await authorizeDiscount(cashierAuth, approvedDiscountOrder.orderId) }, headers: cashierAuth,
     });
     assertEqual(approvedDiscountRes.status, 200, 'cashier can apply a PIN-approved discount');
     const approvedDiscountAudit = latestAudit(db, approvedDiscountOrder.orderId, 'order_discount_applied');
     assertEqual(approvedDiscountAudit?.actor_user_id, 'cashier-audit', 'PIN-approved discount audit records the cashier as actor (who performed it)');
-    assertEqual(JSON.parse(approvedDiscountAudit?.details_json || '{}').approved_by, 'manager-audit', 'PIN-approved discount audit records the approving manager separately');
+    assertEqual(JSON.parse(approvedDiscountAudit?.details_json || '{}').approved_by, 'owner-audit', 'PIN-approved discount audit records the approving Owner separately');
     db.prepare(`UPDATE settings SET value = 'false' WHERE key = 'discount_requires_approval'`).run();
 
     // item_discount_applied
     const itemDiscountOrder = seedOrderWithItem(db, 'ITEM-DISCOUNT', 'manager-audit');
     const itemDiscountRes = await api(baseUrl, `/api/orders/${itemDiscountOrder.orderId}/items/${itemDiscountOrder.itemId}/discount`, {
-      method: 'PATCH', body: { discount_type: 'percentage', discount_value: 20 }, headers: cashierAuth,
+      method: 'PATCH', body: { discount_type: 'percentage', discount_value: 20, authorization: await authorizeDiscount(cashierAuth, itemDiscountOrder.orderId, 'order.item.discount.apply') }, headers: cashierAuth,
     });
     assertEqual(itemDiscountRes.status, 200, 'cashier can apply an item discount on another user\'s order');
     const itemDiscountAudit = latestAudit(db, itemDiscountOrder.orderId, 'item_discount_applied');

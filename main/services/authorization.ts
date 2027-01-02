@@ -184,6 +184,35 @@ export function requirePermission(permissionId: PermissionId): RequestHandler {
   };
 }
 
+/** Printer configuration is restricted to active administrators, even with delegated permissions. */
+export function requirePrinterConfigurationPermission(
+  permissionId: 'printers.manage' | 'kitchen.stations.manage',
+): RequestHandler {
+  return (req, res, next) => {
+    const userId = String((req as Request & { user?: { userId?: string } }).user?.userId || '');
+    if (!userId) {
+      return res
+        .status(401)
+        .json({ error: 'Authentication required', code: 'authentication_required' });
+    }
+    const effective = resolveEffectivePermissions(userId);
+    if (
+      !effective ||
+      !['owner', 'manager'].includes(effective.role) ||
+      !effective.permissionIds.has(permissionId)
+    ) {
+      return res
+        .status(403)
+        .json({
+          error: 'Insufficient permissions',
+          code: 'permission_denied',
+          permission: permissionId,
+        });
+    }
+    next();
+  };
+}
+
 export function requireAnyPermission(...permissionIds: PermissionId[]): RequestHandler {
   return (req, res, next) => {
     const userId = String((req as Request & { user?: { userId?: string } }).user?.userId || '');

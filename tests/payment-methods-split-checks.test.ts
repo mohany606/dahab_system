@@ -1,3 +1,4 @@
+const { openTestShift } = require('./helpers/open-test-shift');
 const Module = require('module');
 const originalLoad = Module._load;
 const fs = require('fs');
@@ -8,7 +9,6 @@ Module._load = function (request: string, parent: unknown, isMain: boolean) {
   if (request === 'electron') return { app: { isPackaged: true, getPath: () => testDir, getVersion: () => 'test' } };
   return originalLoad.apply(this, arguments as any);
 };
-
 const { initTestDb, createApp, startServer, seedOwnerUser, seedManagerUser, seedCategory, seedProduct, installAndActivateTestTaxPack, api, assert, assertEqual, assertOrThrow, assertEqualOrThrow, getResults, closeDatabase, now } = require('./helpers/test-setup');
 const { orderRoutes } = require('../main/routes/orders');
 const { billRoutes, allocateSignedMinorUnits, allocateTaxSnapshots } = require('../main/routes/bills');
@@ -19,12 +19,12 @@ const { resolveTaxComponents: resolveBackendTaxComponents } = require('../main/s
 const { resolveTaxComponents: resolveFrontendTaxComponents } = require('../frontend/src/lib/printer/tax-components');
 const { MIGRATIONS } = require('../main/db');
 const dualRatePackData = require('./fixtures/synthetic-dual-rate-pack.json');
-
 async function main() {
   const db = initTestDb();
   db.prepare("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('telemetry_enabled', 'false', ?)").run(now());
   assertEqual(JSON.stringify(allocateSignedMinorUnits(-2, [1, 3])), JSON.stringify([-1, -1]), 'negative round-off uses signed largest-remainder allocation');
   const { authHeader, userId } = seedOwnerUser(db);
+  await openTestShift(authHeader);
   const discountGrant = (orderId: number) => require('../main/services/owner-pin-authorization').createOwnerPinAuthorization(
     { userId, sessionId: 'owner-test-session', operation: 'bill.discount.apply', orderId: String(orderId) }, userId,
   ).token;

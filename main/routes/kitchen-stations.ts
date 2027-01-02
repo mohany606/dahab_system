@@ -1,10 +1,18 @@
 import { Router, Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { getDatabase, now } from '../db';
-import { requirePermission } from '../services/authorization';
+import {
+  requirePermission,
+  requirePrinterConfigurationPermission,
+} from '../services/authorization';
 import { recordAudit } from '../services/audit-log';
 
 const router = Router();
+router.use((req, res, next) =>
+  req.method === 'GET'
+    ? next()
+    : requirePrinterConfigurationPermission('kitchen.stations.manage')(req, res, next),
+);
 
 type StationCategoryRow = { id: string; name: string; category_ids: string | null };
 
@@ -215,9 +223,13 @@ router.post('/', requirePermission('kitchen.stations.manage'), (req: Request, re
       if (typeof printer_id !== 'string' || printer_id.trim().length === 0) {
         return res.status(400).json({ error: 'printer_id must be a valid printer ID or null' });
       }
-      const printer = db.prepare('SELECT id FROM printers WHERE id = ?').get(printer_id);
+      const printer = db
+        .prepare("SELECT id FROM printers WHERE id = ? AND connection_type IN ('usb', 'network')")
+        .get(printer_id);
       if (!printer)
-        return res.status(400).json({ error: 'printer_id does not match an existing printer' });
+        return res.status(400).json({
+          error: 'printer_id must select a configured host printer (Windows/USB or network)',
+        });
     }
 
     const id = randomUUID();
@@ -299,9 +311,13 @@ router.put('/:id', requirePermission('kitchen.stations.manage'), (req: Request, 
       if (typeof printer_id !== 'string' || printer_id.trim().length === 0) {
         return res.status(400).json({ error: 'printer_id must be a valid printer ID or null' });
       }
-      const printer = db.prepare('SELECT id FROM printers WHERE id = ?').get(printer_id);
+      const printer = db
+        .prepare("SELECT id FROM printers WHERE id = ? AND connection_type IN ('usb', 'network')")
+        .get(printer_id);
       if (!printer)
-        return res.status(400).json({ error: 'printer_id does not match an existing printer' });
+        return res.status(400).json({
+          error: 'printer_id must select a configured host printer (Windows/USB or network)',
+        });
     }
 
     let normalizedName: string | undefined;

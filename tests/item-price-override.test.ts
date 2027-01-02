@@ -58,6 +58,7 @@ async function main() {
      VALUES ('prod-po', 'cat-po', 'Steak', 500, 'none', 1, 1, ?, ?)`,
   ).run(now(), now());
   const ownerAuth = seedUser(db, 'owner-po', 'owner');
+  await require('./helpers/open-test-shift').openTestShift(ownerAuth);
   const managerAuth = seedUser(db, 'mgr-po', 'manager');
   const cashierAuth = seedUser(db, 'cash-po', 'cashier');
 
@@ -343,14 +344,8 @@ async function main() {
       true,
       'comps are counted',
     );
-    const shiftId = Number(
-      db
-        .prepare(
-          `INSERT INTO cash_sessions (opened_by, opened_by_name, opened_at, status)
-           VALUES ('owner-po', 'Owner', '2000-01-01 00:00:00', 'open')`,
-        )
-        .run().lastInsertRowid,
-    );
+    const shiftId = Number((db.prepare("SELECT id FROM cash_sessions WHERE opened_by = 'owner-po' AND status = 'open'").get() as any).id);
+    db.prepare("UPDATE cash_sessions SET opened_at = '2000-01-01 00:00:00' WHERE id = ?").run(shiftId);
     const inShift = await api(
       baseUrl,
       `/api/reports/price-exceptions?start_date=${from}&end_date=${to}&shift_id=${shiftId}`,

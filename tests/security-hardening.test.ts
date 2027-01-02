@@ -1,3 +1,4 @@
+const { openTestShift } = require('./helpers/open-test-shift');
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -69,6 +70,7 @@ async function main() {
 
   const db = initTestDb();
   const ownerAuth = seedUser(db, 'security-owner', 'owner', 'security-owner@test.local');
+  await openTestShift(ownerAuth);
   const managerAuth = seedUser(db, 'security-manager', 'manager', 'security-manager@test.local');
   const cashierAuth = seedUser(db, 'security-cashier', 'cashier', 'security-cashier@test.local');
   const waiterAuth = seedUser(db, 'security-server', 'server', 'security-server@test.local');

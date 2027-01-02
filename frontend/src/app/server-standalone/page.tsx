@@ -55,6 +55,7 @@ import type {
   ProductVariant,
 } from '@/lib/types';
 import { cartItemToOrderItem } from '@/lib/cart-order-item';
+import PrintRecoveryNotifications from '@/components/printer/PrintRecoveryNotifications';
 import { SoundAlertCenter } from '@/components/sound/SoundAlertCenter';
 import { soundTransport } from '@/lib/sound/client';
 
@@ -1081,7 +1082,6 @@ export default function ServerStandalonePage() {
     return res.data.customer?.id || null;
   }
 
-  // Stays quiet on 400 (no hardware printer configured) so tableside devices never open window.print().
   async function printKotForOrder(
     orderId: number,
     orderForPrint: Record<string, unknown>,
@@ -1109,7 +1109,6 @@ export default function ServerStandalonePage() {
     }
   }
 
-  // Stays quiet on 400 (no hardware printer configured) and 403 (owner hasn't enabled server bill printing).
   async function printOrderSlip(
     orderId: number,
     _orderForPrint: Record<string, unknown>,
@@ -1833,6 +1832,7 @@ export default function ServerStandalonePage() {
 
   return (
     <div className="min-h-screen bg-background text-foreground">
+      {api && <PrintRecoveryNotifications client={api} prefix="/api" scopeKey={user.id} />}
       {soundClient && <SoundAlertCenter key={user.id} surface="pos" transport={soundClient} />}
       <header className="sticky top-0 z-20 border-b border-border bg-card/95 px-3 py-2 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center gap-3">

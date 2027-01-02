@@ -212,6 +212,8 @@ export const AUDIT_ACTIONS = {
   'display_token.created': action('settings', 'notable'),
   'display_token.revoked': action('settings', 'notable'),
   'printer.created': action('printing', 'notable'),
+  'print_job.retried': action('printing', 'notable'),
+  'print_job.reprinted': action('printing', 'notable'),
   'printer.updated': action('printing', 'notable'),
   'printer.default_changed': action('printing'),
   'printer.deleted': action('printing', 'critical'),

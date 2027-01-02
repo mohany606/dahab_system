@@ -80,6 +80,9 @@ async function run() {
   setSetting(db, 'discount_requires_approval', 'false');
 
   const { authHeader: ownerAuth, userId: ownerUserId } = seedOwnerUser(db);
+  db.prepare(
+    "INSERT INTO cash_sessions(opened_by,opened_by_name,opened_at,opening_float_cents,status) VALUES(?,?,datetime('now'),0,'open')",
+  ).run(ownerUserId, 'Owner');
   const grant = (operation: string, orderId: string | number) =>
     createOwnerPinAuthorization(
       { userId: ownerUserId, sessionId: 'owner-test-session', operation, orderId: String(orderId) },

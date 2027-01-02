@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
+import PrintRecoveryNotifications from '@/components/printer/PrintRecoveryNotifications';
 import { usePathname } from 'next/navigation';
 import AppSidebar from '@/components/layout/Sidebar';
 import AuthGuard from '@/components/layout/AuthGuard';
@@ -133,6 +134,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             <StatusBar showUpdateBadge={false} />
           </SidebarInset>
         </div>
+        {pathname !== '/kds' && <PrintRecoveryNotifications />}
         {pathname !== '/kds' && (
           <SoundAlertCenter key={userId} transport={dashboardSound} surface="pos" inStatusBar />
         )}

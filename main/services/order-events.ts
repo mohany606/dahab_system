@@ -5,7 +5,14 @@ import { setOrderAuditObserver } from '../db';
 import { emitDomainEvent } from './domain-events';
 
 // Details copied into events: identifiers and states only, never customer data.
-const EVENT_DETAIL_KEYS = ['from', 'to', 'amount_cents', 'bill_id', 'refund_id'] as const;
+const EVENT_DETAIL_KEYS = [
+  'from',
+  'to',
+  'amount_cents',
+  'bill_id',
+  'refund_id',
+  'item_ids',
+] as const;
 
 /**
  * `order_audit_log` already records these order mutations, so the matching

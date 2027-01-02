@@ -74,6 +74,9 @@ async function main(): Promise<void> {
   setSetting(db, 'split_checks_enabled', 'true');
 
   const { authHeader: ownerAuth, userId: ownerId } = seedOwnerUser(db);
+  await require('./helpers/open-test-shift').openTestShift(ownerAuth);
+  const { seedTestOwnerPin, authorizeTestOwnerOperation } = require('./helpers/owner-operation');
+  seedTestOwnerPin(db, ownerId);
   const { userId: managerId } = seedManagerUser(db);
   seedCategory(db, 'cat-tsg', 'TSG menu');
   seedProduct(db, 'prod-1000', 'cat-tsg', 'Thousand', 1000);
@@ -105,10 +108,10 @@ async function main(): Promise<void> {
     return api(baseUrl, `/api/bills/${billId}/payment`, { method: 'POST', body, headers: A });
   }
   async function applyBillDiscount(billId: any, body: any) {
-    return api(baseUrl, `/api/bills/${billId}/applyDiscount`, { method: 'POST', body, headers: A });
+    return api(baseUrl, `/api/bills/${billId}/applyDiscount`, { method: 'POST', body: { authorization: await authorizeTestOwnerOperation(A, 'bill.discount.apply', db.prepare('SELECT order_id FROM bills WHERE id = ?').get(billId).order_id), ...body }, headers: A });
   }
   async function applyOrderDiscount(orderId: any, body: any) {
-    return api(baseUrl, `/api/orders/${orderId}/discount`, { method: 'PATCH', body, headers: A });
+    return api(baseUrl, `/api/orders/${orderId}/discount`, { method: 'PATCH', body: { authorization: await authorizeTestOwnerOperation(A, 'order.discount.apply', orderId), ...body }, headers: A });
   }
   async function refund(body: any) {
     return api(baseUrl, '/api/refunds', { method: 'POST', body, headers: A });
@@ -161,7 +164,8 @@ async function main(): Promise<void> {
       );
 
       const paid = await pay(billId, { method: 'cash', amount: null });
-      assertEqual(paid.status, 200, 'cancelled-order-payment: bill payment still accepted');
+      assertEqual(paid.status, 409, 'cancelled-order-payment: cancelled order cannot collect a payment');
+      assertEqual(billRow(db, billId).paid_amount, 0, 'cancelled-order-payment: no payment is recorded');
       assertEqual(
         orderRow(db, orderId).status,
         'cancelled',
@@ -421,7 +425,7 @@ async function main(): Promise<void> {
 
       const disc = await api(baseUrl, `/api/orders/${orderId}/items/${itemRow.id}/discount`, {
         method: 'PATCH',
-        body: { discount_type: 'amount', discount_value: 50 },
+        body: { authorization: await authorizeTestOwnerOperation(A, 'order.item.discount.apply', orderId), discount_type: 'amount', discount_value: 50 },
         headers: A,
       });
       assertEqual(
@@ -514,8 +518,8 @@ async function main(): Promise<void> {
       assertEqual(details.discount_value, 100, 'issue-1176: audit recorded discount_value');
       assertEqual(
         details.approved_by,
-        undefined,
-        'issue-1176: approved_by is undefined when no PIN was required',
+        ownerId,
+        'issue-1176: audit records the required Owner authorization',
       );
     }
 
@@ -558,7 +562,7 @@ async function main(): Promise<void> {
       const details = JSON.parse(audit.details_json);
       assertEqual(details.discount_type, 'amount', 'issue-1176: audit recorded discount_type');
       assertEqual(details.discount_value, 150, 'issue-1176: audit recorded discount_value');
-      assertEqual(details.approved_by, managerId, 'issue-1176: audit recorded approving manager');
+      assertEqual(details.approved_by, ownerId, 'issue-1176: audit records approving Owner, not a legacy manager PIN');
       assertEqual(
         details.override_pin,
         undefined,
@@ -1258,7 +1262,7 @@ async function main(): Promise<void> {
       // Discount 400 item by 100 -> newSubtotal = 1300; flat order discount stays 200 (not scaled by 1300/1400)
       const itemDisc1 = await api(baseUrl, `/api/orders/${ord5aId}/items/${item5a400}/discount`, {
         method: 'PATCH',
-        body: { discount_type: 'amount', discount_value: 100 },
+        body: { authorization: await authorizeTestOwnerOperation(A, 'order.item.discount.apply', ord5aId), discount_type: 'amount', discount_value: 100 },
         headers: A,
       });
       assertEqual(itemDisc1.status, 200, 'flat-discount-item: item discount 100 applied');
@@ -1276,12 +1280,12 @@ async function main(): Promise<void> {
       // Discount 1000 item by 950 and 400 item by 300 -> newSubtotal = 50 + 100 = 150 < 200 -> clamped to 150
       await api(baseUrl, `/api/orders/${ord5aId}/items/${item5a1000}/discount`, {
         method: 'PATCH',
-        body: { discount_type: 'amount', discount_value: 950 },
+        body: { authorization: await authorizeTestOwnerOperation(A, 'order.item.discount.apply', ord5aId), discount_type: 'amount', discount_value: 950 },
         headers: A,
       });
       await api(baseUrl, `/api/orders/${ord5aId}/items/${item5a400}/discount`, {
         method: 'PATCH',
-        body: { discount_type: 'amount', discount_value: 300 },
+        body: { authorization: await authorizeTestOwnerOperation(A, 'order.item.discount.apply', ord5aId), discount_type: 'amount', discount_value: 300 },
         headers: A,
       });
       assertEqual(

@@ -1,3 +1,4 @@
+const { openTestShift } = require('./helpers/open-test-shift');
 const Module = require('module');
 const originalLoad = Module._load;
 const fs = require('fs');
@@ -24,6 +25,8 @@ const { createPaymentIdempotencyKey } = require('../frontend/src/lib/payment-ide
 async function main() {
   console.log('Issue #689: sequential cashier payments from an insecure LAN context');
   const db = initTestDb();
+  const owner = require('./helpers/test-setup').seedOwnerUser(db);
+  await openTestShift(owner.authHeader);
   const cashierId = 'cashier-689';
   db.prepare(`
     INSERT INTO users (id, name, email, password, role, is_active, created_at, updated_at)

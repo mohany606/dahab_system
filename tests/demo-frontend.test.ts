@@ -1976,6 +1976,7 @@ async function testServerStandaloneLogoutClearsSessionImmediately(): Promise<voi
       response: { use: () => 0 },
     },
     get: async (url: string) => {
+      if (url === '/api/print-jobs') return { data: { jobs: [] } };
       if (url === '/api/server-app/info') {
         return {
           data: {
@@ -2278,6 +2279,7 @@ async function testServerStandaloneLogoutDuringInFlightSend(): Promise<void> {
       response: { use: () => 0 },
     },
     get: async (url: string) => {
+      if (url === '/api/print-jobs') return { data: { jobs: [] } };
       if (url === '/api/server-app/info') {
         return {
           data: {

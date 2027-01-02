@@ -9,7 +9,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-import { test } from 'node:test';
+import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 
 const testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flo-delivery-address-'));
@@ -33,10 +33,20 @@ const { orderRoutes } = require('../main/routes/orders');
 const { settingsRoutes } = require('../main/routes/settings');
 const { printerRoutes } = require('../main/routes/printers');
 const { billRoutes } = require('../main/routes/bills');
+const { openTestShift } = require('./helpers/open-test-shift');
 
 const DELIVERY_ADDRESS = 'Flat 4B, 123A-Anecacuilco 04330, Colonia Naucalpan';
 const OVER_CAP_ADDRESS = 'x'.repeat(400);
 const DELIVERY_NOTE = 'Gate code 4321, call on arrival';
+
+before(async () => {
+  const db = initTestDb();
+  try {
+    await openTestShift(seedOwnerUser(db).authHeader);
+  } finally {
+    closeDatabase();
+  }
+});
 
 /** `createApp` mounts the middleware production mounts, so the chain matches. */
 function testApp(): any {
@@ -55,6 +65,7 @@ test('delivery address: a delivery order persists the address the cashier typed'
       headers: owner.authHeader,
       body: {
         type: 'delivery',
+        delivery_phone: '+201001234567',
         delivery_address: DELIVERY_ADDRESS,
         items: [{ product_id: 'product-1', quantity: 1 }],
       },
@@ -109,6 +120,7 @@ test('delivery address: an over-long address is refused at the boundary', async 
       headers: owner.authHeader,
       body: {
         type: 'delivery',
+        delivery_phone: '+201001234567',
         delivery_address: OVER_CAP_ADDRESS,
         items: [{ product_id: 'product-1', quantity: 1 }],
       },
@@ -132,6 +144,7 @@ test('delivery address: an over-long address is refused at the boundary', async 
       headers: owner.authHeader,
       body: {
         type: 'delivery',
+        delivery_phone: '+201001234567',
         delivery_address: { not: 'a string' },
         items: [{ product_id: 'product-1', quantity: 1 }],
       },
@@ -161,6 +174,7 @@ test('delivery address: it never reaches cloud order snapshots or the legacy out
       headers: owner.authHeader,
       body: {
         type: 'delivery',
+        delivery_phone: '+201001234567',
         delivery_address: DELIVERY_ADDRESS,
         delivery_note: DELIVERY_NOTE,
         items: [{ product_id: 'product-1', quantity: 1 }],
@@ -218,7 +232,7 @@ test('delivery details: the expected method and courier note persist without rec
     api(baseUrl, '/api/orders', {
       method: 'POST',
       headers: owner.authHeader,
-      body: { type: 'delivery', items: [{ product_id: 'product-1', quantity: 1 }], ...details },
+      body: { type: 'delivery', delivery_phone: '+201001234567', delivery_address: DELIVERY_ADDRESS, items: [{ product_id: 'product-1', quantity: 1 }], ...details },
     });
   const stored = (id: number) =>
     db.prepare('SELECT expected_payment_method, delivery_note FROM orders WHERE id = ?').get(id);
@@ -353,7 +367,7 @@ test('delivery details: a custom method identity survives names that collide wit
     api(baseUrl, '/api/orders', {
       method: 'POST',
       headers: key ? { ...owner.authHeader, 'Idempotency-Key': key } : owner.authHeader,
-      body: { type: 'delivery', items: [{ product_id: 'product-1', quantity: 1 }], ...details },
+      body: { type: 'delivery', delivery_phone: '+201001234567', delivery_address: DELIVERY_ADDRESS, items: [{ product_id: 'product-1', quantity: 1 }], ...details },
     });
   const stored = (id: number) =>
     db
@@ -498,7 +512,7 @@ test('delivery details: an uncollectable method or an over-long note is refused 
       const rejected = await api(baseUrl, '/api/orders', {
         method: 'POST',
         headers: owner.authHeader,
-        body: { type: 'delivery', items: [{ product_id: 'product-1', quantity: 1 }], ...details },
+        body: { type: 'delivery', delivery_phone: '+201001234567', delivery_address: DELIVERY_ADDRESS, items: [{ product_id: 'product-1', quantity: 1 }], ...details },
       });
       assert.equal(rejected.status, 400, `${JSON.stringify(details)} is refused`);
     }
@@ -562,6 +576,8 @@ test('delivery details: the slip payment summary the browser paths fetch carries
       headers: owner.authHeader,
       body: {
         type: 'delivery',
+        delivery_phone: '+201001234567',
+        delivery_address: DELIVERY_ADDRESS,
         expected_payment_method: 'card',
         items: [{ product_id: 'product-1', quantity: 1 }],
       },
@@ -783,6 +799,7 @@ test('delivery exception: the warning and override copy exist in every locale', 
 test('delivery receipt: GET /bills/:id and POST /printers/print-bill use saved customer address/phone and order delivery_phone', async () => {
   const db = initTestDb();
   const owner = seedOwnerUser(db);
+  db.prepare("UPDATE settings SET value = 'true' WHERE key = 'bill_delivery_show_customer_phone_always'").run();
   seedCategory(db, 'cat-1', 'Coffee');
   seedProduct(db, 'product-1', 'cat-1', 'Espresso', 250);
   db.prepare(

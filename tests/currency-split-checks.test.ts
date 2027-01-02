@@ -94,6 +94,7 @@ async function main() {
   db.prepare("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('currency', 'JPY', ?)").run(now());
 
   const { authHeader } = seedOwnerUser(db);
+  await require('./helpers/open-test-shift').openTestShift(authHeader);
   seedCategory(db, 'jpy-cat', 'Tokyo Kitchen');
   seedProduct(db, 'jpy-ramen', 'jpy-cat', 'Miso Ramen', 950);
   seedProduct(db, 'jpy-gyoza', 'jpy-cat', 'Gyoza', 450);

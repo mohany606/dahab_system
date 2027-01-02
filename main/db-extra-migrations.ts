@@ -313,3 +313,13 @@ export function migration151(getDb: () => Database.Database): Entry[] {
     },
   ];
 }
+
+export function migration152(getDb: () => Database.Database): Entry[] {
+  return [
+    {
+      version: 152,
+      name: 'durable_print_jobs',
+      up: () => require('./printers/job-schema').createPrintJobSchema(getDb()),
+    },
+  ];
+}

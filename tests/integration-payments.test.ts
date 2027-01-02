@@ -1,3 +1,4 @@
+const { openTestShift } = require('./helpers/open-test-shift');
 /**
  * Integration Test: Payment Integrity
  *
@@ -42,6 +43,7 @@ async function main() {
 
   // Seed base data
   const { authHeader } = seedOwnerUser(db);
+  await openTestShift(authHeader);
   seedCategory(db, 'cat-pay', 'Payment Test Menu');
   seedProduct(db, 'prod-pay-1', 'cat-pay', 'Burger', 500);
   seedProduct(db, 'prod-pay-2', 'cat-pay', 'Fries', 200);

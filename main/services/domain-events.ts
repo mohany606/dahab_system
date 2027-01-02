@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { notePrintEvent } from './print-intent-hooks';
 import type Database from 'better-sqlite3';
 import {
   DOMAIN_EVENT_VERSION,
@@ -77,6 +78,7 @@ export function emitDomainEvent(
     options.correlationId ?? getChangeContext()?.correlationId ?? null,
     JSON.stringify(data),
   );
+  notePrintEvent(db, { type, data, actor });
   schedule(db);
 }
 

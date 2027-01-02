@@ -7,7 +7,11 @@ const assert = require('node:assert/strict');
 const Module = require('module');
 const path = require('node:path');
 const frontendRequire = Module.createRequire(path.join(process.cwd(), 'frontend/package.json'));
-const originalLoad = Module._load;
+const loadModule = Module._load;
+const originalLoad = function (request: string, parent: unknown, isMain: boolean) {
+  if (request === '@/components/layout/DahabBrand') return { __esModule: true, default: () => null };
+  return loadModule.apply(this, arguments as any);
+};
 
 const { parseLoginFailure } = require('../frontend/src/lib/login-errors');
 

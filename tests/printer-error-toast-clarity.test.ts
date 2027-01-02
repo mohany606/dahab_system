@@ -1047,7 +1047,8 @@ async function runTests(): Promise<void> {
         request === '@/components/settings/Toggle' ||
         request === '@/components/settings/SettingsTabShell' ||
         request === '@/components/settings/LanPrinterDiscovery' ||
-        request === '@/components/settings/PrinterStatusBadge'
+        request === '@/components/settings/PrinterStatusBadge' ||
+        request === './PrinterAssignmentsSection'
       ) {
         return new Proxy({}, { get: () => () => null });
       }

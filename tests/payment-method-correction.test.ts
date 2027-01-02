@@ -1,3 +1,6 @@
+const { readShiftAccounting } = require('./helpers/read-shift-accounting');
+const { openTestShift } = require('./helpers/open-test-shift');
+const { seedHistoricalPaidBill, markHistoricalSessionless } = require('./helpers/historical-payment');
 /**
  * Issue #1337: Correct the payment method on a paid bill while its shift is open.
  *
@@ -200,6 +203,12 @@ async function main() {
 
   try {
     // ── 0. Sessionless payment before any shift opens (cash_session_id = 0) ─
+    const shiftlessSale = await api(baseUrl, '/api/orders', {
+      method: 'POST', headers: cashierAuth,
+      body: { type: 'takeaway', items: [{ product_id: 'prod-80', quantity: 1 }] },
+    });
+    assertEqualOrThrow(shiftlessSale.status, 409, 'new sales still require a real open shift');
+    assertEqualOrThrow(shiftlessSale.data.code, 'cash_session_required', 'shift validation remains authoritative');
     const createPreShiftUpi = await api(baseUrl, '/api/payment-methods', {
       method: 'POST',
       headers: ownerAuth,
@@ -208,7 +217,7 @@ async function main() {
     assertEqualOrThrow(createPreShiftUpi.status, 201, 'PreShiftUPI custom payment method created');
     const preShiftUpiId = createPreShiftUpi.data.payment_method.id;
 
-    const { bill: sessionlessBill } = await createPaidBill('prod-80', 'card', {
+    const { bill: sessionlessBill } = seedHistoricalPaidBill(db, 'prod-80', 'card', cashierId, {
       transaction_id: 'TX-SESSIONLESS-001',
     });
     assertEqualOrThrow(
@@ -353,7 +362,7 @@ async function main() {
         override_pin: '1234',
       },
     });
-    const { bill: preShiftCashBill } = await createPaidBill('prod-80', 'cash');
+    const { bill: preShiftCashBill } = seedHistoricalPaidBill(db, 'prod-80', 'cash', cashierId);
     assertEqualOrThrow(
       preShiftCashBill.payment_details[0].cash_session_id,
       0,
@@ -361,7 +370,7 @@ async function main() {
     );
 
     // Create a pre-shift card bill on yesterday's open business date to test date-mismatch rejection
-    const { bill: yesterdayCardBill } = await createPaidBill('prod-80', 'card', {
+    const { bill: yesterdayCardBill } = seedHistoricalPaidBill(db, 'prod-80', 'card', cashierId, {
       transaction_id: 'TX-YESTERDAY-001',
     });
     const yesterdayIso = new Date(Date.now() - 86_400_000).toISOString();
@@ -426,10 +435,8 @@ async function main() {
     );
 
     // - pre-shift cash (cash_session_id = 0) -> card while Shift 1 is open keeps cash_session_id = 0 and never reduces Shift 1 expected_cash
-    const shift1BeforePreShiftCashSwap = await api(baseUrl, '/api/cash-sessions/current', {
-      headers: managerAuth,
-    });
-    const expectedBeforeSwap = shift1BeforePreShiftCashSwap.data.expected_cash_cents;
+    const shift1BeforePreShiftCashSwap = await readShiftAccounting(baseUrl, managerAuth);
+    const expectedBeforeSwap = shift1BeforePreShiftCashSwap.expectedCashForTest;
     const preShiftCashToCard = await api(
       baseUrl,
       `/api/bills/${preShiftCashBill.id}/payments/0/method`,
@@ -455,11 +462,9 @@ async function main() {
       0,
       'F6a: pre-shift cash -> card keeps cash_session_id = 0',
     );
-    const shift1AfterPreShiftCashSwap = await api(baseUrl, '/api/cash-sessions/current', {
-      headers: managerAuth,
-    });
+    const shift1AfterPreShiftCashSwap = await readShiftAccounting(baseUrl, managerAuth);
     assertEqualOrThrow(
-      shift1AfterPreShiftCashSwap.data.expected_cash_cents,
+      shift1AfterPreShiftCashSwap.expectedCashForTest,
       expectedBeforeSwap,
       'F6a: pre-shift cash -> card does not reduce Shift 1 expected_cash_cents',
     );
@@ -647,11 +652,9 @@ async function main() {
       'order bill list exposes correction eligibility',
     );
 
-    const currentBefore1 = await api(baseUrl, '/api/cash-sessions/current', {
-      headers: managerAuth,
-    });
+    const currentBefore1 = await readShiftAccounting(baseUrl, managerAuth);
     assertEqualOrThrow(
-      currentBefore1.data.expected_cash_cents,
+      currentBefore1.expectedCashForTest,
       15000,
       'expected cash is 5000 float + 10000 cash sale before correction',
     );
@@ -987,11 +990,9 @@ async function main() {
     );
 
     // Verify expected cash and X-report recalculated automatically
-    const currentAfter1 = await api(baseUrl, '/api/cash-sessions/current', {
-      headers: managerAuth,
-    });
+    const currentAfter1 = await readShiftAccounting(baseUrl, managerAuth);
     assertEqualOrThrow(
-      currentAfter1.data.expected_cash_cents,
+      currentAfter1.expectedCashForTest,
       5000,
       'expected cash drops by 10000 cents after cash -> card correction',
     );
@@ -1188,11 +1189,9 @@ async function main() {
       'change_amount set to 0 when switching to cash',
     );
 
-    const currentAfter2 = await api(baseUrl, '/api/cash-sessions/current', {
-      headers: managerAuth,
-    });
+    const currentAfter2 = await readShiftAccounting(baseUrl, managerAuth);
     assertEqualOrThrow(
-      currentAfter2.data.expected_cash_cents,
+      currentAfter2.expectedCashForTest,
       13000,
       'expected cash rises by 8000 cents (5000 float + 8000 cash) after card -> cash correction',
     );
@@ -1691,14 +1690,10 @@ async function main() {
       'Staff B cash payment is attributed to Staff B open shift',
     );
 
-    const curShiftBBefore = await api(baseUrl, '/api/cash-sessions/current', {
-      headers: cashierBAuth,
-    });
-    const curShiftMgrBefore = await api(baseUrl, '/api/cash-sessions/current', {
-      headers: managerAuth,
-    });
+    const curShiftBBefore = await readShiftAccounting(baseUrl, cashierBAuth);
+    const curShiftMgrBefore = await readShiftAccounting(baseUrl, managerAuth);
     assertEqualOrThrow(
-      curShiftBBefore.data.expected_cash_cents,
+      curShiftBBefore.expectedCashForTest,
       12000,
       'Staff B shift expected cash is 4000 float + 8000 sale = 12000 before correction',
     );
@@ -1728,28 +1723,22 @@ async function main() {
       shiftBId,
       'corrected payment stays in Staff B shift and does not move to manager shift',
     );
-    const curShiftAAfter = await api(baseUrl, '/api/cash-sessions/current', {
-      headers: cashierAuth,
-    });
-    const curShiftBAfter = await api(baseUrl, '/api/cash-sessions/current', {
-      headers: cashierBAuth,
-    });
-    const curShiftMgrAfter = await api(baseUrl, '/api/cash-sessions/current', {
-      headers: managerAuth,
-    });
+    const curShiftAAfter = await readShiftAccounting(baseUrl, cashierAuth);
+    const curShiftBAfter = await readShiftAccounting(baseUrl, cashierBAuth);
+    const curShiftMgrAfter = await readShiftAccounting(baseUrl, managerAuth);
     assertEqualOrThrow(
-      curShiftBAfter.data.expected_cash_cents,
+      curShiftBAfter.expectedCashForTest,
       4000,
       'Staff B shift expected cash drops to 4000 (float only) after cash -> card correction',
     );
     assertEqualOrThrow(
-      curShiftAAfter.data.expected_cash_cents,
+      curShiftAAfter.expectedCashForTest,
       3000,
       'Staff A shift expected cash remains untouched at 3000',
     );
     assertEqualOrThrow(
-      curShiftMgrAfter.data.expected_cash_cents,
-      curShiftMgrBefore.data.expected_cash_cents,
+      curShiftMgrAfter.expectedCashForTest,
+      curShiftMgrBefore.expectedCashForTest,
       'Manager shift expected cash remains untouched',
     );
     db.prepare("UPDATE settings SET value = 'false' WHERE key = 'one_shift_per_staff'").run();
@@ -1764,6 +1753,7 @@ async function main() {
     db.prepare(
       "INSERT INTO settings (key, value) VALUES ('multi_counter_enabled', 'true') ON CONFLICT(key) DO UPDATE SET value = 'true'",
     ).run();
+    await openTestShift(managerAuth);
     const qsrOrderRes = await api(baseUrl, '/api/orders', {
       method: 'POST',
       headers: cashierAuth,
@@ -1790,9 +1780,10 @@ async function main() {
         payments: [{ method: 'card', amount: 80, transaction_id: 'TX-QSR-SHIFTLESS-1' }],
       },
     });
-    assertEqualOrThrow(qsrPayRes.status, 200, 'prepaid/QSR bill paid without open shift (200)');
+    assertEqualOrThrow(qsrPayRes.status, 200, 'prepaid/QSR bill paid in preparation shift (200)');
+    markHistoricalSessionless(db, [qsrBillRes.data.bill.id]);
     assertEqualOrThrow(
-      qsrPayRes.data.bill.payment_details[0].cash_session_id,
+      JSON.parse(db.prepare('SELECT payment_details FROM bills WHERE id=?').get(qsrBillRes.data.bill.id).payment_details)[0].cash_session_id,
       0,
       'prepaid/QSR bill records cash_session_id = 0',
     );
@@ -1827,6 +1818,7 @@ async function main() {
     );
 
     // Split-bill shiftless test: 2 child bills paid with cash_session_id = 0
+    await openTestShift(managerAuth);
     const splitShiftlessOrderRes = await api(baseUrl, '/api/orders', {
       method: 'POST',
       headers: cashierAuth,
@@ -1873,14 +1865,15 @@ async function main() {
       headers: cashierAuth,
       body: { method: 'cash', amount: null },
     });
-    assertEqualOrThrow(payShiftlessA.status, 200, 'splitShiftlessA paid without open shift');
+    assertEqualOrThrow(payShiftlessA.status, 200, 'splitShiftlessA paid in historical-data preparation shift');
     const payShiftlessB = await api(baseUrl, `/api/bills/${splitShiftlessB.id}/payment`, {
       method: 'POST',
       headers: cashierAuth,
       body: { method: 'card', amount: null, transaction_id: 'TX-SPLIT-SHIFTLESS-B' },
     });
-    assertEqualOrThrow(payShiftlessB.status, 200, 'splitShiftlessB paid without open shift');
+    assertEqualOrThrow(payShiftlessB.status, 200, 'splitShiftlessB paid in historical-data preparation shift');
 
+    markHistoricalSessionless(db, [splitShiftlessA.id, splitShiftlessB.id]);
     const readShiftlessA = await api(baseUrl, `/api/bills/${splitShiftlessA.id}`, {
       headers: managerAuth,
     });
@@ -1920,7 +1913,7 @@ async function main() {
     );
 
     // ── 13. Closed business day refusal (409) ─────────────────────────────
-    const { bill: bill3 } = await createPaidBill('prod-80', 'cash');
+    const { bill: bill3 } = seedHistoricalPaidBill(db, 'prod-80', 'cash', cashierId);
     const businessDate = (
       db.prepare("SELECT strftime('%Y-%m-%d', 'now') AS d").get() as { d: string }
     ).d;

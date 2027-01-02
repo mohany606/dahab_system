@@ -140,10 +140,10 @@ async function runIssue133() {
     .post('/api/printers/print-bill')
     .set(cashierAuth)
     .send({ billId: 999999 });
-  assertEqual(cashierBillRes.status, 400, 'cashier reaches POST /api/printers/print-bill handler');
+  assertEqual(cashierBillRes.status, 404, 'cashier reaches POST /api/printers/print-bill handler');
   assertEqual(
     cashierBillRes.body.error,
-    'No default printer configured. Add a printer in Settings.',
+    'Bill not found',
     'cashier print-bill fails at printer validation, not role gating',
   );
 
@@ -151,11 +151,11 @@ async function runIssue133() {
     .post('/api/printers/print-kot')
     .set(cashierAuth)
     .send({ orderId: 999999 });
-  assertEqual(cashierKotRes.status, 400, 'cashier reaches POST /api/printers/print-kot handler');
+  assertEqual(cashierKotRes.status, 404, 'cashier reaches POST /api/printers/print-kot handler');
   assertEqual(
     cashierKotRes.body.error,
-    'No default printer configured. Add a printer in Settings.',
-    'cashier print-kot fails at printer validation, not role gating',
+    'Order not found',
+    'cashier print-kot reaches order validation, not role gating',
   );
 
   assertEqual(
@@ -168,11 +168,11 @@ async function runIssue133() {
     .post('/api/printers/print-kot')
     .set(waiterAuth)
     .send({ orderId: 999999 });
-  assertEqual(waiterKotRes.status, 400, 'server reaches POST /api/printers/print-kot handler');
+  assertEqual(waiterKotRes.status, 404, 'server reaches POST /api/printers/print-kot handler');
   assertEqual(
     waiterKotRes.body.error,
-    'No default printer configured. Add a printer in Settings.',
-    'server print-kot fails at printer validation, not role gating',
+    'Order not found',
+    'server print-kot reaches order validation, not role gating',
   );
   assertEqual(
     (await request(app).post('/api/printers/print-bill').send({ billId: 999999 })).status,
@@ -800,8 +800,9 @@ function runIssue134Routing() {
     const items = [{ product_id: 'prod-food' }, { product_id: 'prod-bev' }];
     const groups = routeItemsToStations(db, items);
     assertEqual(groups.length, 1, 'A: exactly one group');
-    assertEqual(groups[0].stationName, 'Kitchen', 'A: falls back to the generic Kitchen label');
-    assert(groups[0].printer === null, 'A: printer is null (caller falls back to default printer)');
+    assertEqual(groups[0].stationName, 'Kitchen', 'A: unassigned label');
+    assertEqual(groups[0].printer, null, 'A: no receipt fallback');
+    assertEqual(groups[0].routingError?.code, 'KOT_ITEMS_UNROUTED', 'A: routing error');
     assertEqual(groups[0].items.length, 2, 'A: both items stay in the one ticket');
   }
 
@@ -825,9 +826,12 @@ function runIssue134Routing() {
     assertEqual(bar.printer.id, 'pr-bar', 'B: Bar group is routed to the bar printer');
 
     const kitchen = groups.find((g: any) => g.stationName === 'Kitchen');
-    assert(!!kitchen, 'B: unmatched food item still lands on a fallback Kitchen ticket');
+    assert(!!kitchen, 'B: unmatched food remains visible as a routing error');
     assertEqual(kitchen.items.length, 1, 'B: Kitchen group has just the food item');
-    assert(kitchen.printer === null, 'B: fallback Kitchen group uses the default printer');
+    assert(
+      kitchen.printer === null && kitchen.routingError?.code === 'KOT_ITEMS_UNROUTED',
+      'B: unassigned Kitchen group cannot use the receipt printer',
+    );
   }
 
   console.log('\n─── Scenario C: two fully-covered stations — everything routed, no fallback ───');
@@ -878,16 +882,14 @@ function runIssue134Routing() {
     ).run(JSON.stringify(['cat-dessert']));
     const items = [{ product_id: 'prod-dessert' }];
     const groups = routeItemsToStations(db, items);
+    assertEqual(groups.length, 1, 'E: one conflicting assignment group');
+    assertEqual(groups[0].stationName, 'Kitchen', 'E: ambiguous station label');
     assertEqual(
-      groups.length,
-      1,
-      'E: dessert still routes via the station that has both a printer and the category',
+      groups[0].routingError?.code,
+      'KOT_ITEMS_UNROUTED',
+      'E: ambiguous categories have an actionable error',
     );
-    assertEqual(
-      groups[0].stationName,
-      'Kitchen',
-      'E: unlinked Dessert station is ignored in favor of the configured one',
-    );
+    db.prepare("DELETE FROM kitchen_stations WHERE id = 'stn-dessert'").run();
   }
 
   console.log('\n─── Scenario F: WebUSB station printer is skipped for backend KOT routing ───');
@@ -901,16 +903,13 @@ function runIssue134Routing() {
     ).run(JSON.stringify(['cat-bev']));
 
     const groups = routeItemsToStations(db, [{ product_id: 'prod-bev' }]);
-    assertEqual(groups.length, 1, 'F: WebUSB station falls back to one generic Kitchen group');
+    assertEqual(groups.length, 1, 'F: WebUSB station produces one configuration error group');
     assertEqual(
       groups[0].stationName,
-      'Kitchen',
-      'F: WebUSB station does not receive backend KOT items',
+      'Browser Bar',
+      'F: configuration error identifies the WebUSB station',
     );
-    assert(
-      groups[0].printer === null,
-      'F: fallback group leaves printer selection to the backend fallback',
-    );
+    assert(groups[0].printer === null, 'F: invalid host destination has no printer fallback');
   }
 
   console.log(

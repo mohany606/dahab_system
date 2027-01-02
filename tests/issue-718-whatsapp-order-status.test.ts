@@ -50,6 +50,7 @@ function insertWhatsAppRow(db: any, billId: number, status: string, kind = 'bill
 async function main() {
   const db = initTestDb();
   const { authHeader } = seedOwnerUser(db);
+  await require('./helpers/open-test-shift').openTestShift(authHeader);
   seedCategory(db, 'issue-718-category', 'Issue 718');
   seedProduct(db, 'issue-718-product', 'issue-718-category', 'Receipt Test Item', 100);
   seedCustomer(db, 'issue-718-customer', 'Receipt Customer', '+15555550100');

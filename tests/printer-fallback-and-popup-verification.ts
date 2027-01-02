@@ -251,17 +251,20 @@ async function run() {
       typeof previewRes.body.text === 'string' && previewRes.body.text.length > 0,
     );
 
-    // Test A3: API direct hardware print request fails fast with 400
+    // Test A3: preserve a failed durable intent instead of losing the receipt on configuration error.
     const hardwareRes = await request(app)
       .post('/api/printers/print-bill')
       .send({ billId, preview: false });
     assert(
-      'POST /print-bill preview:false with 0 printers returns 400',
-      hardwareRes.status === 400,
+      'POST /print-bill without a printer persists a recoverable job',
+      hardwareRes.status === 200 && hardwareRes.body.queued === true,
     );
     assert(
-      'error is "No default printer configured. Add a printer in Settings."',
-      hardwareRes.body.error === 'No default printer configured. Add a printer in Settings.',
+      'missing-printer job is failed, actionable, and has no fallback target',
+      hardwareRes.body.jobs?.[0]?.status === 'failed' &&
+        hardwareRes.body.jobs[0].printer_id === null &&
+        hardwareRes.body.jobs[0].safe_to_retry === true &&
+        hardwareRes.body.jobs[0].detail.includes('No default host printer configured'),
     );
 
     // Test A4: direct printReceipt fails fast without hanging
@@ -305,7 +308,7 @@ async function run() {
       });
     assert(
       'KOT rejects a WebUSB-only printer list before backend dispatch',
-      kotWebUsbOnlyRes.status === 400,
+      kotWebUsbOnlyRes.status === 422 && kotWebUsbOnlyRes.body.code === 'KOT_STATION_NOT_FOUND',
     );
 
     closeDatabase();

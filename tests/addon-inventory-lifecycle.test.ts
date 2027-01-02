@@ -1,3 +1,4 @@
+const { openTestShift } = require('./helpers/open-test-shift');
 /** Add-on inventory end-to-end lifecycle verification. */
 const Module = require('module');
 const originalLoad = Module._load;
@@ -80,6 +81,7 @@ async function main() {
 
   const db = initTestDb();
   const owner = seedOwnerUser(db);
+  await openTestShift(owner.authHeader);
   const manager = seedManagerUser(db);
 
   seedCategory(db, 'cat-lifecycle', 'Lifecycle');

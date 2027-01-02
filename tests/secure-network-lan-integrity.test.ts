@@ -318,6 +318,7 @@ async function main() {
     const publicBase = `http://127.0.0.1:${getServerPort()}`;
     const unauth = await fetch(`${publicBase}/api/secure-network/status`);
     assert.equal(unauth.status, 401, 'status requires authentication');
+    await unauth.arrayBuffer();
     const trustInfo = await fetch(`${publicBase}/api/secure-network/trust-info`);
     assert.equal(trustInfo.status, 200, 'trust-info is reachable without a login');
     const trustBody = (await trustInfo.json()) as Record<string, unknown>;
@@ -340,8 +341,10 @@ async function main() {
     );
     const reset = await fetch(`${publicBase}/api/secure-network/reset`, { method: 'POST' });
     assert.equal(reset.status, 401, 'reset requires authentication');
+    await reset.arrayBuffer();
     const enable = await fetch(`${publicBase}/api/secure-network/enabled`, { method: 'PUT' });
     assert.equal(enable.status, 401, 'toggle requires authentication');
+    await enable.arrayBuffer();
   } finally {
     clearInMemoryRevokedTokens();
     await service.stop();
@@ -355,8 +358,10 @@ async function main() {
 }
 
 main()
-  .then(() => process.exit(0))
+  .then(() => {
+    process.exitCode = 0;
+  })
   .catch((error) => {
     console.error(error);
-    process.exit(1);
+    process.exitCode = 1;
   });

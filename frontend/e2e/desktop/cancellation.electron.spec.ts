@@ -3,9 +3,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { writeFileSync } from 'node:fs';
 import { createNativeElectronHarness } from './native-harness';
 
-test('cashier cancels two completed prepaid sales without a mandatory shift', async () => {
+test('cashier cancels completed prepaid sales with a real shift and Owner authorization', async () => {
   const expire = process.env.FLO_TEST_CANCEL_EXPIRY === '1';
   test.setTimeout(expire ? 600_000 : 240_000);
   let h = await createNativeElectronHarness();
@@ -15,15 +16,20 @@ test('cashier cancels two completed prepaid sales without a mandatory shift', as
     const p = h.page;
     const password = randomBytes(18).toString('hex') + 'Aa1!';
     const bcrypt = createRequire(__filename)('bcryptjs');
-    db.prepare("UPDATE users SET pin_hash=? WHERE role='owner'").run(bcrypt.hashSync('4258', 4));
     db.prepare(
       "INSERT INTO users(id,name,email,password,role,is_active,terms_accepted_at,created_at,updated_at) SELECT 'cash','Cashier','cash@flo.local',?,'cashier',1,terms_accepted_at,created_at,updated_at FROM users WHERE role='owner'",
     ).run(bcrypt.hashSync(password, 4));
     db.exec(
-      "INSERT INTO categories(id,name) VALUES('fruit','Fruit'); INSERT INTO products(id,category_id,name,price,is_active) VALUES('juice','fruit','Juice',100,1); INSERT OR REPLACE INTO settings(key,value) VALUES('require_open_shift','false')",
+      "INSERT INTO categories(id,name) VALUES('fruit','Fruit'); INSERT INTO products(id,category_id,name,price,is_active) VALUES('juice','fruit','Juice',100,1)",
     );
     await h.authenticateDashboard();
+    db.prepare("UPDATE users SET pin_hash=? WHERE role='owner'").run(bcrypt.hashSync('4258', 4));
     const owner = await p.evaluate(() => localStorage.getItem('token'));
+    const opened = await p.request.post(new URL('/api/cash-sessions/open', p.url()).href, {
+      headers: { Authorization: 'Bearer ' + owner },
+      data: { opening_float_cents: 0 },
+    });
+    expect(opened.ok(), await opened.text()).toBeTruthy();
     const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto' }).format(
       new Date(),
     );
@@ -45,11 +51,17 @@ test('cashier cancels two completed prepaid sales without a mandatory shift', as
     await p.locator('#email').fill('cash@flo.local');
     await p.locator('#password').fill(password);
     await p.locator('button[type=submit]').click();
+    await p.waitForURL((url) => url.pathname.replace(/\/+$/, '') === '/pos', { timeout: 30000 });
     const id = (s: string) => p.getByTestId(s);
     const click = (s: string) => p.getByText(s, { exact: true }).last().click();
     const statuses: number[] = [];
     p.on('response', (r) => {
-      if (/owner-pin|\/cancel/.test(r.url())) statuses.push(r.status());
+      if (
+        /\/owner-pin\/(authorize|lookup-invoice)$|\/orders\/\d+\/cancel(?:\/preview)?$/.test(
+          new URL(r.url()).pathname,
+        )
+      )
+        statuses.push(r.status());
     });
     const lookup = async (i: number) => {
       await id('owner-order-cancel-button').click();
@@ -60,7 +72,10 @@ test('cashier cancels two completed prepaid sales without a mandatory shift', as
       await id('owner-order-cancel-invoice').press('Enter');
     };
     for (const i of [1, 2]) {
-      await click('Takeaway');
+      await p
+        .getByTestId('pos-order-type-tabs')
+        .getByRole('button', { name: 'Dine in', exact: true })
+        .click();
       await click('Juice');
       await click('Place Order');
       await click('Exact due');
@@ -130,6 +145,12 @@ test('cashier cancels two completed prepaid sales without a mandatory shift', as
     h = await h.relaunch!();
     verify();
     console.log('Restart verified: two cancelled orders and two attributed reversals');
+  } catch (error) {
+    writeFileSync(
+      test.info().outputPath('failure-body.txt'),
+      await h.page.locator('body').innerText(),
+    );
+    throw error;
   } finally {
     db.close();
     await h.close();

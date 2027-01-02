@@ -1,4 +1,8 @@
+import { WINSPOOL_HELPER_SOURCE } from './windows-spool-source';
+import { DETECT_WINDOWS_PRINTERS_SCRIPT } from './windows-detection';
 import * as net from 'net';
+import { printCapture, readPrintSetting } from './job-context';
+import { shouldPulseForPayment } from './drawer-rules';
 import { driveThroughTicketFields } from '../services/drive-through';
 import { partnerTicketFields } from '../services/partners/ticket';
 import * as fs from 'fs';
@@ -7,7 +11,7 @@ import * as path from 'path';
 import crypto from 'crypto';
 import { exec, execFile } from 'child_process';
 import { promisify } from 'util';
-import { getDatabase, getSettingValue, parseDbTimestamp } from '../db';
+import { getDatabase, getSettingValue as readDatabaseSetting, parseDbTimestamp } from '../db';
 import { createValidatedPrinterLookup, validateNetworkPrinterTarget } from './network-target';
 import { logPrintJob, startPrintJob } from './print-job-log';
 import {
@@ -200,6 +204,7 @@ export type PrintResult = {
   stage: 'prepare' | 'dispatch';
   detail?: string;
   transport?: 'direct_tcp_fallback';
+  submission?: 'not_submitted' | 'submitted' | 'unknown';
   queuePort?: QueuePort;
   failureClass?: PrintFailureClass;
   platformErrorCode?: number;
@@ -212,6 +217,7 @@ export type PrintResult = {
 /** Low-level dispatch result — carries the actual OS/driver reason, not just ok/fail. */
 export type DispatchResult = {
   ok: boolean;
+  submission?: 'not_submitted' | 'submitted' | 'unknown';
   detail?: string;
   failureClass?: PrintFailureClass;
   platformErrorCode?: number;
@@ -371,6 +377,7 @@ export interface PrinterInfo {
   status: 'idle' | 'printing' | 'offline';
   isDefault: boolean;
   ipAddress?: string;
+  portName?: string;
   port?: number;
   paperWidth?: string;
   profileId?: string;
@@ -761,18 +768,7 @@ function windowsPowerShellCommandArgs(script: string): string[] {
 }
 
 // Enumerate printers via Get-CimInstance (Win32_Printer) using -EncodedCommand.
-export const DETECT_WINDOWS_PRINTERS_SCRIPT = `
-$ErrorActionPreference = 'Stop'
-try {
-  Get-CimInstance -ClassName Win32_Printer -Property Name,Default,PrinterStatus,WorkOffline,DriverName |
-    Select-Object Name,Default,PrinterStatus,WorkOffline,DriverName |
-    ConvertTo-Json -Compress
-} catch {
-  [Console]::Error.WriteLine($_.Exception.Message)
-  [Console]::Error.Flush()
-  exit 1
-}
-`;
+export { DETECT_WINDOWS_PRINTERS_SCRIPT } from './windows-detection';
 
 // Win32_Printer.PrinterStatus: 1=Other, 2=Unknown, 3=Idle, 4=Printing, 5=Warming Up, 6=Stopped Printing, 7=Offline.
 // USB queues often report Other or Unknown while ready, so only explicit offline signals count.
@@ -821,6 +817,12 @@ async function detectWindowsPrinters(signal?: AbortSignal): Promise<PrinterInfo[
             connectionType: 'usb',
             deviceUri: name,
             driver,
+            portName: typeof entry.PortName === 'string' ? entry.PortName : undefined,
+            ipAddress: typeof entry.HostAddress === 'string' ? entry.HostAddress : undefined,
+            port:
+              Number.isInteger(Number(entry.PortNumber)) && Number(entry.PortNumber) > 0
+                ? Number(entry.PortNumber)
+                : undefined,
             status: mapWindowsPrinterStatus(entry),
             isDefault: entry.Default === true,
             paperWidth: guessPaperWidth(name, makeModel.model),
@@ -829,14 +831,13 @@ async function detectWindowsPrinters(signal?: AbortSignal): Promise<PrinterInfo[
       }
     }
   } catch (err) {
-    // The detection script is also passed as -EncodedCommand, and the app log
-    // tail is attached to support tickets, so the raw error (whose message
-    // embeds the command line) must never be logged.
+    // The raw error embeds an encoded command; log only its sanitized detail.
     const rawDetail =
       sanitizePowerShellStderr(String((err as { stderr?: unknown })?.stderr || '').trim()) ||
       describeWindowsPrintProcessFailure(err);
     const detail = capWindowsPrintDetail(rawDetail);
     console.log(`[Printer] Could not detect Windows printers via Get-CimInstance: ${detail}`);
+    throw new Error('Windows printer queue availability could not be determined');
   }
 
   return printers;
@@ -1147,9 +1148,11 @@ export async function printReceipt(
     }
     const pulseSetting = getSettingValue('cash_drawer_pulse_enabled');
     const shouldPulse =
-      pulseSetting === null
+      !isReprint &&
+      !printCapture() &&
+      (pulseSetting === null
         ? printer.cash_drawer_pulse_enabled === 1
-        : pulseSetting === 'true' && shouldPulseForPayment(bill);
+        : pulseSetting === 'true' && shouldPulseForPayment(bill));
     const receiptData = shouldPulse ? appendCashDrawerPulse(data) : data;
     console.log(
       '[Printer] Using printer:',
@@ -1174,44 +1177,6 @@ export async function printReceipt(
   }
 }
 
-/** Determine whether paid bill contains a payment method configured to open cash drawer. */
-function shouldPulseForPayment(bill: any): boolean {
-  const configured = getSettingValue('cash_drawer_pulse_methods');
-  let methods: string[] = ['cash', 'card'];
-  try {
-    const parsed = configured ? JSON.parse(configured) : methods;
-    if (Array.isArray(parsed)) {
-      const valid = parsed.filter((value): value is string => typeof value === 'string');
-      // Non-empty array without valid strings restores defaults; empty array stays empty.
-      methods = parsed.length > 0 && valid.length === 0 ? ['cash', 'card'] : valid;
-    }
-  } catch {
-    /* Keep the safe cash/card defaults. */
-  }
-  if (!bill?.payment_details) return false;
-  try {
-    const payments =
-      typeof bill.payment_details === 'string'
-        ? JSON.parse(bill.payment_details)
-        : bill.payment_details;
-    if (!Array.isArray(payments)) return false;
-    const db = getDatabase();
-    return payments.some((payment: any) => {
-      if (!payment || Number(payment.amount || 0) <= 0) return false;
-      let method = String(payment.method || '').toLowerCase();
-      if (method === 'custom' && Number.isSafeInteger(Number(payment.payment_method_id))) {
-        const row = db
-          .prepare('SELECT name FROM payment_methods WHERE id = ?')
-          .get(Number(payment.payment_method_id)) as { name?: string } | undefined;
-        method = String(row?.name || method).toLowerCase();
-      }
-      return methods.some((selected) => selected.toLowerCase() === method);
-    });
-  } catch {
-    return false;
-  }
-}
-
 export async function printKOT(
   order: any,
   items: any[],
@@ -1232,7 +1197,7 @@ export async function printKOT(
       'station:',
       stationName,
     );
-    const printer = targetPrinter || getPrinterConfig();
+    const printer = targetPrinter;
     if (!printer) {
       console.log('[Printer] No printer configured');
       return { ok: false, detail: 'No printer configured' };
@@ -1265,10 +1230,13 @@ export async function printKOT(
         ? order.show_large_order_number
         : getSettingValue('bill_show_large_order_number') !== 'false';
     const lane = printLabel(normalizePrintLanguage(language ?? biz?.language), 'pos.dtLane');
-    const dtOrder = { ...order, ...driveThroughTicketFields(db, order, lane) };
+    const dtOrder = {
+      ...order,
+      ...(printCapture()?.kitchenMetadata ?? driveThroughTicketFields(db, order, lane)),
+    };
     const kotOrder = {
       ...dtOrder,
-      ...partnerTicketFields(db, dtOrder, language ?? biz?.language),
+      ...(printCapture() ? {} : partnerTicketFields(db, dtOrder, language ?? biz?.language)),
       show_large_order_number: showLargeOrderNumber,
     };
     let data: Buffer;
@@ -2125,6 +2093,7 @@ export function resolvePrinterContext(
   printer: any,
   arabicShapingOverride?: boolean,
 ): PrinterContext {
+  if (printCapture()?.printer.__printContext) return printCapture()!.printer.__printContext;
   const profile = resolvePrinterProfile(printer);
   const textSize = normalizePrinterTextSize(printer?.text_size);
   const columns = layoutColumnsForTextSize(getColumnsForPrinter(printer, profile), textSize);
@@ -2137,11 +2106,16 @@ export function resolvePrinterContext(
   return { profile, columns, capabilities };
 }
 
-async function dispatchPrint(
+export async function dispatchPrint(
   printer: any,
   data: Buffer,
   signal?: AbortSignal,
 ): Promise<DispatchResult> {
+  const capture = printCapture();
+  if (capture) {
+    capture.bytes = Buffer.from(data);
+    return { ok: true };
+  }
   switch (printer.connection_type) {
     case 'network':
       return await printViaNetwork(printer.ip_address, printer.port || 9100, data, signal);
@@ -2166,6 +2140,7 @@ async function dispatchPrint(
 }
 
 function getPrinterConfig(): any {
+  if (printCapture()) return printCapture()!.printer;
   const db = getDatabase();
   return db
     .prepare(
@@ -5066,7 +5041,10 @@ export async function printViaNetwork(
             if (closeTimer) clearTimeout(closeTimer);
             cleanupDrainListeners?.();
             signal?.removeEventListener('abort', onAbort);
-            resolve(result);
+            resolve({
+              ...result,
+              submission: result.ok ? 'submitted' : !connected ? 'not_submitted' : 'unknown',
+            });
           };
           const endAndWaitForClose = (): void => {
             if (settled || ending) return;
@@ -5418,141 +5396,7 @@ async function printViaCups(
   }
 }
 
-// Write raw ESC/POS directly to Windows spooler via runtime-compiled C# (Add-Type).
-// NOTE: no backslash escapes, backticks, or template expressions allowed in source.
-export const WINSPOOL_HELPER_SOURCE = `
-using System;
-using System.Runtime.InteropServices;
-
-public static class FloRawPrinter {
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private class DOCINFO {
-        [MarshalAs(UnmanagedType.LPWStr)] public string pDocName;
-        [MarshalAs(UnmanagedType.LPWStr)] public string pOutputFile;
-        [MarshalAs(UnmanagedType.LPWStr)] public string pDataType;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct PRINTER_INFO_2 {
-        public IntPtr pServerName;
-        public IntPtr pPrinterName;
-        public IntPtr pShareName;
-        public IntPtr pPortName;
-        public IntPtr pDriverName;
-        public IntPtr pComment;
-        public IntPtr pLocation;
-        public IntPtr pDevMode;
-        public IntPtr pSepFile;
-        public IntPtr pPrintProcessor;
-        public IntPtr pDatatype;
-        public IntPtr pParameters;
-        public IntPtr pSecurityDescriptor;
-        public uint Attributes;
-        public uint Priority;
-        public uint DefaultPriority;
-        public uint StartTime;
-        public uint UntilTime;
-        public uint Status;
-        public uint cJobs;
-        public uint AveragePPM;
-    }
-
-    [DllImport("winspool.drv", EntryPoint = "OpenPrinterW", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
-    private static extern bool OpenPrinter(string pPrinterName, out IntPtr phPrinter, IntPtr pDefault);
-
-    [DllImport("winspool.drv", EntryPoint = "ClosePrinter", SetLastError = true, ExactSpelling = true)]
-    private static extern bool ClosePrinter(IntPtr hPrinter);
-
-    [DllImport("winspool.drv", EntryPoint = "GetPrinterW", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
-    private static extern bool GetPrinter(IntPtr hPrinter, int Level, IntPtr pPrinter, uint cbBuf, out uint pcbNeeded);
-
-    [DllImport("winspool.drv", EntryPoint = "StartDocPrinterW", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
-    private static extern uint StartDocPrinter(IntPtr hPrinter, int Level, [In] DOCINFO pDocInfo);
-
-    [DllImport("winspool.drv", EntryPoint = "EndDocPrinter", SetLastError = true, ExactSpelling = true)]
-    private static extern bool EndDocPrinter(IntPtr hPrinter);
-
-    [DllImport("winspool.drv", EntryPoint = "StartPagePrinter", SetLastError = true, ExactSpelling = true)]
-    private static extern bool StartPagePrinter(IntPtr hPrinter);
-
-    [DllImport("winspool.drv", EntryPoint = "EndPagePrinter", SetLastError = true, ExactSpelling = true)]
-    private static extern bool EndPagePrinter(IntPtr hPrinter);
-
-    [DllImport("winspool.drv", EntryPoint = "WritePrinter", SetLastError = true, ExactSpelling = true)]
-    private static extern bool WritePrinter(IntPtr hPrinter, byte[] pBytes, int dwCount, out int dwWritten);
-
-    private const uint PRINTER_ATTRIBUTE_WORK_OFFLINE = 0x00000400;
-
-    private static string DescribeBlockingState(uint status, uint attributes) {
-        // Physical faults first: an offline flag set with them must not let the TCP bypass print to a printer that cannot.
-        if ((status & 0x00000010) != 0) return "printer is out of paper";
-        if ((status & 0x00000008) != 0) return "printer has a paper jam";
-        if ((status & 0x00400000) != 0) return "printer cover is open";
-        if ((attributes & PRINTER_ATTRIBUTE_WORK_OFFLINE) != 0) return "printer is set to 'Use Printer Offline' in Windows";
-        if ((status & 0x00000080) != 0) return "printer is offline";
-        if ((status & 0x00001000) != 0) return "printer is not available";
-        if ((status & 0x00100000) != 0) return "printer needs attention";
-        // The generic error flag (0x2) is not checked: Windows still prints with it set.
-        return null;
-    }
-
-    // OpenPrinter succeeds against the queue even when the device is unplugged, so refuse
-    // on offline or fault flags rather than spool silently and report success.
-    private static void EnsureReady(IntPtr hPrinter) {
-        uint needed = 0;
-        GetPrinter(hPrinter, 2, IntPtr.Zero, 0, out needed);
-        if (needed == 0) return;
-
-        IntPtr buf = Marshal.AllocHGlobal((int)needed);
-        try {
-            uint unused = 0;
-            if (!GetPrinter(hPrinter, 2, buf, needed, out unused)) return;
-            PRINTER_INFO_2 info = (PRINTER_INFO_2)Marshal.PtrToStructure(buf, typeof(PRINTER_INFO_2));
-            string problem = DescribeBlockingState(info.Status, info.Attributes);
-            if (problem != null) throw new Exception(problem);
-        } finally {
-            Marshal.FreeHGlobal(buf);
-        }
-    }
-
-    public static uint SendRaw(string printerName, byte[] bytes) {
-        IntPtr hPrinter = IntPtr.Zero;
-        if (!OpenPrinter(printerName, out hPrinter, IntPtr.Zero))
-            throw new Exception("cannot open printer '" + printerName + "' (Win32 error " + Marshal.GetLastWin32Error() + ")");
-
-        try {
-            EnsureReady(hPrinter);
-
-            DOCINFO docInfo = new DOCINFO();
-            docInfo.pDocName = "FloCafe Receipt";
-            docInfo.pDataType = "RAW";
-
-            uint jobId = StartDocPrinter(hPrinter, 1, docInfo);
-            if (jobId == 0)
-                throw new Exception("StartDocPrinter failed (Win32 error " + Marshal.GetLastWin32Error() + ")");
-
-            try {
-                if (!StartPagePrinter(hPrinter))
-                    throw new Exception("StartPagePrinter failed (Win32 error " + Marshal.GetLastWin32Error() + ")");
-
-                int written = 0;
-                if (!WritePrinter(hPrinter, bytes, bytes.Length, out written))
-                    throw new Exception("WritePrinter failed (Win32 error " + Marshal.GetLastWin32Error() + ")");
-                if (written != bytes.Length)
-                    throw new Exception("WritePrinter accepted " + written + " of " + bytes.Length + " bytes");
-
-                EndPagePrinter(hPrinter);
-            } finally {
-                EndDocPrinter(hPrinter);
-            }
-
-            return jobId;
-        } finally {
-            ClosePrinter(hPrinter);
-        }
-    }
-}
-`;
+export { WINSPOOL_HELPER_SOURCE } from './windows-spool-source';
 
 // Executed as -EncodedCommand to bypass ExecutionPolicy restrictions on script files.
 // Arguments passed via environment variables to avoid script parsing issues.
@@ -5601,6 +5445,7 @@ ${WINSPOOL_HELPER_SOURCE}
 `;
 
 const execFileAsync = promisify(execFile);
+const getSettingValue = (key: string) => readPrintSetting(key, readDatabaseSetting);
 
 function parseWindowsPrintOutput(
   output: unknown,
@@ -5745,7 +5590,7 @@ async function printViaUSBWindows(
     console.log(
       `[Printer] Windows raw print accepted for "${printerName}" (${String(stdout).trim()})`,
     );
-    return { ok: true, ...metadata, queuePort: windowsQueuePort(stdout) };
+    return { ok: true, ...metadata, submission: 'submitted', queuePort: windowsQueuePort(stdout) };
   } catch (err: any) {
     const detail = describeWindowsRawPrintFailure(err, { payloadPath: tmpFile, printerName });
     console.error(`[Printer] Windows raw print failed for "${printerName}": ${detail}`);
@@ -5755,6 +5600,9 @@ async function printViaUSBWindows(
         detail,
         failureClass: classifyPrintFailure(detail),
         platformErrorCode: extractPlatformErrorCode(detail),
+        submission: /^FLO_PRE_SUBMIT=1$/m.test(String(err.stdout || '').replace(/\r/g, ''))
+          ? 'not_submitted'
+          : 'unknown',
         ...parseWindowsPrintOutput(err.stdout),
         queuePort: windowsQueuePort(err.stdout),
       },

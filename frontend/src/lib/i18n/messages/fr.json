@@ -5233,5 +5233,73 @@
     "queueFailed": "{count} mises à jour n'ont pas pu être livrées",
     "retryNow": "Réessayer maintenant",
     "clearFailed": "Effacer les échecs"
+  },
+  "printJobs": {
+    "title": "Printing needs attention",
+    "failed": "Confirmed failure before submission",
+    "uncertain": "Uncertain submission outcome",
+    "checkPaper": "This ticket may already have printed. I checked the paper and confirm a reprint.",
+    "reprint": "Confirmed reprint without drawer pulse",
+    "target": "Explicitly select a replacement printer",
+    "askManager": "Ask a manager to assign a printer for this job.",
+    "retryFailed": "Retry failed. The saved order and payment are unchanged.",
+    "retry": "Retry",
+    "reviewQueued": "A reviewed reprint already exists. Follow its own status and recovery action."
+  },
+  "printerSetup": {
+    "title": "Printer assignments",
+    "description": "Choose the customer receipt destination and a printer for each active kitchen station.",
+    "customer": "Customer receipt",
+    "station": "Kitchen station: {name}",
+    "choose": "Choose a printer",
+    "registered": "Registered printers",
+    "detected": "Detected Windows queues",
+    "refresh": "Refresh printers and status",
+    "save": "Save and verify assignments",
+    "saving": "Saving...",
+    "saved": "Assignments saved. Check availability below.",
+    "test": "Test print",
+    "saveFirst": "Save assignments before testing a newly detected queue.",
+    "testSubmitted": "Test submitted. Check the paper; no drawer pulse was sent.",
+    "testFailed": "Test submission failed. Check the printer.",
+    "loadFailed": "Could not load printer assignments. Try refreshing.",
+    "saveFailed": "Assignments could not be saved.",
+    "checks": "Saved configuration checks",
+    "unassigned": "No destination assigned",
+    "uncategorized": "Uncategorized kitchen products",
+    "categoryHint": "Assign categories in the existing Kitchen Stations settings.",
+    "frozenNote": "New assignments apply to future jobs only. Existing jobs keep their saved printer; changing a failed job requires an explicit recovery action.",
+    "availabilityNote": "Available means the queue or diagnostics responded, not that paper was printed.",
+    "activity": "Printing activity",
+    "refreshActivity": "Refresh activity",
+    "activityFailed": "Printing activity is unavailable. Try refreshing.",
+    "noActivity": "No printing activity yet.",
+    "submissionNote": "Submitted means accepted by the printing transport or Windows spooler, not confirmed paper output.",
+    "states": {
+      "configured": "Configured - not checked",
+      "available": "Queue available",
+      "offline": "Offline / needs attention",
+      "unavailable": "Queue missing or unreachable",
+      "unknown": "Availability unknown"
+    },
+    "jobStates": {
+      "pending": "Pending",
+      "dispatching": "Submitting",
+      "submitted": "Submitted - paper not confirmed",
+      "failed": "Failed before submission",
+      "uncertain": "Uncertain - check paper"
+    },
+    "documents": {
+      "receipt": "Customer receipt",
+      "kot": "Kitchen ticket",
+      "delivery_slip": "Delivery slip"
+    },
+    "issues": {
+      "missingCustomer": "Choose a customer receipt printer.",
+      "missingStation": "Assign a printer to kitchen station: {name}.",
+      "receiptKitchenOverlap": "Customer receipts and kitchen station {name} cannot share the same physical destination.",
+      "sharedKitchen": "Kitchen stations intentionally share a printer: {name}. Verify that separation is not required.",
+      "unassignedCategory": "No unique kitchen destination for category: {name}."
+    }
   }
 }

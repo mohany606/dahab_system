@@ -73,6 +73,9 @@ async function main() {
 
   const db = initTestDb();
   const owner = seedOwnerUser(db);
+  await require('./helpers/open-test-shift').openTestShift(owner.authHeader);
+  const { seedTestOwnerPin, authorizeTestOwnerOperation } = require('./helpers/owner-operation');
+  seedTestOwnerPin(db, seedOwnerUser(db).userId);
   const manager = seedManagerUser(db);
   seedCategory(db, 'tax-pack-products', 'Tax Pack Products');
   seedProduct(db, 'override-product', 'tax-pack-products', 'Override Product', 100, {
@@ -333,7 +336,7 @@ async function main() {
 
     const chargeOrderDiscount = await api(baseUrl, `/api/orders/${chargeOrderId}/discount`, {
       method: 'PATCH',
-      body: { discount_type: 'percentage', discount_value: 50 },
+      body: { authorization: await authorizeTestOwnerOperation(owner.authHeader, 'order.discount.apply', chargeOrderId), discount_type: 'percentage', discount_value: 50 },
       headers: owner.authHeader,
     });
     assertEqual(chargeOrderDiscount.status, 200, 'order discount recomputes configured charge tax');
@@ -375,7 +378,7 @@ async function main() {
       `/api/orders/${chargeOrderId}/items/${firstChargeItemId}/discount`,
       {
         method: 'PATCH',
-        body: { discount_type: 'percentage', discount_value: 10 },
+        body: { authorization: await authorizeTestOwnerOperation(owner.authHeader, 'order.item.discount.apply', chargeOrderId), discount_type: 'percentage', discount_value: 10 },
         headers: owner.authHeader,
       },
     );
@@ -399,7 +402,7 @@ async function main() {
 
     const chargeBillDiscount = await api(baseUrl, `/api/bills/${chargeBill.data.bill.id}/applyDiscount`, {
       method: 'POST',
-      body: { type: 'percentage', value: 50 },
+      body: { authorization: await authorizeTestOwnerOperation(owner.authHeader, 'bill.discount.apply', db.prepare('SELECT order_id FROM bills WHERE id = ?').get(chargeBill.data.bill.id).order_id), type: 'percentage', value: 50 },
       headers: owner.authHeader,
     });
     assertEqual(chargeBillDiscount.status, 200, 'bill discount recomputes configured charges');
@@ -496,7 +499,7 @@ async function main() {
     });
     const recomputeOrderDiscount = await api(baseUrl, `/api/orders/${recomputeServiceOrder.data.order.id}/discount`, {
       method: 'PATCH',
-      body: { discount_type: 'percentage', discount_value: 50 },
+      body: { authorization: await authorizeTestOwnerOperation(owner.authHeader, 'order.discount.apply', recomputeServiceOrder.data.order.id), discount_type: 'percentage', discount_value: 50 },
       headers: owner.authHeader,
     });
     assertEqual(recomputeOrderDiscount.data.order.service_charge, 20, 'order discount retains the service amount');
@@ -509,7 +512,7 @@ async function main() {
     });
     const recomputeBillDiscount = await api(baseUrl, `/api/bills/${recomputeServiceBill.data.bill.id}/applyDiscount`, {
       method: 'POST',
-      body: { type: 'percentage', value: 50 },
+      body: { authorization: await authorizeTestOwnerOperation(owner.authHeader, 'bill.discount.apply', db.prepare('SELECT order_id FROM bills WHERE id = ?').get(recomputeServiceBill.data.bill.id).order_id), type: 'percentage', value: 50 },
       headers: owner.authHeader,
     });
     assertEqual(recomputeBillDiscount.data.bill.service_charge, 20, 'bill discount retains the service amount');

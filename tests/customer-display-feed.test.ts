@@ -701,6 +701,7 @@ async function main(): Promise<void> {
       now(),
     );
   }
+  await require('./helpers/open-test-shift').openTestShift(owner);
   db.prepare(
     "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('kds_enabled', 'false', ?)",
   ).run(now());

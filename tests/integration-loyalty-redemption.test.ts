@@ -49,6 +49,7 @@ async function main() {
   db.prepare("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('loyalty_enabled', 'true', ?)").run(now());
 
   const { authHeader } = seedOwnerUser(db);
+  await require('./helpers/open-test-shift').openTestShift(authHeader);
   seedCategory(db, 'cat-redeem', 'Redemption Test Menu');
   seedProduct(db, 'prod-redeem-1', 'cat-redeem', 'Coffee', 100, { cb_percent: 0 }); // No cashback
   seedProduct(db, 'prod-redeem-2', 'cat-redeem', 'Sandwich', 200, { cb_percent: 5 }); // 5% cashback

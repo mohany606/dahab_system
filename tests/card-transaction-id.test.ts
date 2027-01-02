@@ -298,6 +298,8 @@ function verifyPrepaidCheckoutModalDiscountPreservation(): void {
 
   const prevLoad = Module._load;
   Module._load = function (request: string, parent: unknown, isMain: boolean) {
+    if (request === '@/components/ui/dialog') return new Proxy({}, { get: () => ({ children }: any) => children });
+    if (request === '@/components/auth/OwnerPinAuthorizationModal') return { OwnerPinAuthorizationModal: () => null };
     if (request in mocks) return mocks[request];
     return prevLoad.call(this, request, parent, isMain);
   };
@@ -529,6 +531,9 @@ async function verifyPaymentMethodsSettingsSaveHandling(): Promise<void> {
   const prevLoad = Module._load;
   Module._load = function (request: string, parent: unknown, isMain: boolean) {
     if (request === '@/components/removal/RemovalDialog') return { RemovalDialog: () => null };
+    if (request === '@/store/auth') return { useAuthStore: (selector: any) => selector({ currentTenant: { role: 'owner' } }) };
+    if (request === '@/components/ui/dialog') return new Proxy({}, { get: () => ({ children }: any) => children });
+    if (request === '@/components/auth/OwnerPinAuthorizationModal') return { OwnerPinAuthorizationModal: () => null };
     if (request in mocks) return mocks[request];
     return prevLoad.call(this, request, parent, isMain);
   };
@@ -627,6 +632,8 @@ async function verifyPaymentMethodsSettingsSaveHandling(): Promise<void> {
 
   const prevOrderDetailLoad = Module._load;
   Module._load = function (request: string, parent: unknown, isMain: boolean) {
+    if (request === '@/components/ui/dialog') return new Proxy({}, { get: () => ({ children }: any) => children });
+    if (request === '@/components/auth/OwnerPinAuthorizationModal') return { OwnerPinAuthorizationModal: () => null };
     if (request in mocks) return mocks[request];
     if (request.startsWith('@/')) return {};
     return prevOrderDetailLoad.call(this, request, parent, isMain);
@@ -690,6 +697,7 @@ async function main(): Promise<void> {
   console.log('Card transaction number requirement');
   const db = initTestDb();
   const { authHeader } = seedOwnerUser(db);
+  await require('./helpers/open-test-shift').openTestShift(authHeader);
   seedCategory(db, 'cat-ctid', 'Card menu');
   seedProduct(db, 'prod-ctid', 'cat-ctid', 'Espresso', 100);
 

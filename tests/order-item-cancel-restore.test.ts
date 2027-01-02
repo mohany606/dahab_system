@@ -1,3 +1,4 @@
+const { openTestShift } = require('./helpers/open-test-shift');
 /**
  * Characterization coverage for the order-item cancel and restore routes.
  *
@@ -145,6 +146,7 @@ async function main() {
 
   const managerAuth = seedUser(db, 'mgr-cancel', 'manager', '1234');
   const ownerAuth = seedUser(db, 'owner-cancel', 'owner', '5678');
+  await openTestShift(ownerAuth);
   // A cashier holds `orders.item.void` (SALES) but not `orders.item.cancel`
   // (owner+manager), so a cashier can start a void but needs a manager PIN to
   // finish one, and cannot cancel a pending item at all.

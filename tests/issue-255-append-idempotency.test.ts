@@ -44,6 +44,7 @@ async function main() {
   console.log('Issue #255 append idempotency contract');
   const db = initTestDb();
   const { authHeader } = seedOwnerUser(db);
+  await require('./helpers/open-test-shift').openTestShift(authHeader);
   const serverAuth = seedServerUser(db);
   seedCategory(db, 'cat-255', 'Issue 255 menu');
   seedProduct(db, 'prod-255-base', 'cat-255', 'Issue 255 base', 100);

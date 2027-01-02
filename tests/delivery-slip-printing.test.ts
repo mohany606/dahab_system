@@ -1008,7 +1008,7 @@ test('delivery slip: an order-recorded address reaches the slip, and an order wi
   );
   assert.match(
     handler,
-    /const address = String\(order\.delivery_address \?\? ''\)\.trim\(\) \|\|/,
+    /const address =\s*String\(order\.delivery_address \?\? ''\)\.trim\(\) \|\|/,
     'the slip action prefers the order-recorded address and falls back to the customer record',
   );
 });

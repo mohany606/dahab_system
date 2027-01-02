@@ -194,6 +194,8 @@ async function main() {
       assert.equal(me.body.user.role, role, `/api/auth/me returns ${role} role`);
     }
 
+    const { openTestShift } = require('./helpers/open-test-shift');
+    await openTestShift({ Authorization: `Bearer ${roleTokens.owner}` });
     setSetting('auto_lock_minutes', '1');
     const unauthIdleSetting = await fetch(`${baseUrl}/api/settings/auto_lock_minutes`);
     assert.equal(unauthIdleSetting.status, 401, 'Server App idle setting requires authentication');

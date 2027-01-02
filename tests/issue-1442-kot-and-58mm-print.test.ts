@@ -117,6 +117,7 @@ async function main() {
 
   const db = initTestDb();
   const { userId: ownerId, token: ownerToken, authHeader } = seedOwnerUser(db);
+  await require('./helpers/open-test-shift').openTestShift(authHeader);
 
   // Seed manager, server, and chef users
   const managerId = 'mgr-1442';
@@ -447,7 +448,7 @@ async function main() {
         );
       }
 
-      // When server_app_bill_printing_enabled is 'true', requests forward to main API (returns 400 when no default printer configured)
+      // Missing hardware preserves a failed durable intent for authorized recovery.
       db.prepare(
         `UPDATE settings SET value = 'true', updated_at = ? WHERE key = 'server_app_bill_printing_enabled'`,
       ).run(now());
@@ -465,9 +466,11 @@ async function main() {
         );
         assertEqualOrThrow(
           res.status,
-          400,
+          200,
           `Server App POST /api/printers/print-bill forwards to main API for ${roleName} when server_app_bill_printing_enabled is true`,
         );
+        assertEqualOrThrow(res.body.jobs?.[0]?.status, 'failed', 'the missing destination remains an actionable failed job');
+        assertEqualOrThrow(res.body.jobs?.[0]?.printer_id, null, 'no implicit printer fallback is selected');
       }
     } finally {
       await stopServerApp();

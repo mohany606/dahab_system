@@ -39,6 +39,7 @@ async function main() {
 
   // Seed data
   const { authHeader } = seedOwnerUser(db);
+  await require('./helpers/open-test-shift').openTestShift(authHeader);
   const manager = seedManagerUser(db);
   seedCategory(db, 'cat-life', 'Lifecycle Test Menu');
   seedProduct(db, 'prod-life-1', 'cat-life', 'Pasta', 400);

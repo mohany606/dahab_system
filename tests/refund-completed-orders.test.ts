@@ -53,6 +53,7 @@ async function main() {
     db.prepare("INSERT INTO settings (key, value) VALUES ('timezone', 'UTC')").run();
   }
   const { userId: ownerId, authHeader: ownerAuth } = seedOwnerUser(db);
+  await require('./helpers/open-test-shift').openTestShift(ownerAuth);
   const { userId: managerId, authHeader: managerAuth } = seedManagerUser(db);
   const cashierId = 'cashier-refund-co';
   db.prepare(
@@ -234,6 +235,7 @@ async function main() {
     );
 
     // Backdated 1 year old order with an open cash session attaches to the current open session
+    db.prepare("UPDATE cash_sessions SET status = 'closed', closed_at = ? WHERE status = 'open'").run(now());
     const sessionInsert = db
       .prepare(
         "INSERT INTO cash_sessions (opened_by, opened_by_name, opened_at, opening_float_cents, status) VALUES (?, 'Test Owner', '2025-06-15 08:00:00', 10000, 'open')",

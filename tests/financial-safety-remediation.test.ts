@@ -74,7 +74,7 @@ const {
 const { getJWTSecret } = require('../main/routes/auth');
 
 function makeToken(id: string, role: string, email: string) {
-  const token = jwt.sign({ userId: id, email, role }, getJWTSecret(), { expiresIn: '1h' });
+  const token = jwt.sign({ userId: id, email, role, jti: `${id}-financial-session` }, getJWTSecret(), { expiresIn: '1h' });
   return { Authorization: `Bearer ${token}` };
 }
 
@@ -138,6 +138,9 @@ async function run(): Promise<void> {
   const cashierAuth = makeToken('cashier-1', 'cashier', 'cashier1@test.local');
   const serverAuth = makeToken('server-1', 'server', 'server1@test.local');
   const managerAuth = makeToken('mgr-1', 'manager', 'mgr1@test.local');
+  await require('./helpers/open-test-shift').openTestShift(managerAuth);
+  const { seedTestOwnerPin, authorizeTestOwnerOperation } = require('./helpers/owner-operation');
+  seedTestOwnerPin(db, require('./helpers/test-setup').seedOwnerUser(db).userId);
 
   const app = createApp({
     '/api/orders': orderRoutes,
@@ -565,7 +568,7 @@ async function run(): Promise<void> {
       // Attempt bill discount of 50 (would reduce total to 50, below collected 60)
       const discountRes = await api(baseUrl, `/api/bills/${billId}/applyDiscount`, {
         method: 'POST',
-        body: {
+        body: { authorization: await authorizeTestOwnerOperation(cashierAuth, 'bill.discount.apply', db.prepare('SELECT order_id FROM bills WHERE id = ?').get(billId).order_id),
           type: 'amount',
           value: 50,
           override_pin: '1111',
@@ -594,7 +597,7 @@ async function run(): Promise<void> {
       // Test 3B: Order discount reducing total below collected payments is rejected with 409
       const orderDiscountRes = await api(baseUrl, `/api/orders/${orderId}/discount`, {
         method: 'PATCH',
-        body: {
+        body: { authorization: await authorizeTestOwnerOperation(cashierAuth, 'order.discount.apply', orderId),
           discount_type: 'amount',
           discount_value: 50,
           override_pin: '1111',
@@ -634,7 +637,7 @@ async function run(): Promise<void> {
 
       const splitDiscountRes = await api(baseUrl, `/api/orders/${splitOrderId}/discount`, {
         method: 'PATCH',
-        body: {
+        body: { authorization: await authorizeTestOwnerOperation(cashierAuth, 'order.discount.apply', splitOrderId),
           discount_type: 'percentage',
           discount_value: 10,
           override_pin: '1111',
@@ -687,7 +690,7 @@ async function run(): Promise<void> {
       // Attempt bill discount of 50
       const rejectedDiscount = await api(baseUrl, `/api/bills/${race1BillId}/applyDiscount`, {
         method: 'POST',
-        body: { type: 'amount', value: 50, override_pin: '1111' },
+        body: { authorization: await authorizeTestOwnerOperation(cashierAuth, 'bill.discount.apply', db.prepare('SELECT order_id FROM bills WHERE id = ?').get(race1BillId).order_id), type: 'amount', value: 50, override_pin: '1111' },
         headers: cashierAuth,
       });
       assertEqualOrThrow(
@@ -734,7 +737,7 @@ async function run(): Promise<void> {
       // Apply discount of 30
       const discountBeforePayment = await api(baseUrl, `/api/bills/${race2BillId}/applyDiscount`, {
         method: 'POST',
-        body: { type: 'amount', value: 30, override_pin: '1111' },
+        body: { authorization: await authorizeTestOwnerOperation(cashierAuth, 'bill.discount.apply', db.prepare('SELECT order_id FROM bills WHERE id = ?').get(race2BillId).order_id), type: 'amount', value: 30, override_pin: '1111' },
         headers: cashierAuth,
       });
       assertEqualOrThrow(
@@ -792,7 +795,7 @@ async function run(): Promise<void> {
 
       const raceDiscount = await api(baseUrl, `/api/bills/${barrierBillId}/applyDiscount`, {
         method: 'POST',
-        body: { type: 'amount', value: 50, override_pin: '1111' },
+        body: { authorization: await authorizeTestOwnerOperation(cashierAuth, 'bill.discount.apply', db.prepare('SELECT order_id FROM bills WHERE id = ?').get(barrierBillId).order_id), type: 'amount', value: 50, override_pin: '1111' },
         headers: cashierAuth,
       });
 
@@ -879,7 +882,7 @@ async function run(): Promise<void> {
         `/api/orders/${orderId}/items/${itemId}/discount`,
         {
           method: 'PATCH',
-          body: {
+          body: { authorization: await authorizeTestOwnerOperation(cashierAuth, 'order.item.discount.apply', orderId),
             discount_type: 'percentage',
             discount_value: 20,
             override_pin: '1111',

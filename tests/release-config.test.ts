@@ -97,10 +97,7 @@ function executeWorkflowStep(
       }
     }
 
-    // GitHub Actions runs these steps under bash on every OS, including the
-    // windows-latest matrix lane. Resolve bash from PATH there (Git Bash is
-    // installed and already on PATH for the repo's CI scripts);
-    // a hardcoded /bin/bash only exists on POSIX systems.
+    // Git Bash rewrites inherited PATH, so restore fixture-tool precedence inside the shell.
     const bashExecutable = process.platform === 'win32' ? 'bash' : '/bin/bash';
     const result = childProcess.spawnSync(
       bashExecutable,
@@ -110,7 +107,8 @@ function executeWorkflowStep(
         '-o',
         'pipefail',
         '-c',
-        renderWorkflowScript(step.run as string, options.expressions || {}),
+        (process.platform === 'win32' ? 'export PATH="$(cygpath -u "$RELEASE_TEST_BIN"):$PATH"\n' : '') +
+          renderWorkflowScript(step.run as string, options.expressions || {}),
       ],
       {
         cwd: path.join(__dirname, '..'),
@@ -119,6 +117,7 @@ function executeWorkflowStep(
           ...options.env,
           GITHUB_OUTPUT: outputPath,
           RELEASE_TEST_LOG: logPath,
+          RELEASE_TEST_BIN: binDir,
           RUNNER_TEMP: tempDir,
           PATH: `${binDir}${path.delimiter}${process.env.PATH || ''}`,
         },

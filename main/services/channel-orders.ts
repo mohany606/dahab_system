@@ -617,8 +617,6 @@ export async function receiveChannelOrder(
   return { order: model(received), duplicate: false };
 }
 
-// ── Deciding ────────────────────────────────────────────────────────────────
-
 const accepting = new Set<string>();
 
 export function isChannelOrderDecisionInProgress(id: string): boolean {
@@ -878,6 +876,7 @@ export async function acceptChannelOrder(
         order_id: String(orderId),
         display_number: row.display_number,
         appended: appendTo !== null,
+        ...(addedIds ? { item_ids: [...addedIds] } : {}),
       };
       if (edited) {
         recordAudit({

@@ -75,6 +75,7 @@ async function main() {
   console.log('\n2. Full Payment & Refund Flow Verification:');
   const db = initTestDb();
   const { authHeader: ownerAuth } = seedOwnerUser(db);
+  await require('./helpers/open-test-shift').openTestShift(ownerAuth);
   const { userId: managerId, authHeader: managerAuth } = seedManagerUser(db);
 
   seedCategory(db, 'cat-main', 'Main Category');

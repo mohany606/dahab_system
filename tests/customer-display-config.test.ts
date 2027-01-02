@@ -19,8 +19,13 @@ const valid = {
 
 assert.deepEqual(
   CUSTOMER_DISPLAY_ORDER_TYPES,
-  ['takeaway', 'dine_in', 'online', 'delivery', 'drive_through'],
+  ['takeaway', 'dine_in', 'online', 'delivery', 'drive_through', 'table'],
   'CUSTOMER_DISPLAY_ORDER_TYPES defines canonical order types',
+);
+assert.deepEqual(
+  parseCustomerDisplayConfig({ ...valid, order_types: ['table'] }).order_types,
+  ['table'],
+  'table-staff orders remain selectable on the customer display',
 );
 
 assert.deepEqual(

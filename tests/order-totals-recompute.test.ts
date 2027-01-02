@@ -1,3 +1,4 @@
+const { openTestShift } = require('./helpers/open-test-shift');
 /**
  * Characterization coverage for every order-total recomputation site.
  *
@@ -109,6 +110,7 @@ async function main() {
   const db = initTestDb();
   installAndActivateTestTaxPack(db, testTaxPack);
   const { authHeader, userId } = seedOwnerUser(db);
+  await openTestShift(authHeader);
   const grant = (operation: string, orderId: number) =>
     require('../main/services/owner-pin-authorization').createOwnerPinAuthorization(
       { userId, sessionId: 'owner-test-session', operation, orderId: String(orderId) }, userId,

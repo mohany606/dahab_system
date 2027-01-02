@@ -676,6 +676,16 @@ export function startServerApp(): Promise<void> {
       },
     );
 
+    app.get('/api/print-jobs', requireServerAppAuth, (req, res) =>
+      forwardToMainApi(req, res, '/print-jobs'),
+    );
+    app.post('/api/print-jobs/:id/retry', printForwardRateLimit, requireServerAppAuth, (req, res) =>
+      forwardToMainApi(
+        req,
+        res,
+        '/print-jobs/' + encodeURIComponent(String(req.params.id)) + '/retry',
+      ),
+    );
     // Ensure unknown /api/* paths return structured JSON 404 before static SPA fallback.
     app.use('/api', (_req: Request, res: Response) => {
       res.status(404).json({ error: 'Not found' });

@@ -1,3 +1,4 @@
+const { openTestShift } = require('./helpers/open-test-shift');
 /**
  * Behavioral coverage for the add-on inventory order lifecycle (#358).
  *
@@ -92,6 +93,7 @@ async function main() {
 
   const db = initTestDb();
   const owner = seedOwnerUser(db);
+  await openTestShift(owner.authHeader);
   const manager = seedManagerUser(db);
 
   seedCategory(db, 'cat-addon-inv', 'Addon Inventory');

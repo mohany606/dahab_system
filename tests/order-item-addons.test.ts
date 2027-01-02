@@ -165,6 +165,7 @@ async function main() {
   const baseUrl = `http://127.0.0.1:${addr.port}`;
   const token = jwt.sign({ userId: ownerId, email: 'owner-norm@test.local', role: 'owner' }, getJWTSecret(), { expiresIn: '1h' });
   const authHeader = `Bearer ${token}`;
+  await require('./helpers/open-test-shift').openTestShift({ Authorization: authHeader });
 
   try {
     // ── Test 1: order creation dual-writes addons into the normalized table ──

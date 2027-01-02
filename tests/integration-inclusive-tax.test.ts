@@ -30,6 +30,9 @@ async function main() {
     db.prepare("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('state_code', '27', ?)").run(now());
 
     const { authHeader } = seedOwnerUser(db);
+    await require('./helpers/open-test-shift').openTestShift(authHeader);
+    const { seedTestOwnerPin, authorizeTestOwnerOperation } = require('./helpers/owner-operation');
+    seedTestOwnerPin(db, seedOwnerUser(db).userId);
     seedCategory(db, 'cat-tax', 'Tax Test Menu');
     // Seed an explicitly categorized inclusive product (5% tax, price 1000 inclusive).
     seedProduct(db, 'prod-incl', 'cat-tax', 'Inclusive Coffee', 1000, {
@@ -63,7 +66,7 @@ async function main() {
         // 2. Apply 10% discount
         const discountRes = await api(baseUrl, `/api/orders/${orderId}/discount`, {
             method: 'PATCH',
-            body: { discount_type: 'percentage', discount_value: 10 },
+            body: { discount_type: 'percentage', discount_value: 10, authorization: await authorizeTestOwnerOperation(authHeader, 'order.discount.apply', orderId) },
             headers: authHeader,
         });
         assertEqual(discountRes.data.order.total, 900, 'discounted total = 900');

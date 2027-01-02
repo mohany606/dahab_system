@@ -79,7 +79,7 @@ async function main() {
   initDatabase();
   const db = getDatabase();
   const schemaVersion = Number(db.pragma('user_version', { simple: true }));
-  assertEqualOrThrow(schemaVersion, 151, 'fresh database reaches schema_version 151');
+  assertEqualOrThrow(schemaVersion, 152, 'fresh database reaches schema_version 152');
 
   const tableStaffCols = (
     db.prepare('PRAGMA table_info(table_staff)').all() as Array<{ name: string }>

@@ -386,10 +386,10 @@ export default function OwnerOrderActions() {
     try {
       const { usePrinterStore } = await import('@/hooks/usePrinter');
       const printerState = usePrinterStore.getState();
-      if (auto && !printerState.hardwarePrinter && !printerService.isConnected) {
-        return;
-      }
-      await printerState.printBill(billToPrint, currentTenant, { isEdited: true }, reservedWindow);
+      const offline = !printerState.hardwarePrinter && !printerService.isConnected;
+      if (auto && !window.electronAPI && offline) return;
+      const intent = { isEdited: true, automatic: auto };
+      await printerState.printBill(billToPrint, currentTenant, intent, reservedWindow);
       setPrintFeedback(
         locale.startsWith('ar')
           ? 'تم إرسال الإيصال المعدّل (متغير) للطباعة.'

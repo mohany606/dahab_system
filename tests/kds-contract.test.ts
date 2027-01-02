@@ -1,3 +1,4 @@
+const { openTestShift } = require('./helpers/open-test-shift');
 /** Regression coverage for embedded KDS REST response contracts. */
 const Module = require('module');
 const originalLoad = Module._load;
@@ -39,6 +40,7 @@ const { settingsRoutes } = require('../main/routes/settings');
 async function main() {
   const db = initTestDb();
   const { authHeader } = seedOwnerUser(db);
+  await openTestShift(authHeader);
   db.prepare(`INSERT INTO kitchen_stations (id, name, category_ids, is_active, created_at, updated_at)
     VALUES ('kds-contract-station', 'Contract Station', ?, 1, ?, ?)`).run(
     JSON.stringify(['kds-contract-category']),
@@ -766,7 +768,7 @@ async function main() {
         .send({
           type: orderType,
           ...(orderType === 'dine_in' ? { table_id: 'kds-reconcile-table' } : {}),
-          ...(orderType === 'delivery' ? { delivery_address: '123 Pickup St' } : {}),
+          ...(orderType === 'delivery' ? { delivery_address: '123 Pickup St', delivery_name: 'Fixture guest', delivery_phone: '+15551234567' } : {}),
           ...(orderType === 'online'
             ? { online_platform: 'ubereats', external_order_id: `ext-1401-${orderType}` }
             : {}),

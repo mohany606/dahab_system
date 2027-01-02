@@ -29,11 +29,16 @@ type Diagnostic = {
 };
 
 function runOxlint(binary: string, cwd: string, args: string[]) {
-  const result = spawnSync(binary, [...args, '--format', 'json'], {
-    cwd,
-    encoding: 'utf8',
-    shell: process.platform === 'win32',
-  });
+  const windows = process.platform === 'win32';
+  const cli = path.join(path.dirname(binary), '..', 'oxlint', 'bin', 'oxlint');
+  const result = spawnSync(
+    windows ? process.execPath : binary,
+    [...(windows ? [cli] : []), ...args, '--format', 'json'],
+    {
+      cwd,
+      encoding: 'utf8',
+    },
+  );
   assert.ok(!result.error, `oxlint must be runnable at ${binary}: ${result.error?.message}`);
   let report: { diagnostics?: Diagnostic[] };
   try {
@@ -274,11 +279,14 @@ fixtures(
     [declarationFixture]: 'export declare const declarationFixture: any;\n',
   },
   () => {
-    const listed = spawnSync(frontendOxlint, ['.', '--debug=files'], {
-      cwd: frontendDir,
-      encoding: 'utf8',
-      shell: process.platform === 'win32',
-    }).stdout;
+    const listed = spawnSync(
+      process.execPath,
+      [path.join(frontendDir, 'node_modules', 'oxlint', 'bin', 'oxlint'), '.', '--debug=files'],
+      {
+        cwd: frontendDir,
+        encoding: 'utf8',
+      },
+    ).stdout;
     const files = listed
       .split('\n')
       .map((line) => line.trim().replace(/^\.\//, ''))
@@ -507,11 +515,16 @@ const frontendOxfmt = path.join(
 );
 
 function runOxfmt(binary: string, cwd: string, args: string[]) {
-  const result = spawnSync(binary, args, {
-    cwd,
-    encoding: 'utf8',
-    shell: process.platform === 'win32',
-  });
+  const windows = process.platform === 'win32';
+  const cli = path.join(path.dirname(binary), '..', 'oxfmt', 'bin', 'oxfmt');
+  const result = spawnSync(
+    windows ? process.execPath : binary,
+    [...(windows ? [cli] : []), ...args],
+    {
+      cwd,
+      encoding: 'utf8',
+    },
+  );
   assert.ok(!result.error, `oxfmt must be runnable at ${binary}: ${result.error?.message}`);
   return result;
 }
@@ -659,28 +672,16 @@ assert.strictEqual(
   'the standalone frontend format command must resolve its own pinned install',
 );
 
-const backendTsc = path.join(
-  rootDir,
-  'node_modules',
-  '.bin',
-  process.platform === 'win32' ? 'tsc.cmd' : 'tsc',
-);
-const frontendTsc = path.join(
-  frontendDir,
-  'node_modules',
-  '.bin',
-  process.platform === 'win32' ? 'tsc.cmd' : 'tsc',
-);
+const backendTsc = path.join(rootDir, 'node_modules', 'typescript', 'bin', 'tsc');
+const frontendTsc = path.join(frontendDir, 'node_modules', 'typescript', 'bin', 'tsc');
 const parseTscVersion = (stdout: string) => (stdout.match(/Version\s+(\S+)/) || [])[1];
-const rootTscVersion = spawnSync(backendTsc, ['--version'], {
+const rootTscVersion = spawnSync(process.execPath, [backendTsc, '--version'], {
   cwd: rootDir,
   encoding: 'utf8',
-  shell: process.platform === 'win32',
 });
-const frontendTscVersion = spawnSync(frontendTsc, ['--version'], {
+const frontendTscVersion = spawnSync(process.execPath, [frontendTsc, '--version'], {
   cwd: frontendDir,
   encoding: 'utf8',
-  shell: process.platform === 'win32',
 });
 assert.strictEqual(rootTscVersion.status, 0, 'the root tsc binary must run');
 assert.strictEqual(frontendTscVersion.status, 0, 'the frontend tsc binary must run');

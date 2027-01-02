@@ -18,7 +18,8 @@ import {
   FileText,
 } from 'lucide-react';
 import { useTranslations, type AppConfig } from 'use-intl';
-import { Button } from '@/components/ui/button';
+import type { HwPrinter } from './printer-settings-types';
+import { PrinterAssignmentsSection } from './PrinterAssignmentsSection';
 import { Ltr } from '@/components/layout/Ltr';
 import { Toggle } from '@/components/settings/Toggle';
 import {
@@ -51,21 +52,7 @@ const printerCardClass = (isDefault: number): string =>
     ? 'flex items-center gap-3 rounded-xl border p-4 border-brand bg-brand/5 dark:border-brand/60 dark:bg-brand-light/45'
     : 'flex items-center gap-3 rounded-xl border p-4 border-border';
 
-export type HwPrinter = {
-  id: string;
-  name: string;
-  connection_type: 'network' | 'usb' | 'webusb';
-  ip_address?: string;
-  port?: number;
-  cash_drawer_pulse_enabled: number;
-  paper_width: string;
-  text_size?: PrinterTextSize;
-  is_default: number;
-  configured_profile_id?: string | null;
-  profile_id?: string;
-  profile_name?: string;
-};
-
+export type { HwPrinter } from './printer-settings-types';
 export type DetectedPrinter = {
   name: string;
   make: string;
@@ -255,9 +242,7 @@ export function PrintersSettingsTab({
       if (signal?.aborted) return;
       setHwPrinters(res.data.printers || []);
       setStatusVersion((version) => version + 1);
-    } catch {
-      // ignore
-    }
+    } catch {}
   };
 
   const fetchDetectedPrinters = useCallback(
@@ -435,6 +420,15 @@ export function PrintersSettingsTab({
 
   return (
     <SettingsTabShell>
+      {canManagePrinters && !staffMode && (
+        <PrinterAssignmentsSection
+          isActive={isActive}
+          onSaved={() => {
+            void fetchPrinters();
+            void refreshHardwarePrinter();
+          }}
+        />
+      )}
       {!staffMode && (
         <>
           <SettingsSectionCard data-setting-section="printers-hardware">
