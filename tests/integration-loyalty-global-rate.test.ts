@@ -45,6 +45,7 @@ async function main() {
   db.prepare("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('global_cashback_percent', '5', ?)").run(now());
 
   const { authHeader } = seedOwnerUser(db);
+  await require('./helpers/open-test-shift').openTestShift(authHeader);
   seedCategory(db, 'cat-global', 'Global Rate Menu');
 
   // Product A: cb_percent=null (inherits global 5%)

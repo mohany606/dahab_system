@@ -127,6 +127,9 @@ function installThermalChargeTemplate(db: any, templateId: string): void {
 async function main() {
   const db = initTestDb();
   const { userId: ownerId, authHeader } = seedOwnerUser(db);
+  await require('./helpers/open-test-shift').openTestShift(authHeader);
+  const { seedTestOwnerPin, authorizeTestOwnerOperation } = require('./helpers/owner-operation');
+  seedTestOwnerPin(db, seedOwnerUser(db).userId);
   seedCategory(db, 'cat-charges', 'Menu');
   seedProduct(db, 'prod-charges', 'cat-charges', 'Dish', 100, { tax_behavior: 'exempt' });
   setCurrency('USD', 'US');
@@ -978,7 +981,7 @@ async function main() {
       `/api/orders/${standardRemoveOrder.data.order.id}/discount`,
       {
         method: 'PATCH',
-        body: { discount_type: 'percentage', discount_value: 10 },
+        body: { authorization: await authorizeTestOwnerOperation(authHeader, 'order.discount.apply', standardRemoveOrder.data.order.id), discount_type: 'percentage', discount_value: 10 },
         headers: authHeader,
       },
     );
@@ -1100,7 +1103,7 @@ async function main() {
       `/api/bills/${cancelFeeBill.data.bill.id}/applyDiscount`,
       {
         method: 'POST',
-        body: { type: 'percentage', value: 10, reason: 'cancelled order' },
+        body: { authorization: await authorizeTestOwnerOperation(authHeader, 'bill.discount.apply', db.prepare('SELECT order_id FROM bills WHERE id = ?').get(cancelFeeBill.data.bill.id).order_id), type: 'percentage', value: 10, reason: 'cancelled order' },
         headers: authHeader,
       },
     );
@@ -1433,7 +1436,7 @@ async function main() {
       `/api/bills/${discountedBill.data.bill.id}/applyDiscount`,
       {
         method: 'POST',
-        body: { type: 'percentage', value: 10, reason: 'charge recalculation test' },
+        body: { authorization: await authorizeTestOwnerOperation(authHeader, 'bill.discount.apply', db.prepare('SELECT order_id FROM bills WHERE id = ?').get(discountedBill.data.bill.id).order_id), type: 'percentage', value: 10, reason: 'charge recalculation test' },
         headers: authHeader,
       },
     );
@@ -1505,7 +1508,7 @@ async function main() {
       `/api/orders/${packagingOrder.data.order.id}/discount`,
       {
         method: 'PATCH',
-        body: { discount_type: 'percentage', discount_value: 10 },
+        body: { authorization: await authorizeTestOwnerOperation(authHeader, 'order.discount.apply', packagingOrder.data.order.id), discount_type: 'percentage', discount_value: 10 },
         headers: authHeader,
       },
     );
@@ -1540,7 +1543,7 @@ async function main() {
     );
     await api(baseUrl, `/api/orders/${packagingOrder.data.order.id}/discount`, {
       method: 'PATCH',
-      body: { discount_type: 'percentage', discount_value: 0 },
+      body: { authorization: await authorizeTestOwnerOperation(authHeader, 'order.discount.apply', packagingOrder.data.order.id), discount_type: 'percentage', discount_value: 0 },
       headers: authHeader,
     });
     const packagingAppend = await api(
@@ -1571,7 +1574,7 @@ async function main() {
       `/api/orders/${packagingOrder.data.order.id}/items/${packagingOrder.data.order.items[0].id}/discount`,
       {
         method: 'PATCH',
-        body: { discount_type: 'percentage', discount_value: 10 },
+        body: { authorization: await authorizeTestOwnerOperation(authHeader, 'order.item.discount.apply', packagingOrder.data.order.id), discount_type: 'percentage', discount_value: 10 },
         headers: authHeader,
       },
     );
@@ -1589,7 +1592,7 @@ async function main() {
       `/api/bills/${packagingBill.data.bill.id}/applyDiscount`,
       {
         method: 'POST',
-        body: { type: 'percentage', value: 10, reason: 'packaging charge sync test' },
+        body: { authorization: await authorizeTestOwnerOperation(authHeader, 'bill.discount.apply', db.prepare('SELECT order_id FROM bills WHERE id = ?').get(packagingBill.data.bill.id).order_id), type: 'percentage', value: 10, reason: 'packaging charge sync test' },
         headers: authHeader,
       },
     );

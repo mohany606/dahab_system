@@ -55,6 +55,7 @@ async function main() {
 
   // Seed data
   const { authHeader } = seedOwnerUser(db);
+  await require('./helpers/open-test-shift').openTestShift(authHeader);
   seedCategory(db, 'cat-edge', 'Edge Case Menu');
   seedProduct(db, 'prod-edge-1', 'cat-edge', 'Pizza', 500);
   seedProduct(db, 'prod-edge-2', 'cat-edge', 'Pasta', 500);

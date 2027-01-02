@@ -40,6 +40,9 @@ async function main() {
 
   // Seed data
   const { authHeader } = seedOwnerUser(db);
+  await require('./helpers/open-test-shift').openTestShift(authHeader);
+  const { seedTestOwnerPin, authorizeTestOwnerOperation } = require('./helpers/owner-operation');
+  seedTestOwnerPin(db, seedOwnerUser(db).userId);
   seedCategory(db, 'cat-recon', 'Reconciliation Test Menu');
   seedProduct(db, 'prod-recon-1', 'cat-recon', 'Steak', 1000);
   seedProduct(db, 'prod-recon-2', 'cat-recon', 'Wine', 500);
@@ -82,7 +85,7 @@ async function main() {
     console.log('\n3. Apply 15% discount (after bill was generated)');
     const discountRes = await api(baseUrl, `/api/orders/${orderId}/discount`, {
       method: 'PATCH',
-      body: { discount_type: 'percentage', discount_value: 15 },
+      body: { authorization: await authorizeTestOwnerOperation(authHeader, 'order.discount.apply', orderId), discount_type: 'percentage', discount_value: 15 },
       headers: authHeader,
     });
     assertEqual(discountRes.status, 200, 'discount applied to order');
@@ -203,7 +206,7 @@ async function main() {
 
     const itemDiscountRes = await api(baseUrl, `/api/orders/${orderIdC}/items/${itemC.id}/discount`, {
       method: 'PATCH',
-      body: { discount_type: 'percentage', discount_value: 10 },
+      body: { authorization: await authorizeTestOwnerOperation(authHeader, 'order.item.discount.apply', orderIdC), discount_type: 'percentage', discount_value: 10 },
       headers: authHeader,
     });
     assertEqual(itemDiscountRes.status, 200, 'item discount applied after bill creation');

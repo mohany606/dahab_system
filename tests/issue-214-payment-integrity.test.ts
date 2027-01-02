@@ -29,6 +29,7 @@ async function main() {
   }
   db.prepare("INSERT INTO payment_methods (name, is_active, sort_order, created_at, updated_at) VALUES ('UPI', 1, 10, ?, ?)").run(now(), now());
   const { authHeader } = seedOwnerUser(db);
+  await require('./helpers/open-test-shift').openTestShift(authHeader);
   const { authHeader: secondUserAuth } = seedManagerUser(db);
   seedCategory(db, 'cat-214', 'Issue 214 menu');
   seedProduct(db, 'prod-214', 'cat-214', 'Issue 214 item', 100);

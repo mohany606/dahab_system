@@ -46,6 +46,9 @@ async function main() {
 
   const db = initTestDb();
   const { authHeader } = seedOwnerUser(db);
+  await require('./helpers/open-test-shift').openTestShift(authHeader);
+  const { seedTestOwnerPin, authorizeTestOwnerOperation } = require('./helpers/owner-operation');
+  seedTestOwnerPin(db, seedOwnerUser(db).userId);
   seedCategory(db, 'cat-125', 'Food');
   seedProduct(db, 'prod-125', 'cat-125', 'Tea', 50);
   db.prepare(`INSERT INTO addon_groups (id, name) VALUES ('ag-125', 'Extras')`).run();
@@ -157,7 +160,7 @@ async function main() {
       // A 10% discount on that base is 5.5.
       const res = await api(baseUrl, `/api/orders/${orderId}/items/${itemId}/discount`, {
         method: 'PATCH',
-        body: { discount_type: 'percentage', discount_value: 10 },
+        body: { authorization: await authorizeTestOwnerOperation(authHeader, 'order.item.discount.apply', orderId), discount_type: 'percentage', discount_value: 10 },
         headers: authHeader,
       });
       assertEqual(res.status, 200, `G: discount applied (got ${res.status}, ${JSON.stringify(res.data)})`);

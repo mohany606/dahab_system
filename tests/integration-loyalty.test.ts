@@ -46,6 +46,7 @@ async function main() {
 
   // Seed data — product with 5% cashback
   const { authHeader } = seedOwnerUser(db);
+  await require('./helpers/open-test-shift').openTestShift(authHeader);
   seedCategory(db, 'cat-loyalty', 'Loyalty Test Menu');
   seedProduct(db, 'prod-loyal-1', 'cat-loyalty', 'Loyalty Pizza', 1000, { cb_percent: 5 });
   seedCustomer(db, 'cust-loyal', 'Loyal Customer', '9876543210');

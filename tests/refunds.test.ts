@@ -56,6 +56,7 @@ async function main() {
     db.prepare("INSERT INTO settings (key, value) VALUES ('timezone', 'UTC')").run();
   }
   const { userId: ownerId, authHeader: ownerAuth } = seedOwnerUser(db);
+  await require('./helpers/open-test-shift').openTestShift(ownerAuth);
   const { userId: managerId, authHeader: managerAuth } = seedManagerUser(db);
   db.prepare('UPDATE users SET pin_hash = ? WHERE id = ?').run(
     bcrypt.hashSync('9999', 10),

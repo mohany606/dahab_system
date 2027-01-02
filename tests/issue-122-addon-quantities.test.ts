@@ -168,6 +168,7 @@ async function runTests() {
   `).run(pinHash, now(), now());
 
   token = jwt.sign({ userId: 'user-1', role: 'owner' }, getJWTSecret());
+  await require('./helpers/open-test-shift').openTestShift({ Authorization: `Bearer ${token}` });
 
   app.use((req: any, _res: any, next: any) => {
     req.user = { userId: 'user-1', role: 'owner' };

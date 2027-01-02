@@ -77,6 +77,9 @@ async function main(): Promise<void> {
   setSetting(db, 'split_checks_enabled', 'true');
 
   const { authHeader: ownerAuth, userId: ownerId } = seedOwnerUser(db);
+  await require('./helpers/open-test-shift').openTestShift(ownerAuth);
+  const { seedTestOwnerPin, authorizeTestOwnerOperation } = require('./helpers/owner-operation');
+  seedTestOwnerPin(db, ownerId);
   const { userId: managerId } = seedManagerUser(db);
   seedCategory(db, 'cat-zb', 'ZB menu');
   seedProduct(db, 'prod-1000', 'cat-zb', 'Thousand', 1000);
@@ -110,15 +113,15 @@ async function main(): Promise<void> {
     return api(baseUrl, `/api/bills/${billId}/payment`, { method: 'POST', body, headers: A });
   }
   async function applyBillDiscount(billId: any, body: any) {
-    return api(baseUrl, `/api/bills/${billId}/applyDiscount`, { method: 'POST', body, headers: A });
+    return api(baseUrl, `/api/bills/${billId}/applyDiscount`, { method: 'POST', body: { authorization: await authorizeTestOwnerOperation(A, 'bill.discount.apply', db.prepare('SELECT order_id FROM bills WHERE id = ?').get(billId).order_id), ...body }, headers: A });
   }
   async function applyOrderDiscount(orderId: any, body: any) {
-    return api(baseUrl, `/api/orders/${orderId}/discount`, { method: 'PATCH', body, headers: A });
+    return api(baseUrl, `/api/orders/${orderId}/discount`, { method: 'PATCH', body: { authorization: await authorizeTestOwnerOperation(A, 'order.discount.apply', orderId), ...body }, headers: A });
   }
   async function itemDiscount(orderId: any, itemId: any, body: any) {
     return api(baseUrl, `/api/orders/${orderId}/items/${itemId}/discount`, {
       method: 'PATCH',
-      body,
+      body: { authorization: await authorizeTestOwnerOperation(A, 'order.item.discount.apply', orderId), ...body },
       headers: A,
     });
   }
@@ -383,8 +386,8 @@ async function main(): Promise<void> {
               .get() as any
           ).count,
         ),
-        0,
-        'kitchen-zero-split-settlement: fixture has no open cash session',
+        1,
+        'kitchen-zero-split-settlement: order creation has its required open shift',
       );
       setSetting(db, 'discount_max_amount', '0');
       const create = await createOrder({

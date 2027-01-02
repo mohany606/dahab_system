@@ -50,6 +50,7 @@ async function main() {
   installAndActivateTestTaxPack(db, testTaxPack);
 
   const { authHeader } = seedOwnerUser(db);
+  await require('./helpers/open-test-shift').openTestShift(authHeader);
   seedManagerUser(db);
   seedCategory(db, 'cat-24', 'Drinks');
   const taxableProduct = { tax_category_id: 'standard', tax_behavior: 'exclusive' };
@@ -121,7 +122,7 @@ async function main() {
     {
       const createRes = await api(baseUrl, '/api/orders', {
         method: 'POST',
-        body: { type: 'delivery', delivery_charge: 50, items: [
+        body: { type: 'delivery', delivery_address: '24 Fixture Street', delivery_phone: '+201001234567', delivery_charge: 50, items: [
           { product_id: 'prod-24-a', quantity: 1 },
           { product_id: 'prod-24-b', quantity: 1 },
           { product_id: 'prod-24-c', quantity: 1 },

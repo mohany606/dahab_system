@@ -138,6 +138,7 @@ async function main() {
 
   const db = initTestDb();
   const { authHeader } = seedOwnerUser(db);
+  await require('./helpers/open-test-shift').openTestShift(authHeader);
   seedManagerUser(db);
   seedCategory(db, 'cat-252', 'Lifecycle Test Category');
 
@@ -548,6 +549,8 @@ async function main() {
       headers: authHeader,
       body: {
         type: 'delivery',
+        delivery_address: '252 Fixture Street',
+        delivery_phone: '+201001234567',
         delivery_charge: 25,
         items: [
           { product_id: 'prod-untrack', quantity: 1 },

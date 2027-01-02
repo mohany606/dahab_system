@@ -49,6 +49,9 @@ async function main() {
   installAndActivateTestTaxPack(db, testTaxPack);
 
   const { authHeader, userId } = seedOwnerUser(db) as { authHeader: AuthHeader; userId: string };
+  await require('./helpers/open-test-shift').openTestShift(authHeader);
+  const { seedTestOwnerPin, authorizeTestOwnerOperation } = require('./helpers/owner-operation');
+  seedTestOwnerPin(db, seedOwnerUser(db).userId);
   const manager = seedManagerUser(db);
   seedCategory(db, 'cat-flow', 'Flow Test Menu');
   seedProduct(db, 'prod-flow-a', 'cat-flow', 'Cappuccino', 500, { tax_category_id: 'standard', tax_behavior: 'exclusive' });
@@ -169,7 +172,7 @@ async function main() {
 
     const discount = await api(baseUrl, `/api/orders/${orderId}/discount`, {
       method: 'PATCH',
-      body: { discount_type: 'percentage', discount_value: 10, discount_reason: 'Regular' },
+      body: { authorization: await authorizeTestOwnerOperation(authHeader, 'order.discount.apply', orderId), discount_type: 'percentage', discount_value: 10, discount_reason: 'Regular' },
       headers: authHeader,
     });
     assertEqualOrThrow(discount.status, 200, 'an order-level discount is applied');
@@ -179,21 +182,21 @@ async function main() {
 
     const overLimit = await api(baseUrl, `/api/orders/${orderId}/discount`, {
       method: 'PATCH',
-      body: { discount_type: 'percentage', discount_value: 30 },
+      body: { authorization: await authorizeTestOwnerOperation(authHeader, 'order.discount.apply', orderId), discount_type: 'percentage', discount_value: 30 },
       headers: authHeader,
     });
     assertEqualOrThrow(overLimit.status, 400, 'a discount above the configured cap is rejected');
 
     const cleared = await api(baseUrl, `/api/orders/${orderId}/discount`, {
       method: 'PATCH',
-      body: { discount_type: 'percentage', discount_value: 0 },
+      body: { authorization: await authorizeTestOwnerOperation(authHeader, 'order.discount.apply', orderId), discount_type: 'percentage', discount_value: 0 },
       headers: authHeader,
     });
     assertEqualOrThrow(cleared.data.order.discount_amount, 0, 'a zero discount clears the previous one');
     assertEqualOrThrow(cleared.data.order.total, 840, 'clearing the discount restores the undiscounted total');
     const reapplied = await api(baseUrl, `/api/orders/${orderId}/discount`, {
       method: 'PATCH',
-      body: { discount_type: 'percentage', discount_value: 10, discount_reason: 'Regular' },
+      body: { authorization: await authorizeTestOwnerOperation(authHeader, 'order.discount.apply', orderId), discount_type: 'percentage', discount_value: 10, discount_reason: 'Regular' },
       headers: authHeader,
     });
     assertEqualOrThrow(reapplied.data.order.discount_amount, 80, 're-applying a discount does not compound it');
@@ -253,7 +256,7 @@ async function main() {
     assertEqualOrThrow(tableStatus('tbl-flow-1'), 'available', 'completion frees the dine-in table');
     const lateDiscount = await api(baseUrl, `/api/orders/${orderId}/discount`, {
       method: 'PATCH',
-      body: { discount_type: 'percentage', discount_value: 5 },
+      body: { authorization: await authorizeTestOwnerOperation(authHeader, 'order.discount.apply', orderId), discount_type: 'percentage', discount_value: 5 },
       headers: authHeader,
     });
     assertEqualOrThrow(lateDiscount.status, 400, 'a completed order cannot be discounted afterwards');
@@ -268,6 +271,7 @@ async function main() {
     const cashBillRes = await api(baseUrl, '/api/bills/generate', { method: 'POST', body: { order_id: cashOrderRes.data.order.id }, headers: authHeader });
     assertEqualOrThrow(cashBillRes.data.bill.total, 525, 'the takeaway bill is 500 plus 5% tax');
 
+    db.prepare("UPDATE cash_sessions SET status = 'closed', closed_at = ? WHERE status = 'open'").run(now());
     setSetting('require_open_shift', 'true');
     const gatedCash = await api(baseUrl, `/api/bills/${cashBillRes.data.bill.id}/payment`, {
       method: 'POST',
@@ -279,6 +283,7 @@ async function main() {
     const gatedBill = await api(baseUrl, `/api/bills/${cashBillRes.data.bill.id}`, { headers: authHeader });
     assertEqualOrThrow(gatedBill.data.bill.paid_amount, 0, 'the rejected cash payment leaves no ledger line');
 
+    await require('./helpers/open-test-shift').openTestShift(authHeader);
     setSetting('require_kitchen_delivered_before_settlement', 'true');
     setSetting('kds_enabled', 'true');
     const gatedKitchenPayment = await api(baseUrl, `/api/bills/${cashBillRes.data.bill.id}/payment`, {
@@ -292,7 +297,7 @@ async function main() {
 
     const kitchenOverride = await api(baseUrl, `/api/bills/${cashBillRes.data.bill.id}/payments`, {
       method: 'POST',
-      body: { payments: [{ method: 'card', amount: 525 }], override_pin: '1234' },
+      body: { payments: [{ method: 'card', amount: 525 }], override_pin: '1234', approver_id: manager.userId },
       headers: { ...authHeader, 'Idempotency-Key': 'flow-kitchen-override' },
     });
     assertEqualOrThrow(kitchenOverride.status, 200, 'a valid manager PIN overrides the kitchen gate for a payment batch');
@@ -306,6 +311,7 @@ async function main() {
     assertOrThrow(!JSON.stringify(kitchenOverride.data.bill.payment_details).includes('1234'), 'the manager PIN is not stored with payment details');
     setSetting('require_kitchen_delivered_before_settlement', 'false');
 
+    db.prepare("UPDATE cash_sessions SET status = 'closed', closed_at = ? WHERE status = 'open'").run(now());
     const sessionDb = db.prepare("INSERT INTO cash_sessions (opened_by, opened_at, opening_float_cents, status) VALUES (?, ?, 0, 'open')")
       .run('owner-test-001', now());
     const sessionId = Number(sessionDb.lastInsertRowid);

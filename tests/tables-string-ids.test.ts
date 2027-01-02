@@ -54,6 +54,7 @@ async function main() {
 
   const db = initTestDb();
   const { authHeader } = seedOwnerUser(db);
+  await require('./helpers/open-test-shift').openTestShift(authHeader);
 
   const app = createApp({
     '/api/tables': tableRoutes,

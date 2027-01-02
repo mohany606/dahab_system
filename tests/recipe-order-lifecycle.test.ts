@@ -52,6 +52,7 @@ async function main() {
 
   const db = initTestDb();
   const { authHeader, userId } = seedOwnerUser(db);
+  await require('./helpers/open-test-shift').openTestShift(authHeader);
   seedManagerUser(db);
   seedCategory(db, 'cat-rec', 'Recipes');
 

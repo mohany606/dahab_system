@@ -100,6 +100,9 @@ async function main() {
 
   // Seed data
   const { authHeader } = seedOwnerUser(db);
+  await require('./helpers/open-test-shift').openTestShift(authHeader);
+  const { seedTestOwnerPin, authorizeTestOwnerOperation } = require('./helpers/owner-operation');
+  seedTestOwnerPin(db, seedOwnerUser(db).userId);
   const { authHeader: managerAuth } = seedManagerUser(db);
   seedCategory(db, 'cat-tax', 'Tax Test Menu');
   seedProduct(db, 'prod-tax-1', 'cat-tax', 'Premium Coffee', 1000, {
@@ -139,7 +142,7 @@ async function main() {
     console.log('\n2. Apply 20% discount — verify tax recalculated on ₹800');
     const discountRes = await api(baseUrl, `/api/orders/${orderId}/discount`, {
       method: 'PATCH',
-      body: { discount_type: 'percentage', discount_value: 20 },
+      body: { authorization: await authorizeTestOwnerOperation(authHeader, 'order.discount.apply', orderId), discount_type: 'percentage', discount_value: 20 },
       headers: authHeader,
     });
     assertEqual(discountRes.status, 200, 'discount applied');
@@ -278,7 +281,7 @@ async function main() {
       `/api/orders/${itemDiscountOrderId}/items/${itemDiscountActiveItem.id}/discount`,
       {
         method: 'PATCH',
-        body: { discount_type: 'percentage', discount_value: 10 }, // 10% of ₹500 = ₹50
+        body: { authorization: await authorizeTestOwnerOperation(authHeader, 'order.item.discount.apply', itemDiscountOrderId), discount_type: 'percentage', discount_value: 10 }, // 10% of ₹500 = ₹50
         headers: authHeader,
       },
     );
@@ -353,7 +356,7 @@ async function main() {
 
     const discountAfterVoidRes = await api(baseUrl, `/api/orders/${voidOrderId}/discount`, {
       method: 'PATCH',
-      body: { discount_type: 'percentage', discount_value: 10 },
+      body: { authorization: await authorizeTestOwnerOperation(authHeader, 'order.discount.apply', voidOrderId), discount_type: 'percentage', discount_value: 10 },
       headers: authHeader,
     });
     assertEqual(discountAfterVoidRes.status, 200, 'order discount applied after item void');
@@ -416,7 +419,7 @@ async function main() {
 
     const nullStatusDiscountRes = await api(baseUrl, `/api/orders/${nullStatusOrderId}/discount`, {
       method: 'PATCH',
-      body: { discount_type: 'percentage', discount_value: 10 },
+      body: { authorization: await authorizeTestOwnerOperation(authHeader, 'order.discount.apply', nullStatusOrderId), discount_type: 'percentage', discount_value: 10 },
       headers: authHeader,
     });
     assertEqual(
@@ -456,7 +459,7 @@ async function main() {
       `/api/bills/${nullStatusBillRes.data.bill.id}/applyDiscount`,
       {
         method: 'POST',
-        body: { type: 'percentage', value: 10 },
+        body: { authorization: await authorizeTestOwnerOperation(authHeader, 'bill.discount.apply', db.prepare('SELECT order_id FROM bills WHERE id = ?').get(nullStatusBillRes.data.bill.id).order_id), type: 'percentage', value: 10 },
         headers: authHeader,
       },
     );
@@ -488,7 +491,7 @@ async function main() {
 
     const billDiscount10 = await api(baseUrl, `/api/bills/${mixedBillId}/applyDiscount`, {
       method: 'POST',
-      body: { type: 'percentage', value: 10 },
+      body: { authorization: await authorizeTestOwnerOperation(authHeader, 'bill.discount.apply', db.prepare('SELECT order_id FROM bills WHERE id = ?').get(mixedBillId).order_id), type: 'percentage', value: 10 },
       headers: authHeader,
     });
     assertEqual(billDiscount10.status, 200, '10% bill discount applied');
@@ -500,7 +503,7 @@ async function main() {
 
     const billDiscount20 = await api(baseUrl, `/api/bills/${mixedBillId}/applyDiscount`, {
       method: 'POST',
-      body: { type: 'percentage', value: 20 },
+      body: { authorization: await authorizeTestOwnerOperation(authHeader, 'bill.discount.apply', db.prepare('SELECT order_id FROM bills WHERE id = ?').get(mixedBillId).order_id), type: 'percentage', value: 20 },
       headers: authHeader,
     });
     assertEqual(billDiscount20.status, 200, 'bill discount edited to 20%');
@@ -560,7 +563,7 @@ async function main() {
       `/api/bills/${inclusiveBillRes.data.bill.id}/applyDiscount`,
       {
         method: 'POST',
-        body: { type: 'percentage', value: 10 },
+        body: { authorization: await authorizeTestOwnerOperation(authHeader, 'bill.discount.apply', db.prepare('SELECT order_id FROM bills WHERE id = ?').get(inclusiveBillRes.data.bill.id).order_id), type: 'percentage', value: 10 },
         headers: authHeader,
       },
     );
@@ -962,7 +965,7 @@ async function main() {
       `/api/orders/${prepaidOrder.data.order.id}/discount`,
       {
         method: 'PATCH',
-        body: { discount_type: 'percentage', discount_value: 10 },
+        body: { authorization: await authorizeTestOwnerOperation(authHeader, 'order.discount.apply', prepaidOrder.data.order.id), discount_type: 'percentage', discount_value: 10 },
         headers: authHeader,
       },
     );
@@ -1477,7 +1480,7 @@ async function main() {
       `/api/orders/${mutOrderId}/items/${itemToDiscount.id}/discount`,
       {
         method: 'PATCH',
-        body: { discount_type: 'percentage', discount_value: 10 },
+        body: { authorization: await authorizeTestOwnerOperation(authHeader, 'order.item.discount.apply', mutOrderId), discount_type: 'percentage', discount_value: 10 },
         headers: authHeader,
       },
     );
@@ -1490,7 +1493,7 @@ async function main() {
     // g. Order discount
     const orderDiscRes = await api(baseUrl, `/api/orders/${mutOrderId}/discount`, {
       method: 'PATCH',
-      body: { discount_type: 'percentage', discount_value: 10 },
+      body: { authorization: await authorizeTestOwnerOperation(authHeader, 'order.discount.apply', mutOrderId), discount_type: 'percentage', discount_value: 10 },
       headers: authHeader,
     });
     assertEqual(orderDiscRes.status, 200, 'order discount applied');
@@ -1505,7 +1508,7 @@ async function main() {
     assertEqual(mutBillRes.status, 201, 'bill generated for discounted order');
     const billDiscRes = await api(baseUrl, `/api/bills/${mutBillRes.data.bill.id}/applyDiscount`, {
       method: 'POST',
-      body: { type: 'percentage', value: 10 },
+      body: { authorization: await authorizeTestOwnerOperation(authHeader, 'bill.discount.apply', db.prepare('SELECT order_id FROM bills WHERE id = ?').get(mutBillRes.data.bill.id).order_id), type: 'percentage', value: 10 },
       headers: authHeader,
     });
     assertEqual(billDiscRes.status, 200, 'bill discount applied');
@@ -1735,7 +1738,7 @@ async function main() {
       `/api/orders/${s15OverrideOrderRes.data.order.id}/discount`,
       {
         method: 'PATCH',
-        body: { discount_type: 'amount', discount_value: 0 },
+        body: { authorization: await authorizeTestOwnerOperation(authHeader, 'order.discount.apply', s15OverrideOrderRes.data.order.id), discount_type: 'amount', discount_value: 0 },
         headers: authHeader,
       },
     );
@@ -1833,7 +1836,7 @@ async function main() {
       `/api/orders/${weightedOrderRes.data.order.id}/discount`,
       {
         method: 'PATCH',
-        body: { discount_type: 'amount', discount_value: 0 },
+        body: { authorization: await authorizeTestOwnerOperation(authHeader, 'order.discount.apply', weightedOrderRes.data.order.id), discount_type: 'amount', discount_value: 0 },
         headers: authHeader,
       },
     );
@@ -1911,7 +1914,7 @@ async function main() {
 
     const s16DiscountRes = await api(baseUrl, `/api/orders/${s16OrderId}/discount`, {
       method: 'PATCH',
-      body: { discount_type: 'amount', discount_value: 0 },
+      body: { authorization: await authorizeTestOwnerOperation(authHeader, 'order.discount.apply', s16OrderId), discount_type: 'amount', discount_value: 0 },
       headers: authHeader,
     });
     assertEqual(s16DiscountRes.status, 200, 'discount succeeds after category rename/rate change');
@@ -2004,7 +2007,7 @@ async function main() {
     const ce1Discount = await api(baseUrl, `/api/orders/${ce1Order.data.order.id}/discount`, {
       method: 'PATCH',
       headers: authHeader,
-      body: { discount_type: 'percentage', discount_value: 50 },
+      body: { authorization: await authorizeTestOwnerOperation(authHeader, 'order.discount.apply', ce1Order.data.order.id), discount_type: 'percentage', discount_value: 50 },
     });
     assertEqual(ce1Discount.status, 200, 'CE1 50% order discount applied');
     assertEqual(ce1Discount.data.order.tax_amount, 5.01, 'CE1 discounted order tax = 5.01');
@@ -2035,7 +2038,7 @@ async function main() {
     const ce1BillDisc = await api(baseUrl, `/api/bills/${ce1Bill.data.bill.id}/applyDiscount`, {
       method: 'POST',
       headers: authHeader,
-      body: { type: 'percentage', value: 50 },
+      body: { authorization: await authorizeTestOwnerOperation(authHeader, 'bill.discount.apply', db.prepare('SELECT order_id FROM bills WHERE id = ?').get(ce1Bill.data.bill.id).order_id), type: 'percentage', value: 50 },
     });
     assertEqual(ce1BillDisc.status, 200, 'CE1 bill applyDiscount succeeds');
     assertEqual(ce1BillDisc.data.bill.tax_amount, 5.01, 'CE1 bill applyDiscount tax = 5.01');
@@ -2079,7 +2082,7 @@ async function main() {
     const ce2Discount = await api(baseUrl, `/api/orders/${ce2Order.data.order.id}/discount`, {
       method: 'PATCH',
       headers: authHeader,
-      body: { discount_type: 'percentage', discount_value: 50 },
+      body: { authorization: await authorizeTestOwnerOperation(authHeader, 'order.discount.apply', ce2Order.data.order.id), discount_type: 'percentage', discount_value: 50 },
     });
     assertEqual(ce2Discount.status, 200, 'CE2 50% order discount applied');
     assertEqual(ce2Discount.data.order.tax_amount, 5.0, 'CE2 discounted order tax = 5.00');
@@ -2099,7 +2102,7 @@ async function main() {
     const ce2BillDisc = await api(baseUrl, `/api/bills/${ce2Bill.data.bill.id}/applyDiscount`, {
       method: 'POST',
       headers: authHeader,
-      body: { type: 'percentage', value: 50 },
+      body: { authorization: await authorizeTestOwnerOperation(authHeader, 'bill.discount.apply', db.prepare('SELECT order_id FROM bills WHERE id = ?').get(ce2Bill.data.bill.id).order_id), type: 'percentage', value: 50 },
     });
     assertEqual(ce2BillDisc.status, 200, 'CE2 bill applyDiscount succeeds');
     assertEqual(ce2BillDisc.data.bill.tax_amount, 5.0, 'CE2 bill applyDiscount tax = 5.00');
@@ -2141,7 +2144,7 @@ async function main() {
     const ce3Discount = await api(baseUrl, `/api/orders/${ce3Order.data.order.id}/discount`, {
       method: 'PATCH',
       headers: authHeader,
-      body: { discount_type: 'percentage', discount_value: 100 },
+      body: { authorization: await authorizeTestOwnerOperation(authHeader, 'order.discount.apply', ce3Order.data.order.id), discount_type: 'percentage', discount_value: 100 },
     });
     assertEqual(ce3Discount.status, 200, 'CE3 100% order discount applied');
     assertEqual(ce3Discount.data.order.tax_amount, 5.01, 'CE3 discounted order tax = 5.01');
@@ -2170,7 +2173,7 @@ async function main() {
     const ce3Restored = await api(baseUrl, `/api/bills/${ce3Bill.data.bill.id}/applyDiscount`, {
       method: 'POST',
       headers: authHeader,
-      body: { type: 'percentage', value: 0 },
+      body: { authorization: await authorizeTestOwnerOperation(authHeader, 'bill.discount.apply', db.prepare('SELECT order_id FROM bills WHERE id = ?').get(ce3Bill.data.bill.id).order_id), type: 'percentage', value: 0 },
     });
     assertEqual(ce3Restored.status, 200, 'CE3 discount cleared back to 0%');
     assertEqual(
@@ -2200,7 +2203,7 @@ async function main() {
     const ce4Discount = await api(baseUrl, `/api/orders/${ce4Order.data.order.id}/discount`, {
       method: 'PATCH',
       headers: authHeader,
-      body: { discount_type: 'amount', discount_value: 20.2 },
+      body: { authorization: await authorizeTestOwnerOperation(authHeader, 'order.discount.apply', ce4Order.data.order.id), discount_type: 'amount', discount_value: 20.2 },
     });
     assertEqual(ce4Discount.status, 200, 'CE4 flat 20.20 order discount applied');
     assertEqual(ce4Discount.data.order.tax_amount, 4.0, 'CE4 discounted order tax = 4.00');
@@ -2230,7 +2233,7 @@ async function main() {
     const ce5Discount = await api(baseUrl, `/api/orders/${ce5Order.data.order.id}/discount`, {
       method: 'PATCH',
       headers: authHeader,
-      body: { discount_type: 'percentage', discount_value: 50 },
+      body: { authorization: await authorizeTestOwnerOperation(authHeader, 'order.discount.apply', ce5Order.data.order.id), discount_type: 'percentage', discount_value: 50 },
     });
     assertEqual(ce5Discount.status, 200, 'CE5 50% order discount applied');
     assertEqual(ce5Discount.data.order.tax_amount, 7.51, 'CE5 discounted order tax = 7.51');
@@ -2508,7 +2511,7 @@ async function main() {
     assertEqual(ce10Order.status, 201, 'CE10 line-scoped order created');
     const ce10Disc = await api(baseUrl, `/api/orders/${ce10Order.data.order.id}/discount`, {
       method: 'PATCH',
-      body: { discount_type: 'amount', discount_value: 87.9 },
+      body: { authorization: await authorizeTestOwnerOperation(authHeader, 'order.discount.apply', ce10Order.data.order.id), discount_type: 'amount', discount_value: 87.9 },
       headers: authHeader,
     });
     assertEqual(ce10Disc.status, 200, 'CE10 flat 87.90 discount applied');

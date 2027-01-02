@@ -21,6 +21,7 @@ const { settingsRoutes } = require('../main/routes/settings');
 async function main() {
   const db = initTestDb();
   const owner = seedOwnerUser(db);
+  await require('./helpers/open-test-shift').openTestShift(owner.authHeader);
   const manager = seedManagerUser(db);
   seedCategory(db, 'kitchen-delivery-category', 'Kitchen Delivery Test');
   seedProduct(db, 'kitchen-delivery-pending', 'kitchen-delivery-category', 'Taco', 500);

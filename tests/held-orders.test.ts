@@ -46,6 +46,7 @@ async function main() {
 
   const db = initTestDb();
   const { authHeader } = seedOwnerUser(db);
+  await require('./helpers/open-test-shift').openTestShift(authHeader);
   seedCategory(db, 'cat-held-365', 'Weighted products');
   seedProduct(db, 'product-mango', 'cat-held-365', 'Mango', 120, {
     sale_unit: 'kg',

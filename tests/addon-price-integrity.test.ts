@@ -179,6 +179,7 @@ async function main() {
   const baseUrl = `http://127.0.0.1:${addr.port}`;
   const token = jwt.sign({ userId: ownerId, email: 'owner-ai@test.local', role: 'owner' }, getJWTSecret(), { expiresIn: '1h' });
   const authHeader = `Bearer ${token}`;
+  await require('./helpers/open-test-shift').openTestShift({ Authorization: authHeader });
 
   function orderBody(addons: any[]): string {
     return JSON.stringify({

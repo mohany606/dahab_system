@@ -417,6 +417,7 @@ async function main() {
     const singapore = packs.find(({ pack }) => pack.country === 'SG')?.pack;
     assert.ok(singapore, 'Singapore community pack is present');
     const owner = seedOwnerUser(db);
+    await require('./helpers/open-test-shift').openTestShift(owner.authHeader);
     seedCategory(db, 'sg-test-products', 'Singapore Test Products');
     seedProduct(db, 'sg-historical-product', 'sg-test-products', 'Historical Product', 25.5, {
       tax_category_id: 'standard',
