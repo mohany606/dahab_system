@@ -1,0 +1,5 @@
+[33m185ba94[m[33m ([m[1;36mHEAD[m[33m -> [m[1;32mautomatic-printing[m[33m, [m[1;31morigin/automatic-printing[m[33m)[m test: align support and demo fixtures with durable print job contracts
+[33m2b3c4d6[m test: run Windows tool parity checks through installed Node shims
+[33m78b9ff8[m test: preserve cancellation safety in settlement race fixtures
+[33m92aff75[m test: align trading fixtures with shifts and session-bound Owner grants
+[33mca0ba15[m test: repair delivery and settings interaction fixtures
