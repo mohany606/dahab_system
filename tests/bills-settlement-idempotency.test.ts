@@ -105,6 +105,9 @@ async function run(): Promise<void> {
   setSetting(db, 'global_cashback_percent', '10');
 
   const { authHeader: ownerAuth, userId: ownerId } = seedOwnerUser(db);
+  await require('./helpers/open-test-shift').openTestShift(ownerAuth);
+  const { seedTestOwnerPin, authorizeTestOwnerOperation } = require('./helpers/owner-operation');
+  seedTestOwnerPin(db, ownerId);
   const { authHeader: managerAuth, userId: managerId } = seedManagerUser(db);
   const managerAPin = '1234';
 
@@ -534,7 +537,7 @@ async function run(): Promise<void> {
       // Apply 100% discount so balance becomes 0
       const discRes = await api(baseUrl, `/api/bills/${billId}/applyDiscount`, {
         method: 'POST',
-        body: { type: 'percentage', value: 100, reason: 'Full comp' },
+        body: { authorization: await authorizeTestOwnerOperation(ownerAuth, 'bill.discount.apply', db.prepare('SELECT order_id FROM bills WHERE id = ?').get(billId).order_id), type: 'percentage', value: 100, reason: 'Full comp' },
         headers: ownerAuth,
       });
       checkEqual(discRes.status, 200, 'Discount applied');
@@ -647,7 +650,7 @@ async function run(): Promise<void> {
       // Apply 100% discount
       await api(baseUrl, `/api/bills/${billId}/applyDiscount`, {
         method: 'POST',
-        body: { type: 'percentage', value: 100, reason: 'Full comp batch' },
+        body: { authorization: await authorizeTestOwnerOperation(ownerAuth, 'bill.discount.apply', db.prepare('SELECT order_id FROM bills WHERE id = ?').get(billId).order_id), type: 'percentage', value: 100, reason: 'Full comp batch' },
         headers: ownerAuth,
       });
 
@@ -781,8 +784,8 @@ async function run(): Promise<void> {
         cancelExecutedDuringPinCheck,
         'Order cancellation hook executed during waiter PIN check',
       );
-      checkEqual(waiterPayRes.status, 200, 'Waiter payment transaction completes with 200');
-      checkEqual(waiterPayRes.data?.bill?.payment_status, 'paid', 'Bill status is paid');
+      checkEqual(waiterPayRes.status, 409, 'Cancellation during approval prevents the payment');
+      checkEqual(waiterPayRes.data?.bill, undefined, 'Rejected payment returns no paid bill');
 
       // The critical consistency invariant:
       // Order must REMAIN 'cancelled' and must NOT be resurrected to 'completed'!
@@ -796,8 +799,8 @@ async function run(): Promise<void> {
       const finalBill = db
         .prepare('SELECT payment_status, balance FROM bills WHERE id = ?')
         .get(billId) as any;
-      checkEqual(finalBill?.payment_status, 'paid', 'Bill is paid');
-      checkEqual(Number(finalBill?.balance), 0, 'Bill balance is 0');
+      checkEqual(finalBill?.payment_status, 'unpaid', 'Cancelled bill remains unpaid');
+      checkEqual(Number(finalBill?.balance), 500, 'Rejected payment preserves the bill balance');
     }
 
     // In-flight owner reject (invalid PIN) vs waiter payment (valid PIN)
@@ -918,7 +921,7 @@ async function run(): Promise<void> {
 
       const discRes = await api(baseUrl, `/api/bills/${billId}/applyDiscount`, {
         method: 'POST',
-        body: { type: 'percentage', value: 100, reason: 'Full comp' },
+        body: { authorization: await authorizeTestOwnerOperation(ownerAuth, 'bill.discount.apply', db.prepare('SELECT order_id FROM bills WHERE id = ?').get(billId).order_id), type: 'percentage', value: 100, reason: 'Full comp' },
         headers: ownerAuth,
       });
       checkEqual(discRes.status, 200, '100% discount applied');
@@ -984,7 +987,7 @@ async function run(): Promise<void> {
 
       const discRes = await api(baseUrl, `/api/bills/${billId}/applyDiscount`, {
         method: 'POST',
-        body: { type: 'percentage', value: 100, reason: 'Full comp' },
+        body: { authorization: await authorizeTestOwnerOperation(ownerAuth, 'bill.discount.apply', db.prepare('SELECT order_id FROM bills WHERE id = ?').get(billId).order_id), type: 'percentage', value: 100, reason: 'Full comp' },
         headers: ownerAuth,
       });
       checkEqual(discRes.status, 200, 'Batch 100% discount applied');
@@ -1063,7 +1066,7 @@ async function run(): Promise<void> {
       // total becomes 500, paid_amount is 500, balance becomes 0, but bill remains partial because kitchen items undelivered.
       const discRes = await api(baseUrl, `/api/bills/${billId}/applyDiscount`, {
         method: 'POST',
-        body: { type: 'amount', value: 500, reason: 'Partial comp balance reduction' },
+        body: { authorization: await authorizeTestOwnerOperation(ownerAuth, 'bill.discount.apply', db.prepare('SELECT order_id FROM bills WHERE id = ?').get(billId).order_id), type: 'amount', value: 500, reason: 'Partial comp balance reduction' },
         headers: ownerAuth,
       });
       checkEqual(discRes.status, 200, 'Discount applied reducing balance to 0');
@@ -1197,7 +1200,7 @@ async function run(): Promise<void> {
       const billIdMissing = billForMissingCust.data?.bill?.id;
       await api(baseUrl, `/api/bills/${billIdMissing}/applyDiscount`, {
         method: 'POST',
-        body: { type: 'percentage', value: 100, reason: 'Full comp' },
+        body: { authorization: await authorizeTestOwnerOperation(ownerAuth, 'bill.discount.apply', db.prepare('SELECT order_id FROM bills WHERE id = ?').get(billIdMissing).order_id), type: 'percentage', value: 100, reason: 'Full comp' },
         headers: ownerAuth,
       });
 
