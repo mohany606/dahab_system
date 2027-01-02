@@ -64,6 +64,7 @@ import {
 } from '../printers/profiles';
 import { findDbProfileById } from '../printers/capability-db';
 import { hasPermission, requirePermission, requireAnyPermission } from '../services/authorization';
+import { requirePrinterConfigurationPermission } from '../services/authorization';
 import { getOpenSession, listOpenSessions } from '../services/shift-session-gate';
 import {
   formatCurrencyForTenant,
@@ -71,7 +72,6 @@ import {
   resolveRegionalSnapshot,
   RegionalNotConfiguredError,
 } from '../countries';
-import { requireRole } from '../middleware/security';
 import { asyncHandler } from '../middleware/async-handler';
 import { getHttpRequestSignal } from '../shutdown';
 import { recordAudit, recordStandaloneAudit } from '../services/audit-log';
@@ -79,7 +79,7 @@ import { emitDomainEvent } from '../services/domain-events';
 import { isDemoMode } from '../demo/runtime';
 
 const router = Router();
-const printerAdmin = [requireRole('owner', 'manager'), requirePermission('printers.manage')];
+const printerAdmin = [requirePrinterConfigurationPermission('printers.manage')];
 const PRINT_DOCUMENT_ROUTES: Readonly<Record<string, string>> = {
   '/print-kot': 'kot',
   '/print-bill': 'bill',

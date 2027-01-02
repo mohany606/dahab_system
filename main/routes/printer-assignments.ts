@@ -1,8 +1,7 @@
 import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
 import { getDatabase, now } from '../db';
-import { requirePermission } from '../services/authorization';
-import { requireRole } from '../middleware/security';
+import { requirePrinterConfigurationPermission } from '../services/authorization';
 import { recordAudit } from '../services/audit-log';
 import { asyncHandler } from '../middleware/async-handler';
 import { getHttpRequestSignal } from '../shutdown';
@@ -17,9 +16,8 @@ import {
 
 export const printerAssignmentRoutes = Router();
 printerAssignmentRoutes.use(
-  requireRole('owner', 'manager'),
-  requirePermission('printers.manage'),
-  requirePermission('kitchen.stations.manage'),
+  requirePrinterConfigurationPermission('printers.manage'),
+  requirePrinterConfigurationPermission('kitchen.stations.manage'),
 );
 type Destination = { printerId: string } | { windowsQueue: string };
 const invalid = (message: string) => Object.assign(new Error(message), { status: 422 });

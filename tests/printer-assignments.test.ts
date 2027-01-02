@@ -38,15 +38,17 @@ const { printJobRoutes } = require('../main/routes/print-jobs');
 const { enqueueKitchen } = require('../main/printers/job-intents');
 const { insertJob, jobById } = require('../main/printers/job-store');
 let actor = 'owner';
+let claimedRole: string | null = null;
 const app = express();
 app.use(express.json());
 app.use((req: any, res: any, next: any) => {
-  req.user = { userId: actor, role: actor };
+  req.user = { userId: actor, role: claimedRole ?? actor };
   next();
 });
 app.use('/assignments', printerAssignmentRoutes);
 app.use('/printers', printerRoutes);
 app.use('/jobs', printJobRoutes);
+app.use('/stations', require('../main/routes/kitchen-stations').kitchenStationRoutes);
 for (const role of ['owner', 'manager', 'cashier', 'server'])
   db.prepare('INSERT INTO users(id,name,email,password,role,is_active) VALUES(?,?,?,?,?,1)').run(
     role,
@@ -92,6 +94,7 @@ const body = () => ({
 let passed = 0;
 async function check(name: string, fn: () => any) {
   actor = 'owner';
+  claimedRole = null;
   detectFails = false;
   await fn();
   passed++;
@@ -270,6 +273,49 @@ async function run() {
       assert.equal((await request(app).put('/assignments').send(body())).status, 403);
       assert.equal((await request(app).post('/printers/juice/set-default')).status, 403);
       assert.equal((await request(app).get('/jobs?view=activity')).status, 403);
+    },
+  );
+  await check(
+    'delegation and stale role claims cannot bypass printer administrator policy',
+    async () => {
+      actor = 'cashier';
+      claimedRole = 'owner';
+      for (const permission of ['printers.manage', 'kitchen.stations.manage']) {
+        db.prepare(
+          "INSERT INTO user_permission_overrides(user_id,permission_id,effect,updated_by,created_at,updated_at) VALUES('cashier',?,'allow','owner',datetime('now'),datetime('now'))",
+        ).run(permission);
+      }
+      try {
+        assert.equal((await request(app).put('/assignments').send(body())).status, 403);
+        assert.equal((await request(app).post('/printers/juice/set-default')).status, 403);
+        assert.equal(
+          (await request(app).post('/stations').send({ name: 'Denied', category_ids: [] })).status,
+          403,
+        );
+      } finally {
+        db.prepare("DELETE FROM user_permission_overrides WHERE user_id = 'cashier'").run();
+      }
+    },
+  );
+  await check(
+    'printer administrators must remain active and retain their permissions',
+    async () => {
+      db.prepare("UPDATE users SET is_active = 0 WHERE id = 'owner'").run();
+      try {
+        assert.equal((await request(app).get('/assignments')).status, 403);
+      } finally {
+        db.prepare("UPDATE users SET is_active = 1 WHERE id = 'owner'").run();
+      }
+      actor = 'manager';
+      assert.equal((await request(app).get('/assignments')).status, 200);
+      db.prepare(
+        "INSERT INTO user_permission_overrides(user_id,permission_id,effect,updated_by,created_at,updated_at) VALUES('manager','printers.manage','deny','owner',datetime('now'),datetime('now'))",
+      ).run();
+      try {
+        assert.equal((await request(app).get('/assignments')).status, 403);
+      } finally {
+        db.prepare("DELETE FROM user_permission_overrides WHERE user_id = 'manager'").run();
+      }
     },
   );
   await check('changing configuration does not redirect already queued snapshots', async () => {
