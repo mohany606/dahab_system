@@ -110,6 +110,8 @@ async function main() {
   ).run(now());
 
   const { userId: ownerId, authHeader: ownerAuth } = seedOwnerUser(db);
+  const { openTestShift } = require('./helpers/open-test-shift');
+  await openTestShift(ownerAuth);
   const { userId: managerId, authHeader: managerAuth } = seedManagerUser(db);
   db.prepare('UPDATE users SET pin_hash = ? WHERE id = ?').run(
     bcrypt.hashSync('9999', 10),
@@ -168,8 +170,18 @@ async function main() {
     '/api/refunds': refundRoutes,
     '/api/held-orders': heldOrderRoutes,
     '/api/tables': tableRoutes,
+    '/api/owner-pin': require('../main/routes/owner-pin').ownerPinRoutes,
   });
   const { baseUrl, server } = await startServer(app);
+
+  async function authorizeDiscount(orderId: number) {
+    const response = await api(baseUrl, '/api/owner-pin/authorize', {
+      method: 'POST', headers: ownerAuth,
+      body: { pin: '9999', operation: 'order.discount.apply', orderId: String(orderId) },
+    });
+    assertEqualOrThrow(response.status, 200, 'Owner PIN authorizes this order discount');
+    return response.data.authorization;
+  }
 
   const productStock = (id: string) =>
     Number(
@@ -417,7 +429,7 @@ async function main() {
       const oneDisc = await api(baseUrl, `/api/orders/${oneOrderId}/discount`, {
         method: 'PATCH',
         headers: ownerAuth,
-        body: { discount_type: 'amount', discount_value: 20 },
+        body: { discount_type: 'amount', discount_value: 20, authorization: await authorizeDiscount(oneOrderId) },
       });
       assertEqualOrThrow(oneDisc.status, 200, '$20 order discount applied');
       const oneBill = await api(baseUrl, '/api/bills/generate', {
@@ -488,7 +500,7 @@ async function main() {
       await api(baseUrl, `/api/orders/${threeOrderId}/discount`, {
         method: 'PATCH',
         headers: ownerAuth,
-        body: { discount_type: 'amount', discount_value: 10 },
+        body: { discount_type: 'amount', discount_value: 10, authorization: await authorizeDiscount(threeOrderId) },
       });
       const threeBill = await api(baseUrl, '/api/bills/generate', {
         method: 'POST',
@@ -559,6 +571,7 @@ async function main() {
         body: {
           type: 'delivery',
           delivery_address: '42 Main Street',
+          delivery_phone: '+201001234567',
           delivery_charge: 20,
           items: [
             { product_id: 'prod-hundred', quantity: 1 },
@@ -572,7 +585,7 @@ async function main() {
       await api(baseUrl, `/api/orders/${delOrderId}/discount`, {
         method: 'PATCH',
         headers: ownerAuth,
-        body: { discount_type: 'amount', discount_value: 40 },
+        body: { discount_type: 'amount', discount_value: 40, authorization: await authorizeDiscount(delOrderId) },
       });
       // Items net = 200 - 40 = 160 ($80 each); delivery = 20 -> total paid = 180
       const delBill = await api(baseUrl, '/api/bills/generate', {
@@ -655,7 +668,7 @@ async function main() {
       await api(baseUrl, `/api/orders/${splitDiscOrderId}/discount`, {
         method: 'PATCH',
         headers: ownerAuth,
-        body: { discount_type: 'percentage', discount_value: 25 },
+        body: { discount_type: 'percentage', discount_value: 25, authorization: await authorizeDiscount(splitDiscOrderId) },
       });
       const spSourceBill = await api(baseUrl, '/api/bills/generate', {
         method: 'POST',
@@ -725,7 +738,7 @@ async function main() {
         await api(baseUrl, `/api/orders/${jpyOrderId}/discount`, {
           method: 'PATCH',
           headers: ownerAuth,
-          body: { discount_type: 'amount', discount_value: 100 },
+          body: { discount_type: 'amount', discount_value: 100, authorization: await authorizeDiscount(jpyOrderId) },
         });
         const jpyBill = await api(baseUrl, '/api/bills/generate', {
           method: 'POST',
@@ -794,7 +807,7 @@ async function main() {
         await api(baseUrl, `/api/orders/${kwdOrderId}/discount`, {
           method: 'PATCH',
           headers: ownerAuth,
-          body: { discount_type: 'amount', discount_value: 1 },
+          body: { discount_type: 'amount', discount_value: 1, authorization: await authorizeDiscount(kwdOrderId) },
         });
         const kwdBill = await api(baseUrl, '/api/bills/generate', {
           method: 'POST',
@@ -906,7 +919,7 @@ async function main() {
         await api(baseUrl, `/api/orders/${exclOrderId}/discount`, {
           method: 'PATCH',
           headers: ownerAuth,
-          body: { discount_type: 'amount', discount_value: 30 },
+          body: { discount_type: 'amount', discount_value: 30, authorization: await authorizeDiscount(exclOrderId) },
         });
         const exclBill = await api(baseUrl, '/api/bills/generate', {
           method: 'POST',
@@ -994,7 +1007,7 @@ async function main() {
         await api(baseUrl, `/api/orders/${inclOrderId}/discount`, {
           method: 'PATCH',
           headers: ownerAuth,
-          body: { discount_type: 'amount', discount_value: 30 },
+          body: { discount_type: 'amount', discount_value: 30, authorization: await authorizeDiscount(inclOrderId) },
         });
         const inclBill = await api(baseUrl, '/api/bills/generate', {
           method: 'POST',
@@ -1070,7 +1083,7 @@ async function main() {
           await api(baseUrl, `/api/orders/${legacyOrderId}/discount`, {
             method: 'PATCH',
             headers: ownerAuth,
-            body: { discount_type: 'amount', discount_value: 30 },
+            body: { discount_type: 'amount', discount_value: 30, authorization: await authorizeDiscount(legacyOrderId) },
           });
           const legacyBill = await api(baseUrl, '/api/bills/generate', {
             method: 'POST',
@@ -1138,6 +1151,7 @@ async function main() {
           body: {
             type: 'delivery',
             delivery_address: '101 Rounding Lane',
+            delivery_phone: '+201001234567',
             delivery_charge: 5,
             items: [{ product_id: 'prod-tax-excl-106', quantity: 1 }],
           },
@@ -1155,7 +1169,7 @@ async function main() {
         await api(baseUrl, `/api/orders/${docRoundOrderId}/discount`, {
           method: 'PATCH',
           headers: ownerAuth,
-          body: { discount_type: 'amount', discount_value: 0.16 },
+          body: { discount_type: 'amount', discount_value: 0.16, authorization: await authorizeDiscount(docRoundOrderId) },
         });
         const docRoundBill = await api(baseUrl, '/api/bills/generate', {
           method: 'POST',
@@ -1243,7 +1257,7 @@ async function main() {
         await api(baseUrl, `/api/orders/${splitUntaxedOrderId}/discount`, {
           method: 'PATCH',
           headers: ownerAuth,
-          body: { discount_type: 'amount', discount_value: 0.36 },
+          body: { discount_type: 'amount', discount_value: 0.36, authorization: await authorizeDiscount(splitUntaxedOrderId) },
         });
         const suSourceBill = await api(baseUrl, '/api/bills/generate', {
           method: 'POST',
